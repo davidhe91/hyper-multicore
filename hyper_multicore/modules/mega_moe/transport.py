@@ -1,16 +1,34 @@
+# Copyright 2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Precision-independent transfer ownership and backend selection for expert DAGs."""
 import os
 from functools import lru_cache
 
-from hyper_multicore.scheduler.config import TaskType
+from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskType
 from hyper_multicore.scheduler.worker_queues import EXPLICIT_QUEUE_LAYOUT
-from hyper_multicore.tasks.alltoall import set_transfer_engine
+from hyper_multicore.tasks.alltoall import ShmemTransferEngine, ShmemTransferOptions, set_transfer_engine
+from .spec import MegaMoeSpec
+
+_PAIR_MASK = ShmemTransferOptions.PAIR_LEADER | ShmemTransferOptions.PAIR_FOLLOWER
+_DUAL_UDMA = ShmemTransferEngine.UDMA | ShmemTransferOptions.DUAL_QP
 
 TRANSPORT_TASKS = (TaskType.TASK_SHMEM_PUT_MEM_SIGNAL, TaskType.TASK_SHMEM_GET_MEM)
 
 
 @lru_cache(maxsize=2)
-def require_queue_backend(minimum_layout=EXPLICIT_QUEUE_LAYOUT):
+def require_queue_backend(minimum_layout: int = EXPLICIT_QUEUE_LAYOUT) -> None:
     """Require the native runtime ABI needed to interpret explicit worker queues."""
     # Resolve the selected framework adapter only when the queue ABI is needed.
     # pylint: disable-next=import-outside-toplevel
@@ -35,13 +53,29 @@ def requested_transport() -> str | None:
     return "udma" if engine == "mte_udma" else "mte"
 
 
-def transport_queues(cfg, spec, task_ids):
-    """Preserve RATR order on each QP0 owner and distribute independent self copies.
+def _validate_transport_spec(spec: MegaMoeSpec) -> None:
+    if spec.pair_peer_puts and not spec.udma_dual_qp:
+        raise ValueError('pair_peer_puts requires udma_dual_qp')
+    if spec.udma_dual_qp and (spec.architecture != 3510 or spec.transport_engine != 'udma'):
+        raise ValueError('Dual-QP expert transport requires arch35 UDMA')
+
+
+def _configure_transport_task(task: TaskDescC, spec: MegaMoeSpec) -> None:
+    set_transfer_engine(task, spec.transport_engine)
+    if spec.udma_dual_qp:
+        task.extra_value_1 |= ShmemTransferOptions.DUAL_QP
+    # Preserve the effective runtime wait, without borrowing the engine bit.
+    task.dependency_poll_interval_us = 1 if spec.transport_engine == 'udma' else 0
+
+
+def transport_queues(cfg: RuntimeConfigC, spec: MegaMoeSpec, task_ids: list[int]) -> list[list[int]]:
+    """Preserve RATR order on each peer/QP owner and distribute independent self copies.
 
     This is a MoE planning policy, not a SHMEM hardware requirement. Different
     peers remain independent; all posts and quiet calls for one peer share one
     odd AIV owner. Math placement is deliberately outside this function.
     """
+    _validate_transport_spec(spec)
     lanes = spec.num_cube_cores
     vectors = [[] for _ in range(2 * lanes)]
     peer_owners = {peer: 2 * (((peer - spec.rank_id) % spec.ep_size) % lanes) + 1
@@ -65,15 +99,16 @@ def transport_queues(cfg, spec, task_ids):
             worker = self_workers[(expert + tile) % len(self_workers)]
         else:
             worker = peer_owners[peer]
-        set_transfer_engine(task, spec.transport_engine)
-        # Preserve the previously effective runtime wait, without borrowing the engine bit.
-        task.dependency_poll_interval_us = 1 if spec.transport_engine == 'udma' else 0
+        _configure_transport_task(task, spec)
         vectors[worker].append(tid)
+    if spec.pair_peer_puts:
+        pair_peer_puts(cfg, spec, vectors)
+        validate_peer_pairs(cfg, spec, vectors)
     validate_transport_owners(cfg, spec, vectors)
     return vectors
 
 
-def validate_transport_owners(cfg, spec, vectors):
+def validate_transport_owners(cfg: RuntimeConfigC, spec: MegaMoeSpec, vectors: list[list[int]]) -> None:
     """Qualify all tasks, including empty fragments, against physical QP ownership."""
     owners = {}
     for worker, queue in enumerate(vectors):
@@ -85,4 +120,67 @@ def validate_transport_owners(cfg, spec, vectors):
             if peer == spec.rank_id:
                 continue
             if owners.setdefault(peer, worker) != worker:
-                raise ValueError(f"Multiple AIV owners of peer {peer}/QP0")
+                raise ValueError(f"Multiple AIV owners of peer {peer}/QP")
+
+
+def _pair_key(task, ep):
+    """Readiness and current operand roots shared by two peer-specific routes."""
+    width = task.task_split_num // ep
+    roots = tuple((p.input_position, p.data_type, p.tensor_type, p.dynamic_shape,
+                   tuple(p.dim), p.base_ptr_offset if index == 1 else 0)
+                  for index, p in enumerate(task.inputs[:4]))
+    return (task.task_split_num, task.task_split_value, task.task_index % width,
+            task.dependent_event, task.trigger_event, roots, bytes(task.outputs[0]))
+
+
+def pair_peer_puts(cfg: RuntimeConfigC, spec: MegaMoeSpec, vectors: list[list[int]]) -> None:
+    """Pair token PUTs already ordered on the same physical peer/QP owner.
+
+    Both payloads complete in the leader. The follower keeps its original
+    position and publishes its own original credit, including empty fragments.
+    Scalar payloads and runtime-row partitions retain ordinary dual-QP transfer.
+    """
+    for queue in vectors:
+        pending = {}
+        for tid in queue:
+            task = cfg.all_tasks[tid]
+            if (task.task_type != TaskType.TASK_SHMEM_PUT_MEM_SIGNAL or task.extra_value_1 != _DUAL_UDMA
+                    or task.num_inputs != 4 or task.num_outputs != 1):
+                continue
+            peer = task.task_index // (task.task_split_num // spec.ep_size)
+            if peer == spec.rank_id:
+                continue
+            fragments = task.task_split_num // spec.num_experts
+            if any(task.inputs[index].base_ptr_offset != task.task_index // fragments for index in (0, 2, 3)):
+                raise ValueError('Paired PUT requires ordinary peer/expert route descriptors')
+            key = _pair_key(task, spec.ep_size)
+            if key not in pending:
+                pending[key] = tid
+                continue
+            leader = cfg.all_tasks[pending.pop(key)]
+            if leader.task_index // (leader.task_split_num // spec.ep_size) == peer:
+                raise ValueError('Paired PUT targets must be distinct peers')
+            leader.extra_value_1 |= ShmemTransferOptions.PAIR_LEADER
+            task.extra_value_1 |= ShmemTransferOptions.PAIR_FOLLOWER
+            leader.extra_value_0, task.extra_value_0 = task.task_index, leader.task_index
+
+
+def validate_peer_pairs(cfg: RuntimeConfigC, spec: MegaMoeSpec, vectors: list[list[int]]) -> None:
+    """Prove reciprocal roles, equal readiness, and leader-before-follower FIFO."""
+    for queue in vectors:
+        tasks = {(_pair_key(cfg.all_tasks[tid], spec.ep_size), cfg.all_tasks[tid].task_index):
+                 (index, cfg.all_tasks[tid])
+                 for index, tid in enumerate(queue)
+                 if cfg.all_tasks[tid].task_type == TaskType.TASK_SHMEM_PUT_MEM_SIGNAL}
+        for position, task in tasks.values():
+            role = task.extra_value_1 & _PAIR_MASK
+            if not role:
+                continue
+            key = (_pair_key(task, spec.ep_size), task.extra_value_0)
+            if key not in tasks:
+                raise ValueError('Paired PUT partner has another owner')
+            other_position, partner = tasks[key]
+            if (partner.extra_value_0 != task.task_index or (partner.extra_value_1 & _PAIR_MASK) != (_PAIR_MASK ^ role)
+                    or _pair_key(task, spec.ep_size) != _pair_key(partner, spec.ep_size)
+                    or (role == ShmemTransferOptions.PAIR_LEADER) != (position < other_position)):
+                raise ValueError('Invalid paired PUT dependency or FIFO ordering')
