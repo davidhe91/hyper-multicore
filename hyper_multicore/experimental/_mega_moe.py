@@ -81,6 +81,10 @@ class MegaMoeTuningOptions:
         dispatch_split: Dispatch tile rows in forward and backward; a positive
             integer multiple of 128, excluding bool.
         combine_split: Combine tile rows, with the same constraints as dispatch.
+        udma_dual_qp: Stripe nonlocal UDMA payloads over QP0 and QP1. Requires
+            Ascend950 and SHMEM initialized with at least two UDMA QPs.
+        pair_peer_puts: Submit matching token-only PUTs to two peers before
+            waiting. Requires udma_dual_qp; each peer retains its original credit.
         scheduler: Optional per-instance math scheduling and lowering options.
     """
 
@@ -90,3 +94,5 @@ class MegaMoeTuningOptions:
     dispatch_split: int = 128
     combine_split: int = 128
     scheduler: MegaMoeSchedulerOptions | None = None
+    udma_dual_qp: bool = False
+    pair_peer_puts: bool = False
