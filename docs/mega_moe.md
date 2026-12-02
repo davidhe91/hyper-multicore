@@ -461,8 +461,9 @@ GC 时机不一致或仍有反向图会延后回收；持续保持活模型/图�
 | `capacity_growth_factor` | `None`；push 实际为 `1.25` | push 中 source token 和接收容量的扩容倍率；`1.0` 按当次需求对齐扩容。须为有限数且不小于 `1.0`，pull 不接受显式值。 |
 | `dispatch_split` | `128` | 正反向 dispatch 的通信分片行数，须为 `128` 的正整数倍。 |
 | `combine_split` | `128` | 正反向 combine 的通信分片行数，须为 `128` 的正整数倍。 |
-| `udma_dual_qp` | `None`（自动） | `ascend950` 且运行时为 UDMA、QP 数至少为 2 时开启；显式 `False` 关闭，显式 `True` 要求满足上述条件。 |
+| `udma_dual_qp` | `None`（自动） | `ascend950` 且运行时为 UDMA、QP 数至少为 2 时开启；显式 `False` 关闭，显式 `True` 要求满足上述条件。MXFP8 双 QP 从原生适配器 ABI 7 开始支持。 |
 | `pair_peer_puts` | `None`（跟随双 QP） | 对同一 FIFO owner 上就绪条件相同的两个 peer token PUT 先同时提交，再等待完成；可显式关闭，开启要求双 QP 生效。 |
+| `compute_split` | `None` | `token_wave` 中的计算 Tile 行数。省略时用 256，显式值接受 256 或 512。其他调度要求 `None`。 |
 | `scheduler` | `None` | 可选 `MegaMoeSchedulerOptions`，保留硬件适用的默认调度。 |
 
 push 初始接收容量按 `ceil(min(initial_capacity_factor, EP) × 预留 source token 数 × top_k)`
@@ -531,7 +532,7 @@ tuning = MegaMoeTuningOptions(udma_dual_qp=False, pair_peer_puts=False)
 
 | 参数 | 可选值 | BF16 · `arch22` | BF16 / MXFP8 · `arch35`（`ascend950`） |
 | --- | --- | --- | --- |
-| `policy` | `None`（默认）、`"two_expert_pipeline"`、`"builder_order"` | 用 `None`，由 lowering 选择队列。指定策略名会报错。 | `None` 等同 `"two_expert_pipeline"`，交错相邻专家的数学阶段。`"builder_order"` 保留建图时的数学任务相对顺序。两者保持相同的任务覆盖、核归属和通信队列。 |
+| `policy` | `None`（默认）、`"two_expert_pipeline"`、`"builder_order"`、`"token_wave"` | 用 `None`，由 lowering 选择队列。指定策略名会报错。 | `None` 等同 `"two_expert_pipeline"`，交错相邻专家的数学阶段。`"builder_order"` 保留建图时的数学任务相对顺序。`"token_wave"` 启用 MXFP8 行块流水。 |
 | `queue_ready_lookahead` | `None`（默认）、整数 `0`、`1`、`8` | compact 的窗口只作用于 Vector 队列，`None` 保留默认 `256`，Cube 始终 FIFO。dense 使用 FIFO，接受 `None` 或 `0`。 | 默认等同 `0`。窗口作用于 Cube 和数学 Vector 的主队列。MXFP8 插空候选独立于窗口，通信 Vector 始终 FIFO。 |
 | `batch_experts` | `None`（默认）、`False`、`True` | `None` 等同 `False`。`True` 将每个 GMM 阶段的逐专家描述符合并为批处理，取消逐专家流水重排。dense 与 compact 均可用，compact 保留 Vector 就绪扫描。 | 接受 `None` 或 `False`。`True` 会报错。 |
 | `nominal_schedule` | `None`（默认）、`False`、`True` | `None` 等同 `False`。`True` 按名义均分行数限制 compact 的 lane 数，并跳过描述符压缩倍率门槛。要求 Push、`intermediate_size < 2048` 且 lowering 为 `"auto"` 或 `"compact"`。 | 接受 `None` 或 `False`。`True` 会报错。 |
@@ -555,6 +556,28 @@ tuning = MegaMoeTuningOptions(
 # 构造 MegaMoeExperts 时传入 tuning_options=tuning。
 ```
 
+对于 Ascend 950 的路由专家 MXFP8 路径，可以显式开启正反向 Token Wave。
+该策略要求原生适配器 ABI 9、EP8、32 个 AIC、UDMA Pull、`t6`、`hidden_size=7168`、`intermediate_size=3072`，
+以及 `dispatch_split=combine_split=128`。调度的 `lowering` 用 `"auto"`，
+`queue_ready_lookahead` 用 `None`。同一 EP 组使用相同的有效策略与计算 Tile 行数。
+Token Wave 使用 FC2 后的路由概率加权，并要求关闭选择性重算。
+
+```python
+tuning = MegaMoeTuningOptions(
+    dispatch_mode="pull",
+    dispatch_split=128,
+    combine_split=128,
+    compute_split=256,
+    scheduler=MegaMoeSchedulerOptions(policy="token_wave"),
+)
+```
+
+512 行计算 Tile 由最多两个 256 行 Cube M 块执行。短尾按实际行数执行，
+反向输入梯度按 Tile 回传，权重梯度仍按专家归约。稀疏采集见[诊断指南](diagnostics.md#采集配置)。
+运行时用实际路由生成 Tile。默认路由允许同一 EP 组内输入长度不同，以及连续调用间的长度变化。
+启用[设备路由](#设备路由)时，同次调用的各 rank 输入仍须等长。
+EP8 的每个远端 peer 使用独立的 AIV1 owner。Token Wave 的 Combine 按单片的 Tile 就绪条件提交。
+
 在 `arch22` 上明确要求 BF16 Push 使用 compact 批处理和 8 槽 Vector 扫描：
 
 ```python
@@ -571,7 +594,7 @@ tuning = MegaMoeTuningOptions(
 构造阶段校验参数类型和值，并拒绝 MXFP8 的 compact、nominal 和 batching 请求。
 设备绑定及构图阶段校验架构和实际分桶。显式请求 compact 或非零 Vector 窗口时，
 若某个分桶只能使用 dense，会报错。`arch22` 使用策略名也会在构图时报错。
-`arch35` 的具名策略和数学窗口对 MTE 与 UDMA 都生效。
+`arch35` 的 `builder_order`、`two_expert_pipeline` 和数学窗口适用于 MTE 与 UDMA。
 
 在 `ascend950` 上，MegaMoE 的 Push 和 Pull 使用相同的默认依赖轮询间隔，Cube 为 10 微秒、Vector 为
 30 微秒，适用于 EP 入口就绪等待及未指定任务级间隔的依赖等待。
@@ -683,7 +706,7 @@ recompute = MegaMoeRecomputeOptions(
 这些选项只用于 MXFP8；共享选项要求开启融合共享专家。整模块 checkpoint 仍由外层框架负责，
 不应为了打开选择性重算而同时重复开启相同范围的整模块重算。
 
-本改动使用 MX native ABI 7 和量化描述版本 3，必须配套重新构建 native payload；旧 ABI 会明确拒绝加载。
+本分支使用 MX native ABI 9 和量化描述版本 3，必须配套重新构建 native payload；旧 ABI 会明确拒绝加载。
 
 恢复 FC1 输入、路由和共享专家激活时，量化 task 只输出列轴数据与 scale，不分配或写回无消费者的行轴 HBM 缓冲。
 这保留 CANN 原有列轴数值及 UB 队列处理，尚未省去内部行轴量化计算。共享整 MLP 的 FC1 重放仍需行轴输入。

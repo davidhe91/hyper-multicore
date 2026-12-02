@@ -37,6 +37,8 @@ class DiagnosticSpec:
     execution_mode: str = "event_driven"
     vector_worker_stride: int = 2
     graph_adapter: Callable[[Any, RuntimeConfigC], ComputeGraph] | None = None
+    profile_record_floors: Mapping[str, tuple[int, int]] | None = None
+    profile_track: Callable[[int, int], tuple[str, int]] | None = None
 
 
 @dataclass(frozen=True)
