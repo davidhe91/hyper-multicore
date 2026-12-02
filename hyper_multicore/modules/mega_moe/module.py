@@ -44,7 +44,7 @@ from .spec import (
 from .placement_options import MegaMoePlacementOptions
 from .recompute import MegaMoeRecomputeOptions
 from .transport import requested_transport
-from .schedule import resolve_shared_stage_endpoints, validate_schedule_options
+from .schedule import resolve_compute_split, resolve_shared_stage_endpoints, validate_schedule_options
 
 
 
@@ -207,6 +207,9 @@ class MegaMoeExperts(MulticoreModule):
         numerics, tuning, scheduler, activation_parameters = _resolve_expert_options(
             precision, activation, numerics_options, tuning_options,
         )
+        compute_split = resolve_compute_split(tuning, scheduler, precision)
+        if compute_split is not None and shared_intermediate_size is not None:
+            raise ValueError('token_wave requires routed-only execution')
         if shared_intermediate_size is not None:
             if precision != "mxfp8":
                 raise ValueError("The shared expert requires MXFP8 precision")
@@ -229,6 +232,8 @@ class MegaMoeExperts(MulticoreModule):
         recompute = MegaMoeRecomputeOptions() if recompute_options is None else recompute_options
         if not isinstance(recompute, MegaMoeRecomputeOptions):
             raise TypeError('recompute_options must be MegaMoeRecomputeOptions or None')
+        if compute_split is not None and (numerics.apply_probs_before_fc2 or recompute.permute or recompute.activation):
+            raise ValueError('token_wave requires post-FC2 probability weighting and no selective recomputation')
         if precision != 'mxfp8' and any((recompute.permute, recompute.activation, recompute.shared_activation)):
             raise ValueError('Selective MegaMoE recomputation requires MXFP8')
         if recompute.shared_activation and shared_intermediate_size is None:
@@ -254,6 +259,7 @@ class MegaMoeExperts(MulticoreModule):
             "capacity_growth_factor": tuning.capacity_growth_factor,
             "dispatch_split": tuning.dispatch_split,
             "combine_split": tuning.combine_split,
+            "compute_split": compute_split,
             "precision": precision,
             "hot_replica": planner is not None,
             "planner_key": planner_key,
@@ -502,7 +508,7 @@ class MegaMoeExperts(MulticoreModule):
         tokens_per_expert: torch.Tensor | None,
         expert_weights: tuple,
         shared_expert_weights: tuple[torch.Tensor, torch.Tensor] | None = None,
-    ) -> tuple[torch.Tensor, bool]:
+    ) -> tuple[torch.Tensor, bool, Any]:
         """Defer rank-local weight errors until the binding or route collective."""
         try:
             hidden_flat = self._validate_forward_inputs(
@@ -510,12 +516,13 @@ class MegaMoeExperts(MulticoreModule):
             )
             if (self.shared_intermediate_size is None) != (shared_expert_weights is None):
                 raise _InvalidExpertWeights("shared_expert_weights and shared_intermediate_size must be specified together")
+            shared_weights = None
             if shared_expert_weights is not None:
                 try:
-                    self._backend.validate_shared_weights(self, shared_expert_weights, hidden_flat)
+                    shared_weights = self._backend.prepare_shared_weights(self, shared_expert_weights, hidden_flat)
                 except (AttributeError, TypeError, ValueError, RuntimeError) as error:
                     raise _InvalidExpertWeights(str(error)) from error
-            return hidden_flat, False
+            return hidden_flat, False, shared_weights
         except (_InvalidExpertWeights, _InvalidExpertWeightType):
             if self.ep_size == 1:
                 raise
@@ -524,7 +531,7 @@ class MegaMoeExperts(MulticoreModule):
             if self._resource_group.resources is None:
                 self._pending_layout = None
                 self._resource_group.compatibility_key = (self._base_compatibility_key, None)
-            return hidden_states.reshape(-1, self.hidden_size), True
+            return hidden_states.reshape(-1, self.hidden_size), True, None
 
     def forward(
         self,
@@ -556,7 +563,7 @@ class MegaMoeExperts(MulticoreModule):
             trusted counts must match ``topk_ids`` without rebuilding the histogram.
         """
         weights = expert_weights
-        hidden_flat, weight_error = self._prepare_forward_inputs(
+        hidden_flat, weight_error, shared_weights = self._prepare_forward_inputs(
             hidden_states, topk_ids, topk_weights, tokens_per_expert, weights, shared_expert_weights,
         )
         if torch.npu.is_current_stream_capturing():
@@ -578,15 +585,17 @@ class MegaMoeExperts(MulticoreModule):
                     raise
                 tiling_error = error
         prepare_execution = None
+        prepare_local = None
         if shared_tilings is not None and resources.spec.device_route_capacity_factor is not None:
             prepare_execution = partial(resources.prepare_forward, shared_tilings=shared_tilings)
+            prepare_local = partial(resources.prepare_bounded_local, hidden_flat, shared_tilings=shared_tilings)
         with prepare_expert_invocation(
             hidden_flat, topk_ids, topk_weights, tokens_per_expert, weights, resources,
             weight_error=weight_error, tiling_error=tiling_error, planner=self._planner,
-            prepare_execution=prepare_execution, **shared,
+            prepare_execution=prepare_execution, prepare_local=prepare_local, **shared,
         ) as route:
             if shared_tilings is not None:
-                shared["shared_tilings"] = shared_tilings
+                shared = {"shared_weights": shared_weights, "shared_tilings": shared_tilings}
             return self._backend.forward(
                 self, hidden_states, hidden_flat, topk_ids, topk_weights, weights, resources, route, **shared,
             )

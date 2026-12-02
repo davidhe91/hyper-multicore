@@ -35,6 +35,7 @@ class DiagnosticMode(IntEnum):
     NORMAL = 0
     PROFILE = 1
     TENSOR_DUMP_L1 = 2
+    WAVE_PROFILE = 3
 
 
 class PreparedDiagnosticRuntime:

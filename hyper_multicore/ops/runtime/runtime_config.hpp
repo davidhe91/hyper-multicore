@@ -50,6 +50,7 @@ enum class DiagnosticMode : uint32_t {
   NORMAL = 0,
   PROFILE = 1,
   TENSOR_DUMP_L1 = 2,
+  WAVE_PROFILE = 3,
 };
 
 enum class TaskAiCoreType : uint32_t {
