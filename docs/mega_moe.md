@@ -82,6 +82,7 @@ MegaMoE 不接受 TP 大小参数。
 | 公开接口 | 用途 | 使用约定 |
 | --- | --- | --- |
 | `MegaMoeExperts` | 配置模型尺寸和 EP 组，执行专家前反向并管理执行资源 | 公开稳定 API；专家参数由调用方持有，每次 forward 传入。 |
+| `MegaMoeRecomputeOptions` | MXFP8 重排、激活与共享专家重算 | 通过 `recompute_options=` 传入，默认全部关闭。 |
 | `MegaMoeNumericsOptions` | 配置路由概率的应用位置及 partial dW 精度 | 公开稳定 API；通过 `numerics_options=` 传入，按来源模型选择数值语义。 |
 | `MegaMoeTuningOptions` | 配置通信模式、容量、分片和可选调度 | 公开实验 API；通过 `tuning_options=` 传入。字段、可选值及默认执行策略不保证跨版本兼容，升级时须重新验证。 |
 | `MegaMoeSchedulerOptions` | 配置数学任务顺序、就绪扫描和 lowering | 公开实验 API；作为 `MegaMoeTuningOptions(scheduler=...)` 传入。 |
@@ -101,6 +102,7 @@ MegaMoE 不接受 TP 大小参数。
 | `precision` | `"bf16"` | 可选 `"bf16"` 或 `"mxfp8"`，硬件与权重要求见精度支持 |
 | `numerics_options` | `None` | FC2 后加权，原生 partial dW 精度，路由输出在共享加法左侧 |
 | `shared_intermediate_size` | `None` | 一个本地 MXFP8 共享专家的 SwiGLU 中间维度，启用时取 64 的正整数倍 |
+| `recompute_options` | `None` | 选择性重算；区别于外层整模块 checkpoint |
 | `tuning_options` | `None` | 使用默认执行策略，公开实验配置见执行调优 |
 
 本地专家数为 E/EP，专家归属按组内 rank 顺序确定。同一进程的 SHMEM 同时只能绑定一组有序的 EP 成员。
@@ -156,7 +158,7 @@ output = experts(
 | token 规格 | 按调用自动管理 | 按调用自动管理 |
 | 权重 | 模型持有，每次 forward 传入 `expert_weights`；EIO/EOI | 模型持有的外部 MX root；EIO |
 | H / I | 正整数；尺寸支持范围见下文 | 均须为 64 的正整数倍 |
-| 激活与概率位置 | 支持 SiLU 前后裁剪、FC2 前或后加权 | 支持 SiLU 前裁剪、FC2 后加权 |
+| 激活与概率位置 | 支持 SiLU 前后裁剪、FC2 前或后加权 | 支持 SiLU 前裁剪、FC2 前或后加权 |
 | 调度选择 | arch22 支持 compact、nominal 和专家批处理；arch35 使用逐专家 dense | arch35 逐专家 dense；拒绝 compact、nominal 和 batching |
 | 诊断 | task profiler 与适配范围内的 tensor dump | task profiler；不支持 tensor dump |
 | `dispatch_mode` | `push` / `pull` | `push` / `pull` |
@@ -287,7 +289,7 @@ python -m tests.torch._test_mega_moe_pangu_mxfp8_bitwise --case shared-streamk -
 
 当前可独立构造 `SiTUGLUParameters`。设备实现接入前，将它传给 `MegaMoeExperts` 会在构造时抛出
 `NotImplementedError`。MXFP8 使用 CANN 9.2 SwiGLU GroupQuant 前反向。通过
-`SwiGLUParameters(clamp_limit=7.0)` 启用 SiLU 前裁剪，SiLU 后裁剪和 FC2 前概率加权限于 BF16。
+`SwiGLUParameters(clamp_limit=7.0)` 启用 SiLU 前裁剪；SiLU 后裁剪限于 BF16，FC2 前概率加权两种精度均支持。
 
 `MegaMoeNumericsOptions` 通过 `numerics_options=` 配置通用数值选项：
 
@@ -649,3 +651,40 @@ Stream-K 时，这一组仍先执行权重梯度。
 `MegaMoeExperts` 不创建或转换专家参数。已有模型应在参数持有模块的 forward 内传入当前本地专家权重；
 若 gate/up 分开保存，模型侧需按正确顺序合并或调整参数布局，并处理对应的 checkpoint 与优化器状态。
 应在模块替换后创建优化器；完整接入及 checkpoint 处理见[模型接入指南](../examples/README.md)。
+
+## MXFP8 概率迁移与选择性重算
+
+`MegaMoeNumericsOptions(apply_probs_before_fc2=True)` 将路由概率随 Dispatch 发送到专家侧，
+在 SwiGLU 的 BF16 结果上乘以 FP32 概率，再进行双轴 MXFP8 量化。FC2 后按 Top-K 求和，
+不再次乘概率。反向在 SwiGLU 梯度阶段计算 dP，并随 dX 返回源 rank；选中的零概率仍保留路由和梯度。
+这与 FC2 后加权的量化位置不同，切换配置需要对齐来源模型的数学语义。
+
+```python
+from hyper_multicore import MegaMoeRecomputeOptions
+
+recompute = MegaMoeRecomputeOptions(
+    permute=True,
+    activation=True,
+    shared_full=True,
+)
+# 传入 MegaMoeExperts(..., precision="mxfp8", recompute_options=recompute)。
+```
+
+| 选项 | 前向释放的保存量 | 反向恢复工作 |
+| --- | --- | --- |
+| `permute` | 专家输入的列量化数据和 scale | 由原始输入、原置换和原计数重复 Dispatch 与输入双轴量化，不重跑路由器或 FC1/FC2 |
+| `activation` | 路由专家激活的列量化数据、scale；前置概率模式下的未加权激活 | 由保存的 FC1 输出恢复 SwiGLU、概率加权及量化；作为反向图中的任务执行 |
+| `shared_activation` | 共享专家激活的列量化数据和 scale | 由保存的共享 FC1 输出恢复 SwiGLU 和量化 |
+| `shared_full` | 共享输入的列量化数据、scale、FC1 输出及激活列量化结果 | 保存原始输入；反向使用当前权重重跑输入量化和 FC1，再在反向图中恢复激活。隐含 `shared_activation=True` |
+
+共享整 MLP 重算要求 FSDP 在反向重新提供共享 FC1 的前向权重轴；实现每次从参数根重新解析，
+不保存前向 AllGather 视图。首次实现的共享 FC1 恢复使用独立 CANN 量化和 Matmul 调用，
+不代表已经将该恢复阶段融合进 MegaMoE。重排重算增加一次 Dispatch，是否划算要结合显存和实测耗时判断。
+这些选项只用于 MXFP8；共享选项要求开启融合共享专家。整模块 checkpoint 仍由外层框架负责，
+不应为了打开选择性重算而同时重复开启相同范围的整模块重算。
+
+本改动使用 MX native ABI 7 和量化描述版本 3，必须配套重新构建 native payload；旧 ABI 会明确拒绝加载。
+
+恢复 FC1 输入、路由和共享专家激活时，量化 task 只输出列轴数据与 scale，不分配或写回无消费者的行轴 HBM 缓冲。
+这保留 CANN 原有列轴数值及 UB 队列处理，尚未省去内部行轴量化计算。共享整 MLP 的 FC1 重放仍需行轴输入。
+重排恢复目前在融合反向入口执行；其恢复时机、前向释放粒度与非融合实现不同，峰值和收益需实测。
