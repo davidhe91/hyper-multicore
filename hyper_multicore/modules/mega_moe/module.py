@@ -42,6 +42,7 @@ from .spec import (
     _device_route_capacity_factor,
 )
 from .placement_options import MegaMoePlacementOptions
+from .recompute import MegaMoeRecomputeOptions
 from .transport import requested_transport
 from .schedule import resolve_shared_stage_endpoints, validate_schedule_options
 
@@ -132,8 +133,6 @@ def _resolve_expert_options(precision, activation, numerics_options, tuning_opti
     activation_parameters = _resolve_activation_parameters(activation)
     if precision == "mxfp8":
         validate_mxfp8_activation(activation_parameters)
-        if numerics.apply_probs_before_fc2:
-            raise ValueError("MXFP8 does not support before-FC2 probability weighting")
     return numerics, tuning, scheduler, activation_parameters
 
 
@@ -172,6 +171,7 @@ class MegaMoeExperts(MulticoreModule):
         activation: SwiGLUParameters | SiTUGLUParameters | None = None,
         numerics_options: MegaMoeNumericsOptions | None = None,
         tuning_options: MegaMoeTuningOptions | None = None,
+        recompute_options: MegaMoeRecomputeOptions | None = None,
         expert_placement: MegaMoePlacementOptions | None = None,
         shared_intermediate_size: int | None = None,
     ) -> None:
@@ -197,6 +197,7 @@ class MegaMoeExperts(MulticoreModule):
                 ``hyper_multicore.experimental``. None selects the default policy.
                 Options are validated and copied into the instance configuration;
                 they do not change the chosen probability or clamp semantics.
+            recompute_options: MXFP8 selective saved-state replay; defaults to retaining both axes.
             shared_intermediate_size: Width of the local MXFP8 shared expert after activation.
                 None selects routed-only execution.
 
@@ -225,7 +226,15 @@ class MegaMoeExperts(MulticoreModule):
             if not isinstance(settings, str):
                 raise TypeError("Planner configuration_key() must return a string")
             planner_key = (type(planner).__module__, type(planner).__qualname__, settings)
+        recompute = MegaMoeRecomputeOptions() if recompute_options is None else recompute_options
+        if not isinstance(recompute, MegaMoeRecomputeOptions):
+            raise TypeError('recompute_options must be MegaMoeRecomputeOptions or None')
+        if precision != 'mxfp8' and any((recompute.permute, recompute.activation, recompute.shared_activation)):
+            raise ValueError('Selective MegaMoE recomputation requires MXFP8')
+        if recompute.shared_activation and shared_intermediate_size is None:
+            raise ValueError('Shared activation recomputation requires a fused shared expert')
         specification = {
+            'recompute': recompute,
             "device_route_capacity_factor": _device_route_capacity_factor(),
             "local_num_tokens": _COMMUNICATION_SPLIT,
             "hidden_size": hidden_size,

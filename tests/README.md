@@ -323,3 +323,16 @@ export HP_MEGA_MOE_EVIDENCE_DIR="$PWD/logs/moe-results"
 测试结果包括实际收集数量、退出码、JUnit 和 worker 日志。
 默认单分支 wheel 另在实际构建环境完整回归，确认默认入口和功能保持可用。
 验证环境差异和结果分别记录；构建矩阵描述构建输入，运行兼容性通过对应环境中的测试检查。
+
+### MXFP8 概率及选择性重算验收
+
+Ascend950 上，先运行单卡独立 CANN 组合参考，再运行双卡 Push/Pull 回归：
+
+```bash
+python -m pytest tests/torch/test_mega_moe_device_route.py::test_mxfp8_selective_oracle -v -s
+python -m pytest tests/torch/test_mega_moe_device_route.py::test_mxfp8_selective_recompute -v -s
+```
+
+第一项检查 FC2 前后加权、路由/共享重算的输出与全部梯度；第二项覆盖零概率、冷专家、
+非整块 token 数、多个未完成前向和乱序反向，并在反向前替换物理权重轴。
+CPU 测试仅验证 ABI、任务依赖和参数，不代表上述 NPU 数值验收通过。
