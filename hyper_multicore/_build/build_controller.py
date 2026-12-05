@@ -115,6 +115,7 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
     env = adapter_environment(python, isolated=run.isolated)
     compile_adapter(python, directory / "torch", payload, "torch",
                     [f"-DHP_MULTICORE_VENDOR_ROOT={common / 'lib/vendors/hyper_multicore_nn'}",
+                     f"-DHP_ROUTE_SORT_HEADERS={common.parent / 'route-sort-headers'}",
                      "-DHP_MULTICORE_NPU_ARCHS=" + ";".join(str(sdk["npu_arch"]) for sdk in sdks.values())],
                     args, run, env, identifier)
     validate_elf(payload / "libhyper_multicore_torch.so", identity["host_arch"], run.commands, env)
@@ -404,6 +405,10 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path) -> t
                HP_OPS_TENSOR_SOURCE=prepared.get("ops_tensor_source", ""),
                HP_VENDOR_HOST_IDENTITY=prepared["host_input_identity"])
     build_vendors(command, prepared["pending"], args.jobs, run, env)
+    if "arch35" in sdks:
+        run.commands([str(python), str(ROOT / "hyper_multicore/_build/assemble_multicore_source.py"),
+                      "--route-sort-headers", "--ops-transformer-source", prepared["ops_transformer_source"],
+                      "--work-dir", str(directory / "route-sort-headers")], label="route-sort-headers", env=env)
     run.commands(command + ["--phase", "merge"], label="common-merge", env=env)
     run.vendor_requests = [json.loads(p.read_text())
                            for p in sorted((directory / "work").glob("vendor-request-*.json"))]

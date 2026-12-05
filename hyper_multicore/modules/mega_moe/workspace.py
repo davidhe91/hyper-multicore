@@ -34,7 +34,7 @@ from hyper_multicore.scheduler.config import (
 from hyper_multicore.shmem import _lifecycle
 
 from .probability import PROBABILITY_PLANES, ProbabilityPlane
-from .spec import MegaMoeSpec, _resolve_receive_capacity, expert_event_layout
+from .spec import MAX_INDEXED_ROUTES, MegaMoeSpec, _resolve_receive_capacity, expert_event_layout
 
 # The composed Cube-only GMM and SwiGLU-grad kernels do not use these
 # tensor arguments. Keep non-empty ABI placeholders; native tiling reserves
@@ -56,10 +56,15 @@ def _workspace_allocation_specs(
     apply_probs_before_fc2: bool = False,
     precision: str = 'bf16',
     shared_intermediate_size: int | None = None,
+    fuse_token_permute: bool = False,
+    top_k: int = 1,
 ) -> tuple[tuple[str, _lifecycle._AllocationSpec], ...]:  # pylint: disable=protected-access
     """Return the single ordered physical Allocation description for a workspace."""
     data_field = "source_buffer" if dispatch_mode == "pull" else "expert_buffer"
     data_rows = routed_slots if dispatch_mode == "pull" else receive_capacity
+    if fuse_token_permute and top_k == 1:
+        # Indexed backward can keep dY and X live together. Top-K >= 2 already has room for both.
+        data_rows = max(data_rows, 2 * min(routed_slots, MAX_INDEXED_ROUTES))
     event_capacity, _ = expert_event_layout(num_experts, ep_size, precision, shared_intermediate_size)
     event_bytes = event_workspace_bytes(ep_size, event_capacity)
     allocation_spec = _lifecycle._AllocationSpec  # pylint: disable=protected-access
@@ -69,6 +74,11 @@ def _workspace_allocation_specs(
         ("forward_event_counters", allocation_spec((event_bytes,), torch.uint8, _WORKSPACE_ALIGNMENT)),
         ("backward_event_counters", allocation_spec((event_bytes,), torch.uint8, _WORKSPACE_ALIGNMENT)),
     )
+    if fuse_token_permute:
+        routes = min(routed_slots, MAX_INDEXED_ROUTES)
+        aligned = (routes + 7) // 8 * 8
+        index_words = 8 * aligned + 2 * ep_size + 32
+        allocations += (("dispatch_indices", allocation_spec((index_words,), torch.int32, _WORKSPACE_ALIGNMENT)),)
     if apply_probs_before_fc2:
         # Cover every lossless destination before expert placement changes rows.
         allocations += (("probability_workspace", allocation_spec(
@@ -102,6 +112,8 @@ def _spec_workspace_bytes(
         apply_probs_before_fc2=specification.get("apply_probs_before_fc2", False),
         precision=specification.get("precision", "bf16"),
         shared_intermediate_size=specification.get("shared_intermediate_size"),
+        fuse_token_permute=specification.get("fuse_token_permute", False),
+        top_k=specification["top_k"],
     )
     return sum(
         spec.dtype.itemsize * math.prod(spec.shape)
@@ -122,6 +134,8 @@ def _bound_workspace_allocations(spec: MegaMoeSpec, dtype: torch.dtype, receive_
         apply_probs_before_fc2=spec.apply_probs_before_fc2,
         precision=spec.precision,
         shared_intermediate_size=spec.shared_intermediate_size,
+        fuse_token_permute=spec.fuse_token_permute,
+        top_k=spec.top_k,
     )
 
 
@@ -173,6 +187,7 @@ class MegaMoeWorkspace:
     source_buffer: Any | None = None
     expert_buffer: Any | None = None
     routed_buffer: Any | None = None
+    dispatch_indices: Any | None = None
     forward_event_counters: Any | None = None
     backward_event_counters: Any | None = None
     gmm_workspace: Any | None = None
@@ -448,7 +463,8 @@ class MegaMoeWorkspace:
         if self.closing:
             remaining = tuple(tensor is not None for tensor in (
                 self.source_buffer, self.expert_buffer, self.routed_buffer,
-                self.forward_event_counters, self.backward_event_counters, self.probability_workspace))
+                self.forward_event_counters, self.backward_event_counters, self.probability_workspace,
+                self.dispatch_indices))
             peers = _collective.exchange(
                 remaining,
                 group=self._root_group(),
@@ -463,6 +479,7 @@ class MegaMoeWorkspace:
             "forward_event_counters",
             "backward_event_counters",
             "probability_workspace",
+            "dispatch_indices",
         ):
             tensor = getattr(self, field_name)
             if tensor is None:
@@ -500,6 +517,7 @@ class MegaMoeWorkspace:
                 self.source_buffer,
                 self.expert_buffer,
                 self.routed_buffer,
+                self.dispatch_indices,
                 self.forward_event_counters,
                 self.backward_event_counters,
                 self.gmm_workspace,

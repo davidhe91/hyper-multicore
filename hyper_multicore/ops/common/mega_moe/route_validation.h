@@ -25,10 +25,10 @@ struct BoundedRouteValidation {
     int32_t topk;
 
     __aicore__ inline void Source(LocalTensor<int32_t> counts, int64_t base) const {
-        // Bits 0–4 describe routed participation, bits 6–7 shared weight gradients.
-        constexpr int32_t participationMask = 0x1f | (3 << 6);
+        // Bits 0–4 describe routed participation, 6–7 shared weight gradients, and 9 indexed source rows.
+        constexpr int32_t routeMask = 0x1f | (3 << 6) | (1 << 9);
         const int32_t mask = counts.GetValue(2);
-        if ((mask & ~participationMask) != 0 || counts.GetValue(base) != 0 ||
+        if ((mask & ~routeMask) != 0 || counts.GetValue(base) != 0 ||
             counts.GetValue(base + 1) != tokens || counts.GetValue(base + 2) != mask) AscendC::Trap();
     }
     __aicore__ inline void Count(int32_t n, int32_t hidden) const {
