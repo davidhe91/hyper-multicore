@@ -374,9 +374,10 @@ class MXFP8Execution:
                 if indexed_dispatch:
                     hidden_rows = original_hidden.reshape(-1, spec.hidden_size)
                     tokens = hidden_rows.shape[0]
-                    # The first token range holds dY. Both ranges stay live until peer reads finish.
-                    input_replay_source = workspace.source_buffer[tokens:2 * tokens]
-                    input_replay_source.copy_(hidden_rows)
+                    # Both dY and replay X use the same planned stride on every peer.
+                    plan_tokens = spec.local_num_tokens
+                    input_replay_source = workspace.source_buffer[plan_tokens:2 * plan_tokens]
+                    input_replay_source[:tokens].copy_(hidden_rows)
                 elif spec.dispatch_mode == 'pull':
                     replay_source = workspace.routed_buffer
                     if probs.numel():
@@ -400,7 +401,8 @@ class MXFP8Execution:
             du_row, du_scale, du_col, du_col_scale = _quantized_buffers(
                 capacity, 2 * spec.intermediate_size, spec.local_experts, device)
             pull = spec.dispatch_mode == 'pull'
-            source = (workspace.source_buffer[:metadata.source_rows] if pull else
+            source_rows = spec.local_num_tokens if indexed_dispatch else metadata.source_rows
+            source = (workspace.source_buffer[:source_rows] if pull else
                       torch.empty((metadata.source_rows, spec.hidden_size), dtype=torch.bfloat16, device=device))
             dispatch = (torch.empty((capacity, spec.hidden_size), dtype=torch.bfloat16, device=device)
                         if pull else workspace.expert_buffer)
@@ -420,8 +422,7 @@ class MXFP8Execution:
                 dw2 = torch.empty(weight2.logical_shape, dtype=partial_dtype, device=device)
             dy = gradient.reshape(-1, spec.hidden_size).contiguous()
             if indexed_dispatch:
-                source = source[:dy.shape[0]]
-                source.copy_(dy)
+                source[:dy.shape[0]].copy_(dy)
             elif spec.apply_probs_before_fc2:
                 if metadata.source_rows:
                     multicore_ops.moe_token_permute_from_mapping_out(

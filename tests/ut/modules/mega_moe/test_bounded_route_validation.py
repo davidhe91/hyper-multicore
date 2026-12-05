@@ -72,7 +72,7 @@ int main() {
         std::vector<int32_t> counts(p * (e + 3));
         for (auto& value : counts) std::cin >> value;
         try {
-            BoundedRouteValidation validation{capacity, t, k};
+            BoundedRouteValidation validation{capacity, t, k, h};
             for (int source = 0; source < p; ++source) {
                 const auto base = source * (e + 3);
                 validation.Source({counts}, base);

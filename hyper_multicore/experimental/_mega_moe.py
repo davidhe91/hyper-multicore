@@ -104,9 +104,8 @@ class MegaMoeTuningOptions:
             or 512 and selects 256 when omitted. Other policies require None.
         fuse_token_permute: Use indexed Dispatch for forward X, backward dY and
             backward X when input recomputation is enabled. Defaults to True for
-            whole-expert Ascend950 MXFP8 device routing with UDMA Pull, 128-row
-            Dispatch and FC2 pre-weighting. Backward follows the actual forward
-            path, including fallback.
+            whole-expert Ascend950 MXFP8 device routing with UDMA Pull and FC2
+            pre-weighting. Backward follows the corresponding forward path.
     """
 
     dispatch_mode: Literal["push", "pull"] = "push"

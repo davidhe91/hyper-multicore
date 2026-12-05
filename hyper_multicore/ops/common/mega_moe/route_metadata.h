@@ -291,18 +291,21 @@ __aicore__ inline void BuildMetadata(GM_ADDR input, GM_ADDR offsets, GM_ADDR siz
     const MetadataLayout layout{p, e, rank, hidden, stride, local, row_stride, header, span,
                                 static_cast<int64_t>(4 * stride + local) * 8,
                                 static_cast<int64_t>(2 * stride) * 4};
-    const auto aligned = Aligned(span);
-    MetadataScratch scratch{memory, memory[aligned].ReinterpretCast<int64_t>(), memory[aligned + 2 * stride],
-                            memory[aligned + 3 * stride].ReinterpretCast<int64_t>()};
+    const int64_t counts_words = bytes / sizeof(int32_t) - 3 * stride - 2 * Aligned(local);
+    MetadataScratch scratch{memory, memory[counts_words].ReinterpretCast<int64_t>(), memory[counts_words + 2 * stride],
+                            memory[counts_words + 3 * stride].ReinterpretCast<int64_t>()};
     const int32_t block = GetBlockIdx();
-    const bool source = block < programs;
-    const int32_t begin = (source ? block : block - programs) * group;
-    const int32_t owned = p - begin < group ? p - begin : group;
-    if (source) {
-        BuildSourceMetadata<Summarize>(layout, scratch, input, offsets, sizes, summary, begin, owned, validation,
-                                       index_ranges);
-    } else {
-        BuildDestinationMetadata(layout, scratch, input, offsets, sizes, begin, owned, programs, validation);
+    const int32_t blocks = GetBlockNum();
+    for (int32_t program = block; program < 2 * programs; program += blocks) {
+        const bool source = program < programs;
+        const int32_t begin = (source ? program : program - programs) * group;
+        const int32_t owned = p - begin < group ? p - begin : group;
+        if (source) {
+            BuildSourceMetadata<Summarize>(layout, scratch, input, offsets, sizes, summary, begin, owned, validation,
+                                           index_ranges);
+        } else {
+            BuildDestinationMetadata(layout, scratch, input, offsets, sizes, begin, owned, programs, validation);
+        }
     }
     if (zero_bytes > 0) {
         // Reuse the metadata UB after its final store. Each block owns disjoint 32-byte lines.
@@ -311,7 +314,7 @@ __aicore__ inline void BuildMetadata(GM_ADDR input, GM_ADDR offsets, GM_ADDR siz
         AscendC::Duplicate(memory, 0, chunk);
         AscendC::PipeBarrier<PIPE_ALL>();
         for (int64_t start = static_cast<int64_t>(block) * chunk; start < words;
-             start += static_cast<int64_t>(2 * programs) * chunk) {
+             start += static_cast<int64_t>(blocks) * chunk) {
             const int32_t left = words - start;
             Store(zero_storage + start * sizeof(int32_t), memory, left < chunk ? left : chunk);
         }

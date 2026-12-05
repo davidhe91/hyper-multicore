@@ -247,8 +247,7 @@ class MegaMoeExperts(MulticoreModule):
         transport = requested_transport()
         indexed_dispatch = (tuning.fuse_token_permute and precision == "mxfp8"
                             and numerics.apply_probs_before_fc2 and ep_size > 1 and device_route is not None
-                            and tuning.dispatch_mode == "pull" and transport != "mte" and compute_split is None
-                            and tuning.dispatch_split == 128 and hidden_size <= 32768)
+                            and tuning.dispatch_mode == "pull" and transport != "mte" and compute_split is None)
         specification = {
             'recompute': recompute,
             "device_route_capacity_factor": device_route,

@@ -34,7 +34,6 @@ from .recompute import MegaMoeRecomputeOptions
 
 
 _COMMUNICATION_SPLIT = 128
-MAX_INDEXED_ROUTES = 32768
 _DEFAULT_CAPACITY_FACTOR = 1.25
 
 
