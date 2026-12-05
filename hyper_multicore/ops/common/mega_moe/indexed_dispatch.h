@@ -23,7 +23,7 @@ struct DispatchIndexTrace {
 };
 
 __aicore__ inline void CheckIndexedSlice(const MulticoreMoE::TransferSlice &slice) {
-  if (slice.source < 0 || slice.destination < 0 || slice.count > kDispatchTileRows * slice.hidden ||
+  if (slice.source < 0 || slice.destination < 0 ||
       slice.first % slice.hidden || slice.count % slice.hidden ||
       slice.source % slice.hidden || slice.destination % slice.hidden) AscendC::Trap();
 }
@@ -55,37 +55,64 @@ __aicore__ inline void FetchDispatchRecords(GM_ADDR dst, GM_ADDR src, uint32_t r
   }
 }
 
+__aicore__ inline void StoreLocalIndexedRow(AscendC::GlobalTensor<bfloat16_t> dst,
+                                           AscendC::LocalTensor<bfloat16_t> src, uint32_t width, bool aligned) {
+  if (aligned) {
+    AscendC::DataCopy(dst, src, width);
+  } else {
+    AscendC::DataCopyPad(dst, src, {1, static_cast<uint32_t>(width * sizeof(bfloat16_t)), 0, 0, 0});
+  }
+}
+
 template <uint32_t RecordWords>
 __aicore__ inline void ReadLocalIndexedRows(GM_ADDR output, GM_ADDR input, AscendC::LocalTensor<uint32_t> records,
                                             uint32_t rows, uint32_t hidden, AscendC::TPipe &pipe) {
   using namespace AscendC;
   TBuf<TPosition::VECCALC> staging;
-  pipe.InitBuffer(staging, 2 * hidden * sizeof(bfloat16_t));
+  constexpr uint32_t kLocalColumns = 32768;
+  const uint32_t columns = hidden < kLocalColumns ? hidden : kLocalColumns;
+  const uint32_t stride = (columns + 15) / 16 * 16;
+  const bool aligned = hidden % 16 == 0;
+  pipe.InitBuffer(staging, 2 * stride * sizeof(bfloat16_t));
   auto buf = staging.Get<bfloat16_t>();
   GlobalTensor<bfloat16_t> src, dst;
   src.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(input));
   dst.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(output));
-  SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
-  SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
-  for (uint32_t row = 0; row < rows; ++row) {
-    auto event = static_cast<TEventID>(row % 2);
-    WaitFlag<HardEvent::MTE3_MTE2>(event);
-    DataCopy(buf[(row % 2) * hidden], src[static_cast<uint64_t>(records.GetValue(RecordWords * row)) * hidden], hidden);
-    SetFlag<HardEvent::MTE2_MTE3>(event);
-    if (row) {
-      auto previous = static_cast<TEventID>((row - 1) % 2);
-      WaitFlag<HardEvent::MTE2_MTE3>(previous);
-      DataCopy(dst[static_cast<uint64_t>(row - 1) * hidden], buf[((row - 1) % 2) * hidden], hidden);
-      SetFlag<HardEvent::MTE3_MTE2>(previous);
+  for (uint32_t column = 0; column < hidden; column += columns) {
+    const uint32_t width = hidden - column < columns ? hidden - column : columns;
+    const DataCopyExtParams copy{1, static_cast<uint32_t>(width * sizeof(bfloat16_t)), 0, 0, 0};
+    const DataCopyPadExtParams<bfloat16_t> pad{false, 0, 0, 0};
+    SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+    SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+    for (uint32_t row = 0; row < rows; ++row) {
+      auto event = static_cast<TEventID>(row % 2);
+      WaitFlag<HardEvent::MTE3_MTE2>(event);
+      const uint64_t source_row = records.GetValue(RecordWords * row);
+      auto staging_row = buf[(row % 2) * stride];
+      auto source = src[source_row * hidden + column];
+      if (aligned) {
+        DataCopy(staging_row, source, width);
+      } else {
+        DataCopyPad(staging_row, source, copy, pad);
+      }
+      SetFlag<HardEvent::MTE2_MTE3>(event);
+      if (row) {
+        auto previous = static_cast<TEventID>((row - 1) % 2);
+        WaitFlag<HardEvent::MTE2_MTE3>(previous);
+        StoreLocalIndexedRow(dst[static_cast<uint64_t>(row - 1) * hidden + column],
+                             buf[((row - 1) % 2) * stride], width, aligned);
+        SetFlag<HardEvent::MTE3_MTE2>(previous);
+      }
     }
+    const uint32_t tail = rows - 1;
+    auto event = static_cast<TEventID>(tail % 2);
+    WaitFlag<HardEvent::MTE2_MTE3>(event);
+    StoreLocalIndexedRow(dst[static_cast<uint64_t>(tail) * hidden + column],
+                         buf[(tail % 2) * stride], width, aligned);
+    SetFlag<HardEvent::MTE3_MTE2>(event);
+    WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+    WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
   }
-  const uint32_t tail = rows - 1;
-  auto event = static_cast<TEventID>(tail % 2);
-  WaitFlag<HardEvent::MTE2_MTE3>(event);
-  DataCopy(dst[static_cast<uint64_t>(tail) * hidden], buf[(tail % 2) * hidden], hidden);
-  SetFlag<HardEvent::MTE3_MTE2>(event);
-  WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
-  WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
   PipeBarrier<PIPE_ALL>();
 }
 
@@ -114,7 +141,7 @@ __aicore__ inline void RunIndexedDispatch(const MulticoreRuntime::TaskDesc &task
   const auto slice = MulticoreMoE::ResolveTransfer(task, inputs, route);
   if (slice.count == 0) return;
   CheckIndexedSlice(slice);
-  const uint32_t rows = slice.count / slice.hidden;
+  const uint32_t total_rows = slice.count / slice.hidden;
   const uint32_t row_bytes = slice.hidden * sizeof(bfloat16_t);
   const uint32_t base = launch->buffer_count - MX_INDEXED_DISPATCH_OPERANDS;
   const uint32_t total_routes = launch->buffer_bytes[base] / sizeof(int32_t);
@@ -123,10 +150,11 @@ __aicore__ inline void RunIndexedDispatch(const MulticoreRuntime::TaskDesc &task
   constexpr uint32_t kRecordBytes = kIndexedRecordWords * sizeof(uint32_t);
   const uint64_t sort_bytes = IndexedSortWords(total_routes) * sizeof(uint32_t);
   const uint64_t directory_bytes = sort_bytes + IndexedAlignedRoutes(total_routes) * kRecordBytes;
-  if (source_row + rows > total_routes ||
+  const uint32_t lanes = route.ep < launch->cube_count ? route.ep : launch->cube_count;
+  if (source_row + total_rows > total_routes ||
       static_cast<uint64_t>(launch->local_tokens) * row_bytes > launch->buffer_bytes[task.inputs[1].input_position] ||
-      (target_row + rows) * row_bytes > launch->buffer_bytes[task.outputs[0].input_position] ||
-      directory_bytes + (2 * route.ep + launch->cube_count) * sizeof(uint32_t) > launch->buffer_bytes[base + 1])
+      (target_row + total_rows) * row_bytes > launch->buffer_bytes[task.outputs[0].input_position] ||
+      directory_bytes + (2 * route.ep + lanes) * sizeof(uint32_t) > launch->buffer_bytes[base + 1])
     AscendC::Trap();
   auto record_base = inputs[base + 1] + sort_bytes;
   const bool local = slice.peer == plane::my_pe();
@@ -150,58 +178,64 @@ __aicore__ inline void RunIndexedDispatch(const MulticoreRuntime::TaskDesc &task
       state.source_end = begin + count;
       state.peer = slice.peer;
     }
-    if (source_row < state.source_begin || source_row + rows > state.source_end) AscendC::Trap();
+    if (source_row < state.source_begin || source_row + total_rows > state.source_end) AscendC::Trap();
     fetch = state.staging + (source_row - state.source_begin) * kRecordBytes;
   }
-  TPipe pipe;
-  TBuf<TPosition::VECCALC> record_buffer, probability_buffer, token_buffer;
-  pipe.InitBuffer(record_buffer, kDispatchTileRows * kIndexedRecordWords * sizeof(uint32_t));
-  pipe.InitBuffer(probability_buffer, kDispatchTileRows * sizeof(uint32_t));
   const bool save_route = launch->buffer_bytes[base + 3] != 0;
-  if (save_route) pipe.InitBuffer(token_buffer, kDispatchTileRows * sizeof(uint32_t));
-  auto records = record_buffer.Get<uint32_t>();
-  auto probabilities = probability_buffer.Get<uint32_t>();
-  GlobalTensor<uint32_t> fetched, received_probabilities;
-  fetched.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(fetch));
-  DataCopyPad(records, fetched, {1, rows * kIndexedRecordWords * static_cast<uint32_t>(sizeof(uint32_t)), 0, 0, 0},
-              {false, 0, 0, 0});
-  SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
-  WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+  const uint64_t end_bytes = (target_row + total_rows) * sizeof(uint32_t);
+  if (save_route && (end_bytes > launch->buffer_bytes[base + 3] || end_bytes > launch->buffer_bytes[base + 4]))
+    AscendC::Trap();
+  const auto probability_plane = IndexedReceivedProbabilities(task, inputs, launch, target_row, total_rows);
+  const auto output_base = inputs[task.outputs[0].input_position] + target_row * row_bytes;
+  const auto input = inputs[task.inputs[1].input_position];
+  for (uint32_t offset = 0; offset < total_rows; offset += kDispatchTileRows) {
+    const uint32_t remaining = total_rows - offset;
+    const uint32_t rows = remaining < kDispatchTileRows ? remaining : kDispatchTileRows;
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> record_buffer, probability_buffer, token_buffer;
+    pipe.InitBuffer(record_buffer, kDispatchTileRows * kIndexedRecordWords * sizeof(uint32_t));
+    pipe.InitBuffer(probability_buffer, kDispatchTileRows * sizeof(uint32_t));
+    if (save_route) pipe.InitBuffer(token_buffer, kDispatchTileRows * sizeof(uint32_t));
+    auto records = record_buffer.Get<uint32_t>();
+    auto probabilities = probability_buffer.Get<uint32_t>();
+    GlobalTensor<uint32_t> fetched, received_probabilities;
+    fetched.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(fetch + offset * kRecordBytes));
+    DataCopyPad(records, fetched, {1, rows * kIndexedRecordWords * static_cast<uint32_t>(sizeof(uint32_t)), 0, 0, 0},
+                {false, 0, 0, 0});
+    SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+    WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
 
-  auto output = inputs[task.outputs[0].input_position] + target_row * row_bytes;
-  auto input = inputs[task.inputs[1].input_position];
-  if (local) {
-    ReadLocalIndexedRows<kIndexedRecordWords>(output, input, records, rows, slice.hidden, pipe);
-  } else {
-    plane::gather_udma_complete(rows, slice.peer, dual_qp, pipe,
-                                IndexedRows<kIndexedRecordWords>{output, input, records, row_bytes});
-  }
+    auto output = output_base + static_cast<uint64_t>(offset) * row_bytes;
+    if (local) {
+      ReadLocalIndexedRows<kIndexedRecordWords>(output, input, records, rows, slice.hidden, pipe);
+    } else {
+      plane::gather_udma_complete(rows, slice.peer, dual_qp, pipe,
+                                  IndexedRows<kIndexedRecordWords>{output, input, records, row_bytes});
+    }
 
-  for (uint32_t row = 0; row < rows; ++row) {
-    probabilities.SetValue(row, records.GetValue(kIndexedRecordWords * row + 1));
+    for (uint32_t row = 0; row < rows; ++row) {
+      probabilities.SetValue(row, records.GetValue(kIndexedRecordWords * row + 1));
+    }
+    received_probabilities.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(probability_plane) + offset);
+    GlobalTensor<uint32_t> saved_tokens, saved_probabilities;
+    LocalTensor<uint32_t> token_ids;
+    if (save_route) {
+      token_ids = token_buffer.Get<uint32_t>();
+      for (uint32_t row = 0; row < rows; ++row) token_ids.SetValue(row, records.GetValue(kIndexedRecordWords * row));
+      saved_tokens.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[base + 3]) + target_row + offset);
+      saved_probabilities.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[base + 4]) + target_row + offset);
+    }
+    SetFlag<HardEvent::S_MTE3>(EVENT_ID0);
+    WaitFlag<HardEvent::S_MTE3>(EVENT_ID0);
+    const DataCopyExtParams write{1, rows * static_cast<uint32_t>(sizeof(uint32_t)), 0, 0, 0};
+    DataCopyPad(received_probabilities, probabilities, write);
+    if (save_route) {
+      DataCopyPad(saved_tokens, token_ids, write);
+      DataCopyPad(saved_probabilities, probabilities, write);
+    }
+    SetFlag<HardEvent::MTE3_S>(EVENT_ID0);
+    WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
   }
-  const auto probability_plane = IndexedReceivedProbabilities(task, inputs, launch, target_row, rows);
-  received_probabilities.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(probability_plane));
-  GlobalTensor<uint32_t> saved_tokens, saved_probabilities;
-  LocalTensor<uint32_t> token_ids;
-  if (save_route) {
-    const uint64_t end_bytes = (target_row + rows) * sizeof(uint32_t);
-    if (end_bytes > launch->buffer_bytes[base + 3] || end_bytes > launch->buffer_bytes[base + 4]) AscendC::Trap();
-    token_ids = token_buffer.Get<uint32_t>();
-    for (uint32_t row = 0; row < rows; ++row) token_ids.SetValue(row, records.GetValue(kIndexedRecordWords * row));
-    saved_tokens.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[base + 3]) + target_row);
-    saved_probabilities.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[base + 4]) + target_row);
-  }
-  SetFlag<HardEvent::S_MTE3>(EVENT_ID0);
-  WaitFlag<HardEvent::S_MTE3>(EVENT_ID0);
-  const DataCopyExtParams write{1, rows * static_cast<uint32_t>(sizeof(uint32_t)), 0, 0, 0};
-  DataCopyPad(received_probabilities, probabilities, write);
-  if (save_route) {
-    DataCopyPad(saved_tokens, token_ids, write);
-    DataCopyPad(saved_probabilities, probabilities, write);
-  }
-  SetFlag<HardEvent::MTE3_S>(EVENT_ID0);
-  WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
 }
 
 __aicore__ inline void RunIndexedBackwardGet(const MulticoreRuntime::TaskDesc &task, GM_ADDR *inputs,
@@ -212,50 +246,60 @@ __aicore__ inline void RunIndexedBackwardGet(const MulticoreRuntime::TaskDesc &t
   const auto slice = MulticoreMoE::ResolveTransfer(task, inputs, route);
   if (slice.count == 0) return;
   CheckIndexedSlice(slice);
-  const uint32_t rows = slice.count / slice.hidden;
+  const uint32_t total_rows = slice.count / slice.hidden;
   const uint32_t row_bytes = slice.hidden * sizeof(bfloat16_t);
   const uint64_t target_row = (slice.destination + slice.first) / slice.hidden;
   const uint32_t base = launch->buffer_count - MX_INDEXED_BACKWARD_OPERANDS;
   const uint32_t source_slot = input_replay ? base : task.inputs[1].input_position;
   const uint32_t index_slot = base + 1;
-  if ((target_row + rows) * sizeof(uint32_t) > launch->buffer_bytes[index_slot] ||
-      (target_row + rows) * row_bytes > launch->buffer_bytes[task.outputs[0].input_position] ||
+  if ((target_row + total_rows) * sizeof(uint32_t) > launch->buffer_bytes[index_slot] ||
+      (target_row + total_rows) * row_bytes > launch->buffer_bytes[task.outputs[0].input_position] ||
       static_cast<uint64_t>(launch->local_tokens) * row_bytes > launch->buffer_bytes[source_slot]) {
     AscendC::Trap();
     return;
   }
-  TPipe pipe;
-  TBuf<TPosition::VECCALC> index_buffer;
-  pipe.InitBuffer(index_buffer, kDispatchTileRows * sizeof(uint32_t));
-  auto route_words = index_buffer.Get<uint32_t>();
-  GlobalTensor<uint32_t> saved_tokens;
-  saved_tokens.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[index_slot]) + target_row);
-  const DataCopyExtParams copy{1, rows * static_cast<uint32_t>(sizeof(uint32_t)), 0, 0, 0};
-  DataCopyPad(route_words, saved_tokens, copy, {false, 0, 0, 0});
-  SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
-  WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
-  auto output = inputs[task.outputs[0].input_position] + target_row * row_bytes;
-  auto input = inputs[source_slot];
-  if (slice.peer == plane::my_pe()) {
-    ReadLocalIndexedRows<1>(output, input, route_words, rows, slice.hidden, pipe);
-  } else {
-    plane::gather_udma_complete(rows, slice.peer, MulticoreRuntime::UsesDualQp(task), pipe,
-                                IndexedRows<1>{output, input, route_words, row_bytes});
-  }
+  const uint32_t probability_slot = base + 2;
+  GM_ADDR received_base = nullptr;
   if (!input_replay) {
-    // dY and its probabilities publish the same Dispatch completion credit.
-    const uint32_t probability_slot = base + 2;
-    if ((target_row + rows) * sizeof(uint32_t) > launch->buffer_bytes[probability_slot]) AscendC::Trap();
-    auto received_base = IndexedReceivedProbabilities(task, inputs, launch, target_row, rows);
-    GlobalTensor<uint32_t> saved, received;
-    saved.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[probability_slot]) + target_row);
-    received.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(received_base));
-    DataCopyPad(route_words, saved, copy, {false, 0, 0, 0});
-    SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
-    WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
-    DataCopyPad(received, route_words, copy);
-    SetFlag<HardEvent::MTE3_S>(EVENT_ID0);
-    WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
+    if ((target_row + total_rows) * sizeof(uint32_t) > launch->buffer_bytes[probability_slot]) AscendC::Trap();
+    received_base = IndexedReceivedProbabilities(task, inputs, launch, target_row, total_rows);
+  }
+  const auto input = inputs[source_slot];
+  const auto output_base = inputs[task.outputs[0].input_position] + target_row * row_bytes;
+  const bool local = slice.peer == plane::my_pe();
+  const bool dual_qp = MulticoreRuntime::UsesDualQp(task);
+  for (uint32_t offset = 0; offset < total_rows; offset += kDispatchTileRows) {
+    const uint32_t remaining = total_rows - offset;
+    const uint32_t rows = remaining < kDispatchTileRows ? remaining : kDispatchTileRows;
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> index_buffer;
+    pipe.InitBuffer(index_buffer, kDispatchTileRows * sizeof(uint32_t));
+    auto route_words = index_buffer.Get<uint32_t>();
+    GlobalTensor<uint32_t> saved_tokens;
+    saved_tokens.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[index_slot]) + target_row + offset);
+    const DataCopyExtParams copy{1, rows * static_cast<uint32_t>(sizeof(uint32_t)), 0, 0, 0};
+    DataCopyPad(route_words, saved_tokens, copy, {false, 0, 0, 0});
+    SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+    WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+    auto output = output_base + static_cast<uint64_t>(offset) * row_bytes;
+    if (local) {
+      ReadLocalIndexedRows<1>(output, input, route_words, rows, slice.hidden, pipe);
+    } else {
+      plane::gather_udma_complete(rows, slice.peer, dual_qp, pipe,
+                                  IndexedRows<1>{output, input, route_words, row_bytes});
+    }
+    if (!input_replay) {
+      // dY and its probabilities publish the same Dispatch completion credit.
+      GlobalTensor<uint32_t> saved, received;
+      saved.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(inputs[probability_slot]) + target_row + offset);
+      received.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(received_base) + offset);
+      DataCopyPad(route_words, saved, copy, {false, 0, 0, 0});
+      SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
+      WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
+      DataCopyPad(received, route_words, copy);
+      SetFlag<HardEvent::MTE3_S>(EVENT_ID0);
+      WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
+    }
   }
 }
 }  // namespace MulticoreMx

@@ -273,7 +273,7 @@ def test_replay_retires_before_backward_gradient_allocations(shared, monkeypatch
 @pytest.mark.parametrize('recompute', [False, True])
 def test_indexed_backward_uses_its_forward_route_after_a_fallback_forward(recompute, monkeypatch):
     spec = replace(_spec(apply_probs_before_fc2=True, fuse_token_permute=True,
-                         recompute=MegaMoeRecomputeOptions(permute=recompute)), local_num_tokens=2)
+                         recompute=MegaMoeRecomputeOptions(permute=recompute)), local_num_tokens=4)
     hidden = torch.ones((2, spec.hidden_size), dtype=torch.bfloat16)
     dy = torch.zeros_like(hidden)
     rows = 2 * spec.top_k
@@ -286,14 +286,15 @@ def test_indexed_backward_uses_its_forward_route_after_a_fallback_forward(recomp
     offsets = torch.zeros(spec.num_experts, dtype=torch.int64)
     counts = torch.zeros(spec.num_experts, dtype=torch.int32)
     metadata = RouteMetadata(offsets, offsets, counts, offsets, offsets, counts, offsets, rows,
-                             local_num_tokens=2, plan_tokens=2)
+                             local_num_tokens=2, plan_tokens=4)
     route = PreparedTopKRoute(hidden.repeat_interleave(spec.top_k, dim=0), torch.arange(rows, dtype=torch.int32),
                               counts, counts.reshape(spec.ep_size, -1), metadata, indexed_dispatch=True)
     planes = torch.zeros((4, rows), dtype=torch.float32)
     probabilities = SimpleNamespace(planes=planes, slice=lambda _, gradient=False: planes[3 if gradient else 0])
     workspace = SimpleNamespace(
         claim=Mock(), release=Mock(), prepare_event_counters=Mock(return_value=empty),
-        routed_buffer=torch.zeros_like(route.routed_tokens), source_buffer=torch.empty_like(route.routed_tokens),
+        routed_buffer=torch.zeros_like(route.routed_tokens),
+        source_buffer=torch.empty((2 * spec.local_num_tokens, spec.hidden_size), dtype=hidden.dtype),
         dispatch_indices=empty, probabilities=lambda _: probabilities,
     )
     kernels = SimpleNamespace(gmm=empty, quant=empty)
@@ -343,11 +344,11 @@ def test_indexed_backward_uses_its_forward_route_after_a_fallback_forward(recomp
         assert saved_probabilities is state.saved_tensors[-1]
         torch.testing.assert_close(saved_indices, expected_ids)
         torch.testing.assert_close(saved_probabilities, expected_probs)
-        torch.testing.assert_close(dy_source, dy)
+        torch.testing.assert_close(dy_source[:len(dy)], dy)
         if recompute:
             assert replay_source.untyped_storage().data_ptr() == dy_source.untyped_storage().data_ptr()
-            assert replay_source.data_ptr() - dy_source.data_ptr() == dy.numel() * dy.element_size()
-            torch.testing.assert_close(replay_source, expected_x)
+            assert replay_source.data_ptr() - dy_source.data_ptr() == dy_source.numel() * dy_source.element_size()
+            torch.testing.assert_close(replay_source[:len(expected_x)], expected_x)
         else:
             assert not replay_source.numel()
             assert buffers[17] is state.saved_tensors[0]

@@ -25,7 +25,7 @@ from hyper_multicore.torch.ops import _load_native
 from ...spec import MegaMoeSpec
 from .launch_contract import serialize_mx_launch_metadata
 
-_MXFP8_ABI_VERSION = 15
+_MXFP8_ABI_VERSION = 16
 
 
 @lru_cache(maxsize=1)

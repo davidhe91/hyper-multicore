@@ -34,7 +34,7 @@ from hyper_multicore.scheduler.config import (
 from hyper_multicore.shmem import _lifecycle
 
 from .probability import PROBABILITY_PLANES, ProbabilityPlane
-from .spec import MAX_INDEXED_ROUTES, MegaMoeSpec, _resolve_receive_capacity, expert_event_layout
+from .spec import MegaMoeSpec, _resolve_receive_capacity, expert_event_layout
 
 # The composed Cube-only GMM and SwiGLU-grad kernels do not use these
 # tensor arguments. Keep non-empty ABI placeholders; native tiling reserves
@@ -42,6 +42,12 @@ from .spec import MAX_INDEXED_ROUTES, MegaMoeSpec, _resolve_receive_capacity, ex
 _GMM_WORKSPACE_BYTES = 512
 _SWIGLU_GRAD_WORKSPACE_BYTES = 512
 _WORKSPACE_ALIGNMENT = 512
+
+
+def indexed_route_words(routes: int, ep_size: int) -> tuple[int, int]:
+    """Return the start of the published records and the full scratch size in int32 words."""
+    aligned = (routes + 7) // 8 * 8
+    return 6 * aligned, 8 * aligned + 3 * ep_size
 
 
 def _workspace_allocation_specs(
@@ -64,7 +70,7 @@ def _workspace_allocation_specs(
     data_rows = routed_slots if dispatch_mode == "pull" else receive_capacity
     if fuse_token_permute and top_k == 1:
         # Indexed backward can keep dY and X live together. Top-K >= 2 already has room for both.
-        data_rows = max(data_rows, 2 * min(routed_slots, MAX_INDEXED_ROUTES))
+        data_rows = 2 * routed_slots
     event_capacity, _ = expert_event_layout(num_experts, ep_size, precision, shared_intermediate_size)
     event_bytes = event_workspace_bytes(ep_size, event_capacity)
     allocation_spec = _lifecycle._AllocationSpec  # pylint: disable=protected-access
@@ -75,9 +81,7 @@ def _workspace_allocation_specs(
         ("backward_event_counters", allocation_spec((event_bytes,), torch.uint8, _WORKSPACE_ALIGNMENT)),
     )
     if fuse_token_permute:
-        routes = min(routed_slots, MAX_INDEXED_ROUTES)
-        aligned = (routes + 7) // 8 * 8
-        index_words = 8 * aligned + 2 * ep_size + 32
+        _, index_words = indexed_route_words(routed_slots, ep_size)
         allocations += (("dispatch_indices", allocation_spec((index_words,), torch.int32, _WORKSPACE_ALIGNMENT)),)
     if apply_probs_before_fc2:
         # Cover every lossless destination before expert placement changes rows.

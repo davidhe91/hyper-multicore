@@ -23,6 +23,13 @@ struct BoundedRouteValidation {
     int64_t capacity;
     int32_t tokens;
     int32_t topk;
+    uint32_t max_count;
+
+    __aicore__ BoundedRouteValidation(int64_t route_capacity, int32_t source_tokens,
+                                     int32_t routes_per_token, int32_t hidden)
+        : capacity(route_capacity), tokens(source_tokens), topk(routes_per_token),
+          max_count(static_cast<int64_t>(source_tokens) * hidden > INT32_MAX ?
+              INT32_MAX / hidden : source_tokens) {}
 
     __aicore__ inline void Source(LocalTensor<int32_t> counts, int64_t base) const {
         // Bits 0–4 describe routed participation, 6–7 shared weight gradients, and 9 indexed source rows.
@@ -31,8 +38,8 @@ struct BoundedRouteValidation {
         if ((mask & ~routeMask) != 0 || counts.GetValue(base) != 0 ||
             counts.GetValue(base + 1) != tokens || counts.GetValue(base + 2) != mask) AscendC::Trap();
     }
-    __aicore__ inline void Count(int32_t n, int32_t hidden) const {
-        if (n < 0 || n > tokens || static_cast<int64_t>(n) * hidden > INT32_MAX) AscendC::Trap();
+    __aicore__ inline void Count(int32_t n, int32_t) const {
+        if (static_cast<uint32_t>(n) > max_count) AscendC::Trap();
     }
     __aicore__ inline void SourceTotal(int64_t total) const {
         if (total != static_cast<int64_t>(tokens) * topk) AscendC::Trap();

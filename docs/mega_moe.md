@@ -411,7 +411,8 @@ export HYPER_MULTICORE_MEGAMOE_DEVICE_ROUTE=1
 
 各 EP rank 须使用相同的设置，并在同一次调用中提供相同数量的输入 token。
 接收空间按每 rank 的平均路由行数 `输入 token 数 × top_k` 向上对齐到 128 行分配，
-最少 128 行。每个 rank 的实际接收量均须放入该空间。固定路由也需要满足这个条件。
+最少 128 行。每个 rank 的实际接收量均须放入该空间，并受原生 INT32 元素偏移范围约束。
+固定路由也需要满足这些条件。
 
 该选项适用于 BF16 和 MXFP8 的 Pull 分发。Push 和 HotReplica 会在构造时被拒绝。
 输入长度不一致、计数非法或接收量超出可用空间时，设备执行会报错并终止作业。
@@ -509,19 +510,20 @@ experts = MegaMoeExperts(
 
 ### 正反向 Permute 与索引 Dispatch
 
-`fuse_token_permute` 默认在 `ascend950` MXFP8 上启用，要求分布式设备路由、整专家执行、UDMA Pull、
-FC2 前加权、128 行 Dispatch 和 `hidden_size <= 32768`。每 rank 输入须按 128 行对齐，且 Top-K 展开后
-最多 32,768 条路由，配置的 AIV 数须能覆盖 MetaData 的对齐分组。冷启动、源缓冲区扩容、FC2 后加权、
-Push、Token Wave 以及其他不满足条件的组合沿用外部 Permute。
+`fuse_token_permute` 默认在 `ascend950` MXFP8 分布式整专家、设备路由、UDMA Pull 和 FC2 前加权组合下生效。
+索引记录随路由容量分配。MetaData 将逻辑分组分配给已有 AIV，较大的路由表在核内分轮排序。
+Dispatch 沿用配置的通信分片，核内按 UB 容量分批搬运。实际 token 数可以小于对齐的计算计划，
+冷启动和扩容调用同样使用索引 Dispatch。设备路由要求 EP 组内同长，实际接收量须落在预留容量内。
+元数据暂存须适配设备 UB，原生元素偏移须处于 INT32 范围。
 
 需要反向且本轮前向使用索引 Dispatch 时，前向为每条接收行保存源端 token 行号（`int32`）和路由概率（FP32）。
 反向按行号拉取输出梯度 `dY`，并在接收端恢复对应的路由概率。配置 `MegaMoeRecomputeOptions(permute=True)` 时，恢复原始输入 `X`
 也使用同一份行号表。关闭输入重算时，反向使用前向保存的量化 `X`，`dY` 仍走索引 Dispatch。
 前向走外部 Permute 时，反向 `dY` 和启用的 `X` 重算也沿用普通路径。
 
-反向在同一对称源缓冲区的前 `T` 行暂存 `dY`，需要恢复 `X` 时使用接下来的 `T` 行，`T` 是本轮每 rank
-的 token 数。输入重算开关只改变 `X` 的使用方式，两个配置采用相同的源区容量。Top-K ≥ 2 复用已有
-`workspace token 容量 × top_k` 行。Top-1 的索引源区额外确保能容纳 `2 × min(workspace token 容量, 32768)` 行。
+反向在同一对称源缓冲区的首段暂存 `dY`，需要重算时在次段暂存 `X`。段间距为本轮对齐后的计划行数，
+每段只复制实际 token。输入重算开关只改变 `X` 的使用方式，两个配置采用相同的源区容量。
+Top-K ≥ 2 复用已有的 `workspace token 容量 × top_k` 行。Top-1 预留 `2 × workspace token 容量` 行。
 同一个执行资源组共用源区，每次待反向调用独立保留行号和概率。见[资源共享与关闭](#资源共享与关闭)。
 显式设置 SHMEM Heap 上限时，预算须覆盖索引记录和 Top-1 源区预留。保留原有预算可配置
 `MegaMoeTuningOptions(fuse_token_permute=False)`，使前向和反向均使用普通重排。
@@ -788,7 +790,7 @@ recompute = MegaMoeRecomputeOptions(
 这些选项只用于 MXFP8；共享选项要求开启融合共享专家。整模块 checkpoint 仍由外层框架负责，
 不应为了打开选择性重算而同时重复开启相同范围的整模块重算。
 
-MXFP8 使用 native ABI 15 和量化描述版本 3，须配套构建 native payload。
+MXFP8 使用 native ABI 16 和量化描述版本 3，须配套构建 native payload。
 
 恢复 FC1 输入、路由和共享专家激活时，量化 task 只输出列轴数据与 scale，不分配或写回无消费者的行轴 HBM 缓冲。
 这保留 CANN 原有列轴数值及 UB 队列处理，尚未省去内部行轴量化计算。共享整 MLP 的 FC1 重放仍需行轴输入。
