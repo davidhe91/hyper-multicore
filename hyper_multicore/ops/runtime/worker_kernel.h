@@ -161,6 +161,10 @@ class KernelWorkerBase {
   }
 
  protected:
+  __aicore__ inline void ExecuteTaskKernel(const TaskDesc &task, TaskId, uint32_t, CycleTraceRecorder *) {
+    static_cast<Derived *>(this)->ExecuteComputeKernel(task);
+  }
+
   // Share the compute call site across diagnostics. Replicating the entire
   // inlined task dispatcher for each mode exceeds the AIV scalar stack limit.
   __aicore__ inline void ProcessTasks(DiagnosticMode mode, CycleTraceRecorder &recorder) {
@@ -404,7 +408,7 @@ class KernelWorkerBase {
     }
     if (dump) CaptureL1TaskTensors(task_id, L1_DUMP_PHASE_BEFORE);
     const uint64_t compute_start = profile ? recorder.Now() : 0;
-    static_cast<Derived *>(this)->ExecuteComputeKernel(task_desc);
+    static_cast<Derived *>(this)->ExecuteTaskKernel(task_desc, task_id, owner_id, profile ? &recorder : nullptr);
     if (profile) {
       const uint64_t compute_end = recorder.Now();
       uint32_t desc_id = getTaskProfileDescId(this->runtimeConfigPtr, task_id);

@@ -100,9 +100,13 @@ def _workspace_layout(
     dtype: torch.dtype,
     capacity: int | None = None,
     token_capacity: int | None = None,
+    *,
+    allow_indexed_dispatch: bool = True,
 ) -> _WorkspaceLayout:
     """Describe one MegaMoe symmetric workspace reservation."""
     physical = dict(specification)
+    if not allow_indexed_dispatch:
+        physical["fuse_token_permute"] = False
     if token_capacity is not None:
         physical["local_num_tokens"] = token_capacity
     if capacity is None:
@@ -332,10 +336,13 @@ class _HeapManager:
                 entry.layout.receive_capacity,
                 maximum_received_slots,
             )
-            layout = _workspace_layout(entry.specification, self.dtype, capacity, entry.layout.token_capacity)
+            indexed = entry.bound_spec.fuse_token_permute
+            layout = _workspace_layout(entry.specification, self.dtype, capacity, entry.layout.token_capacity,
+                                       allow_indexed_dispatch=indexed)
             layouts = [layout if item is entry else item.layout for item in self.entries]
             if self.heap_limit is not None and self._required_bytes(layouts) > self.heap_limit:
-                layout = _workspace_layout(entry.specification, self.dtype, minimum, entry.layout.token_capacity)
+                layout = _workspace_layout(entry.specification, self.dtype, minimum, entry.layout.token_capacity,
+                                           allow_indexed_dispatch=indexed)
                 layouts = [layout if item is entry else item.layout for item in self.entries]
             self._restart(layouts, self._budget(self._required_bytes(layouts)))
 
@@ -366,12 +373,14 @@ class _HeapManager:
             receive_capacity = entry.layout.receive_capacity
             if grow_receive:
                 receive_capacity = _align_capacity(max(received, math.ceil(min(2**31 - 1, receive_capacity * factor))))
-            layout = _workspace_layout(entry.specification, self.dtype, receive_capacity, token_capacity)
+            layout = _workspace_layout(entry.specification, self.dtype, receive_capacity, token_capacity,
+                                       allow_indexed_dispatch=spec.fuse_token_permute)
             layouts = [layout if item is entry else item.layout for item in self.entries]
             if self.heap_limit is not None and self._required_bytes(layouts) > self.heap_limit:
                 layout = _workspace_layout(entry.specification, self.dtype,
                                            max(entry.layout.receive_capacity, _align_capacity(received)),
-                                           max(spec.local_num_tokens, tokens))
+                                           max(spec.local_num_tokens, tokens),
+                                           allow_indexed_dispatch=spec.fuse_token_permute)
                 layouts = [layout if item is entry else item.layout for item in self.entries]
             self._restart(layouts, self._budget(self._required_bytes(layouts)))
             return entry.bound_spec
