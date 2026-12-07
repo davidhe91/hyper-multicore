@@ -26,6 +26,7 @@ import torch
 from hyper_multicore._loader import load_torch_npu
 from hyper_multicore.torch import ops as multicore_ops
 
+from ...diagnostics import _synchronize_backward_ep
 from ...probability import PROBABILITY_PLANES, probability_stride
 from .plan import MegaMoePlan, record_plan_stream
 from ...route import PreparedTopKRoute, RouteMetadata, restore_topk_output
@@ -518,6 +519,7 @@ def _launch_backward_kernel(
     )
     if not plan.bwd_diagnostics.is_active:
         record_plan_stream(plan, plan.bwd_runtime_config, stream=stream)
+        _synchronize_backward_ep(spec, grad_output.device)
         multicore_ops.mega_moe_grad(
             *kernel_parameters,
             plan.act_grad_tiling,
@@ -545,6 +547,7 @@ def _launch_backward_kernel(
         fallback_event_counters=execution.event_counters,
     ) as diagnostic_call:
         record_plan_stream(plan, diagnostic_call.runtime_config, stream=stream)
+        _synchronize_backward_ep(spec, grad_output.device)
         multicore_ops.mega_moe_grad_with_diagnostic_buffer(
             *kernel_parameters,
             plan.act_grad_tiling,

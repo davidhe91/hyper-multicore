@@ -16,9 +16,13 @@
 
 __all__ = []
 
+import os
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
+
+import torch
+import torch.distributed as dist
 
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
 from hyper_multicore.tasks.swiglu import SwiGluTaskIteration
@@ -33,6 +37,16 @@ from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType
 
 
 MEGA_MOE_OWNER_LABEL = "Expert"
+_BACKWARD_EP_SYNC = os.environ.get("HYPER_MULTICORE_MEGAMOE_BACKWARD_EP_SYNC") == "1"
+
+
+def _synchronize_backward_ep(spec, device: torch.device) -> None:
+    """Make the current stream wait for every EP rank before backward launch."""
+    if not _BACKWARD_EP_SYNC or spec.ep_size == 1:
+        return
+    signal = torch.ones(1, dtype=torch.int32, device=device)
+    work = dist.all_reduce(signal, op=dist.ReduceOp.SUM, group=spec.ep_group, async_op=True)
+    work.wait()
 
 
 @dataclass(frozen=True)
