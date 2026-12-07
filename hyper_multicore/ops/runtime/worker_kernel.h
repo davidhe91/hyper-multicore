@@ -143,9 +143,6 @@ class KernelWorkerBase {
     ReadyHandshakeMeta meta;
     bool has_ready = LoadReadyHandshakeMeta(&meta);
     pull_protocol_ = meta.completion_event != 0;
-    if (has_ready) {
-      WaitForDeviceReady(meta);
-    }
     const auto mode = getDiagnosticMode(this->runtimeConfigPtr);
     CycleTraceRecorder recorder;
     if (mode == DiagnosticMode::PROFILE) {
@@ -154,6 +151,7 @@ class KernelWorkerBase {
                     getAivProfileRecordCapacity(this->runtimeConfigPtr),
                     getCubeWorkerCapacity(this->runtimeConfigPtr));
     }
+    static_cast<Derived *>(this)->PrepareTasks(meta, has_ready, mode, recorder);
     ProcessTasks(mode, recorder);
     static_cast<Derived *>(this)->ProcessEpilogue(mode, recorder);
     if (meta.completion_event != 0) {
@@ -162,6 +160,11 @@ class KernelWorkerBase {
   }
 
  protected:
+  __aicore__ inline void PrepareTasks(const ReadyHandshakeMeta &meta, bool has_ready, DiagnosticMode,
+                                      CycleTraceRecorder &) {
+    if (has_ready) WaitForDeviceReady(meta);
+  }
+
   __aicore__ inline void ProcessEpilogue(DiagnosticMode, CycleTraceRecorder &) {}
 
   __aicore__ inline void ExecuteTaskKernel(const TaskDesc &task, TaskId, uint32_t, CycleTraceRecorder *) {
