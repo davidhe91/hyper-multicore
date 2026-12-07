@@ -108,6 +108,8 @@ class MegaMoeTuningOptions:
             (``HYPER_MULTICORE_MEGAMOE_DEVICE_ROUTE=1``).
         fuse_token_unpermute: Opt in to MXFP8 forward output restoration inside
             the megakernel. Requires FC2 pre-weighting and Pull.
+        forward_dispatch_dtype: Experimental forward X transport format. "mxfp8"
+            requires Ascend950 UDMA Pull, indexed token permutation, and input replay.
     """
 
     dispatch_mode: Literal["push", "pull"] = "push"
@@ -122,3 +124,4 @@ class MegaMoeTuningOptions:
     fuse_backward_epilogue: bool = False
     fuse_token_permute: bool = False
     fuse_token_unpermute: bool = False
+    forward_dispatch_dtype: Literal["bf16", "mxfp8"] = "bf16"
