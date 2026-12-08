@@ -52,6 +52,7 @@ enum class DiagnosticMode : uint32_t {
   PROFILE = 1,
   TENSOR_DUMP_L1 = 2,
   WAVE_PROFILE = 3,
+  PROFILE_LIGHTWEIGHT = 4,
 };
 
 enum class TaskAiCoreType : uint32_t {
@@ -468,12 +469,16 @@ __aicore__ inline uint32_t getAtomicAddValuesOffset(__gm__ uint8_t *tiling) {
   return getGroupedMatmulGroupListOffset(tiling) + static_cast<uint32_t>(getGroupedMatmulGroupListBytes(tiling));
 }
 
+__aicore__ inline bool isTaskProfileMode(DiagnosticMode mode) {
+  return mode == DiagnosticMode::PROFILE || mode == DiagnosticMode::PROFILE_LIGHTWEIGHT;
+}
+
 __aicore__ inline DiagnosticMode getDiagnosticMode(__gm__ uint8_t *tiling) {
   return static_cast<DiagnosticMode>(*(__gm__ uint32_t *)(tiling + 5 * UINT32_T_SIZE));
 }
 
 __aicore__ inline bool isCycleProfileEnabled(__gm__ uint8_t *tiling) {
-  return getDiagnosticMode(tiling) == DiagnosticMode::PROFILE;
+  return isTaskProfileMode(getDiagnosticMode(tiling));
 }
 
 __aicore__ inline uint32_t getAicProfileRecordCapacity(__gm__ uint8_t *tiling) {

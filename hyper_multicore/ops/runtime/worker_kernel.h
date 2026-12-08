@@ -145,11 +145,12 @@ class KernelWorkerBase {
     pull_protocol_ = meta.completion_event != 0;
     const auto mode = getDiagnosticMode(this->runtimeConfigPtr);
     CycleTraceRecorder recorder;
-    if (mode == DiagnosticMode::PROFILE) {
+    if (isTaskProfileMode(mode)) {
       recorder.Init(this->worker_id_, this->input_list[Derived::DIAGNOSTIC_IDX],
                     getAicProfileRecordCapacity(this->runtimeConfigPtr),
                     getAivProfileRecordCapacity(this->runtimeConfigPtr),
-                    getCubeWorkerCapacity(this->runtimeConfigPtr));
+                    getCubeWorkerCapacity(this->runtimeConfigPtr),
+                    mode == DiagnosticMode::PROFILE_LIGHTWEIGHT);
     }
     static_cast<Derived *>(this)->PrepareTasks(meta, has_ready, mode, recorder);
     ProcessTasks(mode, recorder);
@@ -230,7 +231,7 @@ class KernelWorkerBase {
     __aicore__ inline TaskId TaskAt(uint32_t index) { return worker.GetTaskIndex(index); }
     __aicore__ inline bool IsReady(TaskId task) { return worker.IsQueuedTaskReady(task); }
     __aicore__ inline void Execute(TaskId task) {
-      if (mode == DiagnosticMode::PROFILE && idle_start != 0) {
+      if (isTaskProfileMode(mode) && idle_start != 0) {
         TaskDesc desc;
         getTaskDesc(worker.runtimeConfigPtr, &desc, task);
         recorder.Record(0x10008, task, desc.task_index, getTaskProfileOwnerId(worker.runtimeConfigPtr, task),
@@ -245,7 +246,7 @@ class KernelWorkerBase {
           getAllTasksOffset(worker.runtimeConfigPtr) + task * sizeof(TaskDesc) + offsetof(TaskDesc, dependent_event));
         worker.WaitForDependency(dependent, view.poll_interval_us);
       } else {
-        if (mode == DiagnosticMode::PROFILE && idle_start == 0) idle_start = recorder.Now();
+        if (isTaskProfileMode(mode) && idle_start == 0) idle_start = recorder.Now();
 #if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
         constexpr auto cycles_per_us = SYSTEM_CYCLES_PER_US;
 #else
@@ -401,7 +402,7 @@ class KernelWorkerBase {
   __aicore__ inline void ExecuteTask(TaskId task_id, DiagnosticMode mode, CycleTraceRecorder &recorder) {
     TaskDesc task_desc;
     LoadTaskDescriptor(task_id, task_desc);
-    const bool profile = mode == DiagnosticMode::PROFILE;
+    const bool profile = isTaskProfileMode(mode);
     const bool dump = mode == DiagnosticMode::TENSOR_DUMP_L1;
     const uint32_t owner_id = profile ? getTaskProfileOwnerId(this->runtimeConfigPtr, task_id) : 0;
     if (task_desc.dependent_event != EVENT_INVALID_ID) {
