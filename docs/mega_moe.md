@@ -624,7 +624,7 @@ tuning = MegaMoeTuningOptions(udma_dual_qp=False, pair_peer_puts=False)
 | `nominal_schedule` | `None`（默认）、`False`、`True` | `None` 等同 `False`。`True` 按名义均分行数限制 compact 的 lane 数，并跳过描述符压缩倍率门槛。要求 Push、`intermediate_size < 2048` 且 lowering 为 `"auto"` 或 `"compact"`。 | 接受 `None` 或 `False`。`True` 会报错。 |
 | `lowering` | `"auto"`（默认）、`"dense"`、`"compact"` | `"dense"` 保留固定分片。`"auto"` 在 Push、`intermediate_size < 2048` 且预计描述符数至少压缩四倍时选 compact，否则用 dense。显式 `"compact"` 要求满足这些条件，`nominal_schedule=True` 时免于倍率判定。 | `"auto"` 与 `"dense"` 都使用逐专家 dense。`"compact"` 会报错。 |
 | `prioritize_shared` | `None`（默认），或从 `"forward"` / `"backward"` 到阶段名的映射 | 使用默认值或空映射。 | 启用 MXFP8 共享专家时，可按[共享专家阶段](#共享专家调度)配置各方向的优先调度终点。 |
-| `prioritize_routed` | `True`（默认）、`False` | 使用 `True`。 | [反向路由优化](#反向路由调度)在 MXFP8 Pull 或低精索引 Push 输入重算且窗口为 `8` 时生效。配置 `False` 可关闭。 |
+| `prioritize_routed` | `True`（默认）、`False` | 使用 `True`。 | [反向路由优化](#反向路由调度)用于 MXFP8 Pull 或低精索引 Push 的输入重算。整专家使用窗口 `8`，Token Wave 使用设备就绪窗口。配置 `False` 可关闭。 |
 
 `0` 按队首顺序执行，`1` 通过就绪检查只看队首，`8` 在当前 worker 的前 8 个槽中取最靠前的就绪任务。
 `256` 是 `arch22` compact 的内部默认值，使用 `None` 选择。窗口按单个 worker 队列中的任务槽计数，
@@ -669,6 +669,9 @@ tuning = MegaMoeTuningOptions(
 )
 ```
 
+使用索引 MXFP8 Push 时，将 `dispatch_mode` 设为 `"push"`，启用 `fuse_token_permute` 并将
+`forward_dispatch_dtype` 设为 `"mxfp8"`。前向 Dispatch 发送 MXFP8 X 和 scale，反向 dY 与输入重放仍使用 BF16。
+
 512 行计算 Tile 由最多两个 256 行 Cube M 块执行。短尾按实际行数执行，
 反向输入梯度按 Tile 回传，权重梯度仍按专家归约。稀疏采集见[诊断指南](diagnostics.md#采集配置)。
 运行时用实际路由生成 Tile。默认路由允许同一 EP 组内输入长度不同，以及连续调用间的长度变化。
@@ -678,7 +681,7 @@ Token Wave 的 Combine 按单片的 Tile 就绪条件提交。
 共享专家沿用 Dense BMM。省略 `prioritize_shared` 时，首个共享 Cube 阶段等待本 Cube 的路由工作和共享量化完成。
 设置阶段终点后，AIV0 在等待路由量化时可以执行已就绪的共享候选。正向 AIC 先执行首个路由 Wave，
 之后可在等待下一批路由数据时执行就绪的共享候选。反向终点为 `dx` 且共享反向全部使用普通 Dense BMM 时，
-共享 `da` 仍可提前为 SwiGLU 梯度量化供数，其余共享 Cube 任务接在本核路由 `dW` 之后。AIV1 独立推进路由通信。
+共享 `da` 和 `dx` 可以在路由行 Wave 未就绪时提前执行，共享 `dw2` 和 `dw1` 接在本核路由工作之后。AIV1 独立推进路由通信。
 
 在 `arch22` 上明确要求 BF16 Push 使用 compact 批处理和 8 槽 Vector 扫描：
 
@@ -760,8 +763,9 @@ tuning = MegaMoeTuningOptions(
 且两阶段同属候选队列或同属尾部调度，Cube 先计算输入梯度的 partial。全部 partial 完成后，
 Cube 的权重梯度和 AIV0 的归并可以并行。候选前缀切在这两个阶段之间，或权重梯度也命中
 Stream-K 时，这一组仍先执行权重梯度。
-Token Wave 中，`da` 和 `dw2` 都在候选范围且均使用普通 Dense BMM 时，共享 `da`
-先为 SwiGLU 梯度量化供数，共享 `dw2` 在所属队列就绪后可与该量化重叠。
+在 Token Wave 中，同组的输入梯度与权重梯度都在优先范围且均使用普通 Dense BMM 时，
+共享 `da` 和 `dw2` 分别等待 dY 量化，共享 `dx` 和 `dw1` 分别等待 SwiGLU 梯度量化。
+共享 `da` 可以先为 SwiGLU 梯度量化供数，共享 `dx` 可以先为融合输出恢复供数。
 
 整专家策略下，所有受支持的 `queue_ready_lookahead` 值都可以与 `prioritize_shared` 一起使用。
 存在共享候选时，`None`、`0` 或 `1` 只检查主队列队首，`8` 检查当前前 8 个槽。路由优先级以
