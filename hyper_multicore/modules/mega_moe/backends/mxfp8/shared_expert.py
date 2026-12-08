@@ -147,8 +147,9 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
                           [operand.param_position for operand in (*inputs, *outputs)],
                           1, SplitSpec(None, lambda _: fill.workers), -1, fill)
         ops.append(op)
-        # Only shared dA needs an early Cube slot to unblock the shared AIV0 pipeline.
-        if name in candidates and (not protect_routed_weights or kind != OpType.BMM or name == Backward.DA):
+        # Let shared dX unblock the output restore while keeping weight gradients in the tail.
+        if name in candidates and (not protect_routed_weights or kind != OpType.BMM
+                                   or name in {Backward.DA, Backward.DX}):
             candidate_ops.add(op.name)
         if after is not None:
             graph.add_edge(after, op)
@@ -192,9 +193,9 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
             partial = cube_matmul(grad, grad_lhs, grad_rhs, grad_out, after)
             cube_matmul(dw, dw_lhs, dw_rhs, dw_out, partial)
             return reduce_matmul(grad, grad_out, partial)
-        if (spec.compute_split is not None and grad == Backward.DA and grad in candidates and dw in candidates
+        if (spec.compute_split is not None and grad in candidates and dw in candidates
                 and not matmuls[grad].native_cubes and not matmuls[dw].native_cubes):
-            # Dense dA can release SwiGLU while the independent dW2 runs.
+            # Dense input gradients can run before their independent weight gradients.
             grad_done = matmul(grad, grad_lhs, grad_rhs, grad_out, after)
             matmul(dw, dw_lhs, dw_rhs, dw_out, after)
             return grad_done

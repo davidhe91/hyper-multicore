@@ -308,7 +308,7 @@ def test_full_shared_priority_partitions_wave_candidates(forward):
     offset = 0
     for op in runtime.graph.topological_sort():
         if op.name.startswith('shared_'):
-            group = shared_tail if not forward and op.name in {'shared_dw2', 'shared_dw1', 'shared_dx'} else shared
+            group = shared_tail if not forward and op.name in {'shared_dw2', 'shared_dw1'} else shared
             group.update(range(offset, offset + op.task_num))
         offset += op.task_num
     candidates = set()
@@ -328,6 +328,8 @@ def test_full_shared_priority_partitions_wave_candidates(forward):
         da, dw2 = graph.get_op('shared_da'), graph.get_op('shared_dw2')
         assert da.predecessors == dw2.predecessors == [graph.get_op('shared_quant_dy')]
         assert graph.get_op('shared_swiglu_grad_quant').predecessors == [da]
+        dx, dw1 = graph.get_op('shared_dx'), graph.get_op('shared_dw1')
+        assert dx.predecessors == dw1.predecessors == [graph.get_op('shared_swiglu_grad_quant')]
 
 
 @pytest.mark.parametrize('partial', ['bfloat16', 'float32'])
