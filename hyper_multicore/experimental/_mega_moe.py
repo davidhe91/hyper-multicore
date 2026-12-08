@@ -26,7 +26,7 @@ class MegaMoeSchedulerOptions:
     Args:
         policy: On arch35, ``None`` uses ``"two_expert_pipeline"`` to interleave
             neighboring experts. ``"builder_order"`` keeps the builder's math order.
-            ``"token_wave"`` selects row-tiled MXFP8 Pull execution in both directions.
+            ``"token_wave"`` selects row-tiled MXFP8 execution for Pull or indexed MXFP8 Push.
             On arch22, use ``None`` to let lowering choose the schedule.
         queue_ready_lookahead: ``0`` runs FIFO, ``1`` checks only the head, and
             ``8`` selects the first ready task within eight slots. ``None`` uses

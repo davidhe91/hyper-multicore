@@ -190,7 +190,7 @@ class MXFP8Execution:
         if indexed_dispatch or unpermute_event:
             prepare_launch = partial(prepare_mxfp8_launch, direction=direction, indexed_dispatch=indexed_dispatch,
                                      unpermute_event=unpermute_event)
-            if indexed_dispatch and direction == "forward" and plan.spec.dispatch_mode == "push":
+            if indexed_dispatch and direction == "forward" and runtime.spec.dispatch_mode == "push":
                 prepare_launch = partial(prepare_launch, quant_x_row_event=runtime.host.combine_event + 2)
         profile = mx_profile_capture_enabled()
         if runtime.wave is not None:
@@ -496,6 +496,8 @@ class MXFP8Execution:
             ]
             if spec.apply_probs_before_fc2:
                 buffers.extend((workspace.probabilities(spec).planes, origin))
+            if indexed_push and plan.backward.wave is not None:
+                buffers.extend((workspace.input_replay_buffer, input_replay_source))
             shared = None
             if shared_weights is not None:
                 shared = _shared_backward_buffers(
@@ -521,8 +523,9 @@ class MXFP8Execution:
                     buffers.extend((mask, *targets))
             events = workspace.prepare_event_counters(forward=False)
             if indexed_push:
-                buffers.extend((workspace.input_replay_buffer, input_replay_source, dispatch_records,
-                                _indexed_push_probability_scratch(spec, device)))
+                if plan.backward.wave is None:
+                    buffers.extend((workspace.input_replay_buffer, input_replay_source))
+                buffers.extend((dispatch_records, _indexed_push_probability_scratch(spec, device)))
             elif indexed_dispatch:
                 buffers.extend((input_replay_source if original_hidden is not None else source[:0],
                                 token_ids, received_probs))

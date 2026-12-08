@@ -190,7 +190,7 @@ normal、profile 和支持 L1 dump 的路径复用队列执行逻辑；采集开
 
 共享专家的 `prioritize_shared` 在构造时校验，EP 配置一致性检查使用前后向两个终点。
 MXFP8 任务图按实际阶段顺序选择从入口到终点的候选范围，供 worker 队列编排使用。
-MXFP8 逐专家反向在 Pull 输入重算且主窗口为 `8` 时默认启用路由候选。`prioritize_routed=False` 可关闭，
+MXFP8 逐专家反向在 Pull 或索引 MXFP8 Push 下启用输入重算且主窗口为 `8` 时，默认启用路由候选。`prioritize_routed=False` 可关闭，
 EP 配置一致性检查使用按执行条件解析后的有效值。
 共享候选提升沿事件依赖追溯已获准提前执行的生产者，而不只提升直接生产者。
 例如最终 token 梯度恢复依赖共享 dX 时，共享 dW1 也必须进入就绪候选窗口，避免 dX 被其
@@ -201,17 +201,17 @@ arch35 BF16 与 MXFP8 将各自数学阶段映射到共享专家调度策略，�
 数学队列可以进行独立就绪选择。
 
 MXFP8 Token Wave 复用专家任务描述符作为数学模板，设备根据每次调用的专家实际行数生成 Tile。
-缓存的 Token Wave 计划按 AIV1 和专家保存 Dispatch 路由。AIV1 在握手后读取本轮路由长度，按原 RATR
-顺序执行有效 GET，并沿用原 task ID。完成 GET 后按与各计算 Tile 相交的行数发布信用。
-Dispatch 结束后执行原有 Combine 队列，PUT 等待其覆盖的 Tile 写回，空 PUT 也发布完成信号。
-AIC0 按就绪情况发布 Wave，执行最后一批之前发布终止包。AIV0 和 AIV1 通过各自的 FIX ring 观察 GMM 写回，最后一个块完成后才发布
-Tile 的后继就绪。最后一次 GET 和首阶段 GMM 的最后一次 FIX 信用分别置位。两张位图按调用的 Tile 容量分配，
-AIV0 从中读取窗口内的就绪 Tile，优先执行激活量化。每个 AIV 排空配对的 ring 后发布全局完成信用。
-反向 AIC 在 `dW1`、`dW2` 结束后才关闭
-ring，权重梯度仍进入整次 kernel 的完成条件。
+Pull 的缓存计划按 AIV1 和专家保存 Dispatch 路由，通信核按原 RATR 顺序执行有效 GET 并沿用原 task ID。
+索引 Push 保留发送任务与 QP 的归属，MetaData 生成目标专家的行起点和 Tile 起点供发送端计算信用位置。
+数据写完后，Pull 在本地发布 Tile 行数，Push 给目标 rank 对应的 Tile 发布行数。Combine PUT 等待覆盖的 Tile 写回，
+空 Combine 也发布完成信号。
+AIC0 按就绪情况发布 Wave，执行最后一批之前发布终止包。AIV0 和 AIV1 通过各自的 FIX ring 观察 GMM 写回，
+最后一个块完成后才发布 Tile 的后继就绪。AIV0 通过位图获取收到数据或写回后的就绪 Tile，优先执行激活量化。
+源端已量化的前向 Tile 直接解锁 Up。使用 Pull 时，各 AIV 排空配对的 ring 后发布读完成信用。
+反向 AIC 在 `dW1`、`dW2` 结束后才关闭 ring，权重梯度仍进入整次 kernel 的完成条件。
 
-开启 `recompute_options.permute` 时，Token Wave 复用整专家的 Dispatch 和列量化任务。反向先用前向保存的映射及路由元数据
-重放 Dispatch 和输入列量化，再提交主反向图。两次提交顺序复用 Pull 源缓冲区，重放产出的列量化数据由 `dW1` 消费。
+开启 `recompute_options.permute` 时，Token Wave 复用整专家的 Dispatch 和列量化任务。索引路径在主反向图内恢复输入。
+普通 Pull 按路由优先策略选择主反向内恢复或单独提交。恢复产出的列量化数据由 `dW1` 消费。
 开启 `recompute_options.activation` 时，AIV0 优先执行已就绪的行量化任务，再从已有的 FC1 输出恢复整专家的激活列量化。
 `dW2` 同时等待本专家的激活恢复和全部 dY 量化信用。
 
@@ -414,6 +414,8 @@ dW1 等本专家的输入列量化和 SwiGLU 梯度列量化，dW2 等本专家�
 沿用 dX 的就绪依赖。
 
 前向走外部 Permute 时，反向也按原映射重排输入，并借用最终 Combine 的 routed 缓冲作为恢复 GET 的源。
-输入重算复用保存的路由，沿用主反向 Dispatch 提供的概率。Push 和 Token Wave 的输入重算使用独立恢复调用。
+输入重算复用保存的路由，沿用主反向 Dispatch 提供的概率。普通 Push 使用独立恢复调用。索引 MXFP8 Push 在主反向内先发送 dY，
+再用独立的接收区恢复 X。Token Wave 的 Push 由发送端在一批数据、scale 和概率写完后给接收端对应 Tile 补行数，
+前向 Up 直接消费已就绪的行量化结果，反向 QuantDY 消费完整 Tile。
 激活重算使用保存的 FC1 输出。开启 `prioritize_routed` 时，dA 由 QuantDy 直接解锁。FC2 前加权的 SwiGLU 梯度还要等恢复未加权激活，以计算概率梯度。
 FC2 前后概率加权继续由 `apply_probs_before_fc2` 决定。关闭前移时，概率到连续 FP32 的转换留在核心调用之后。

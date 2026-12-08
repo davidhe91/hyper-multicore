@@ -10,7 +10,8 @@ namespace MulticoreMx {
 __aicore__ inline void QuantizeXRow(GM_ADDR *inputs, const __gm__ MxLaunchDescriptor *launch,
                                   uint32_t lane, uint32_t workers) {
   using namespace AscendC;
-  const uint32_t hidden_slot = launch->buffer_count - MX_QUANT_X_ROW_OPERANDS;
+  const uint32_t operands = MxOperatorOperandCount(launch->buffer_count, launch->wave_buffer);
+  const uint32_t hidden_slot = operands - MX_QUANT_X_ROW_OPERANDS;
   const uint32_t scale_slot = hidden_slot + 1;
   const uint64_t width = launch->hidden;
   const uint64_t source_bytes = launch->buffer_bytes[hidden_slot];

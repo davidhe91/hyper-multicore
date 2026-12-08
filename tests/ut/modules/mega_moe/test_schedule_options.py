@@ -79,9 +79,9 @@ def test_token_permute_requires_explicit_device_routing(monkeypatch):
     ('pull', 'bf16', False, False, 'mte', None),
     ('pull', 'mxfp8', True, True, 'mte_udma', None),
     ('push', 'mxfp8', True, True, 'mte_udma', None),
-    ('push', 'mxfp8', False, True, 'mte_udma', 'requires whole-expert MXFP8'),
-    ('push', 'mxfp8', True, False, 'mte_udma', 'requires whole-expert MXFP8'),
-    ('pull', 'mxfp8', True, True, 'mte', 'requires whole-expert MXFP8'),
+    ('push', 'mxfp8', False, True, 'mte_udma', 'requires MXFP8'),
+    ('push', 'mxfp8', True, False, 'mte_udma', 'requires MXFP8'),
+    ('pull', 'mxfp8', True, True, 'mte', 'requires MXFP8'),
     ('pull', 'fp16', True, True, 'mte_udma', 'forward_dispatch_dtype'),
 ])
 def test_forward_dispatch_dtype_configuration(monkeypatch, mode, dtype, indexed, replay, engine, error):
@@ -133,8 +133,6 @@ def test_token_wave_normalizes_compute_split(split, expected):
         policy='token_wave', queue_ready_lookahead=0)), 'queue_ready_lookahead=None'),
     (MegaMoeTuningOptions(dispatch_mode='pull', pair_peer_puts=True,
                           scheduler=MegaMoeSchedulerOptions(policy='token_wave')), 'does not support pair_peer_puts'),
-    (MegaMoeTuningOptions(dispatch_mode='pull', fuse_backward_epilogue=True,
-                          scheduler=MegaMoeSchedulerOptions(policy='token_wave')), 'requires non-wave MXFP8'),
 ])
 def test_token_wave_rejects_incompatible_tuning(tuning, match):
     with pytest.raises(ValueError, match=match):
@@ -143,7 +141,8 @@ def test_token_wave_rejects_incompatible_tuning(tuning, match):
 
 
 def test_token_wave_accepts_pre_fc2_weighting():
-    tuning = MegaMoeTuningOptions(dispatch_mode='pull', scheduler=MegaMoeSchedulerOptions(policy='token_wave'))
+    tuning = MegaMoeTuningOptions(dispatch_mode='pull', fuse_backward_epilogue=True,
+                                  scheduler=MegaMoeSchedulerOptions(policy='token_wave'))
     layer = MegaMoeExperts(hidden_size=7168, intermediate_size=3072, num_experts=56, top_k=6,
                            precision='mxfp8', tuning_options=tuning,
                            numerics_options=MegaMoeNumericsOptions(apply_probs_before_fc2=True))

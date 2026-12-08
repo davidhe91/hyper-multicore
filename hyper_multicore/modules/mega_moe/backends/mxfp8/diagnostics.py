@@ -55,7 +55,7 @@ def resolve_mx_profile_owner(operator: Any, task: Any, context: MxProfileOwnerCo
         expert = task.task_index // tasks_per_expert
         if not 0 <= expert < spec.num_experts:
             raise ValueError('MX transport profiling expert index is out of range.')
-        if operator.name == 'dispatch' and spec.dispatch_mode == 'push':
+        if operator.name != 'combine' and spec.dispatch_mode == 'push':
             return expert
         return base + expert % spec.local_experts
     workers, remainder = divmod(operator.task_num, spec.local_experts)
@@ -129,9 +129,11 @@ def prepare_mx_diagnostics(host: Any, spec: Any, device: Any) -> Any:
 
 def _transfer_profile_tiles(args, transport, spec, expert_starts):
     """Resolve the same expert-local intersection as the transfer worker."""
-    offsets, sizes, split = transport
+    offsets, sizes, split, mode = transport
     fragments = (spec.local_num_tokens + split - 1) // split
     route, slot = divmod(args['stage_task_index'], fragments)
+    if mode == 'push' and route // spec.local_experts != spec.rank_id:
+        return ()
     rows = min(split, sizes[route] // spec.hidden_size - slot * split)
     if rows <= 0:
         return ()
@@ -214,8 +216,8 @@ def _capture_token_wave_annotation(granularity, *, spec, quant_stages, wave_stag
                                    group_list, routes, resolve_task_index, replay_dispatch=None):
     """Snapshot only per-invocation metadata and release Device tensors at the drain."""
     packets = read_token_wave_packets(scratch, descriptor, spec.local_experts) if granularity == 'wave' else ()
-    transport = {stage: (offsets.cpu().tolist(), sizes.cpu().tolist(), split)
-                 for stage, (offsets, sizes, split) in routes.items()}
+    transport = {stage: (offsets.cpu().tolist(), sizes.cpu().tolist(), split, mode)
+                 for stage, (offsets, sizes, split, mode) in routes.items()}
     if replay_dispatch is not None:
         replay, dispatch = replay_dispatch
         transport[replay] = transport[dispatch]
@@ -229,14 +231,17 @@ def _token_wave_annotation_capture(buffers, host, spec, direction):
     graph = host.graph
     quant, activation, first, last = (('quant_x', 'swiglu_quant', 'up', 'down') if direction == 'forward'
                                       else ('quant_dy', 'swiglu_grad_quant', 'da', 'dx'))
-    quant_stages = tuple(operator_diagnostic_name(graph.get_op(op)) for op in (quant, activation))
+    quant_ops = (activation,) if direction == 'forward' and spec.forward_dispatch_dtype == 'mxfp8' else (quant, activation)
+    quant_stages = tuple(operator_diagnostic_name(graph.get_op(op)) for op in quant_ops)
     wave_stages = tuple(operator_diagnostic_name(graph.get_op(op)) for op in (first, last))
     transport = {}
     # A Pull reads its local destination. A Combine writes from its local source.
     for role, offset_slot in (('dispatch', 0), ('combine', 2)):
         op = graph.get_op(role)
         positions = op.param_positions
-        transport[operator_diagnostic_name(op)] = (buffers[positions[offset_slot]], buffers[positions[3]], op.split_value)
+        mode = spec.dispatch_mode if role == 'dispatch' else 'combine'
+        transport[operator_diagnostic_name(op)] = (
+            buffers[positions[offset_slot]], buffers[positions[3]], op.split_value, mode)
     replay_dispatch = None
     if direction == 'backward' and uses_wave_input_replay(spec):
         replay_dispatch = tuple(operator_diagnostic_name(graph.get_op(role))

@@ -63,6 +63,15 @@ __aicore__ inline
 #else
 inline
 #endif
+bool IsIndexedPush(uint32_t version) {
+  return version == MX_INDEXED_MXFP8_PUSH_VERSION || version == MX_INDEXED_BACKWARD_PUSH_VERSION;
+}
+
+#ifdef __NPU_ARCH__
+__aicore__ inline
+#else
+constexpr
+#endif
 bool IsMxLaunchTopologyValid(int64_t ep, int64_t experts) {
   return ep > 0 && ep <= 0xffffffffLL && experts > 0 && experts <= 0xffffffffLL && experts % ep == 0;
 }

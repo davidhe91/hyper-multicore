@@ -34,7 +34,7 @@ from hyper_multicore.scheduler.config import (
 from hyper_multicore.shmem import _lifecycle
 
 from .probability import PROBABILITY_PLANES, ProbabilityPlane
-from .spec import MegaMoeSpec, _resolve_receive_capacity, expert_event_layout
+from .spec import MegaMoeSpec, _resolve_receive_capacity, expert_event_layout, token_wave_tile_capacity
 
 # The composed Cube-only GMM and SwiGLU-grad kernels do not use these
 # tensor arguments. Keep non-empty ABI placeholders; native tiling reserves
@@ -44,10 +44,11 @@ _SWIGLU_GRAD_WORKSPACE_BYTES = 512
 _WORKSPACE_ALIGNMENT = 512
 
 
-def indexed_route_words(routes: int, ep_size: int) -> tuple[int, int]:
+def indexed_route_words(routes: int, ep_size: int, *, wave_experts: int = 0) -> tuple[int, int]:
     """Return the start of the published records and the full scratch size in int32 words."""
     aligned = (routes + 7) // 8 * 8
-    return 6 * aligned, 8 * aligned + 3 * ep_size
+    metadata_words = 2 * wave_experts if wave_experts else 3 * ep_size
+    return 6 * aligned, 8 * aligned + metadata_words
 
 
 def _workspace_allocation_specs(
@@ -64,6 +65,7 @@ def _workspace_allocation_specs(
     shared_intermediate_size: int | None = None,
     fuse_token_permute: bool = False,
     top_k: int = 1,
+    compute_split: int | None = None,
 ) -> tuple[tuple[str, _lifecycle._AllocationSpec], ...]:  # pylint: disable=protected-access
     """Return the single ordered physical Allocation description for a workspace."""
     data_field = "source_buffer" if dispatch_mode == "pull" else "expert_buffer"
@@ -73,6 +75,8 @@ def _workspace_allocation_specs(
         data_rows = 2 * routed_slots
     event_capacity, _ = expert_event_layout(num_experts, ep_size, precision, shared_intermediate_size)
     event_bytes = event_workspace_bytes(ep_size, event_capacity)
+    if dispatch_mode == "push" and compute_split is not None:
+        event_bytes += 4 * token_wave_tile_capacity(receive_capacity, num_experts // ep_size, compute_split)
     allocation_spec = _lifecycle._AllocationSpec  # pylint: disable=protected-access
     allocations = (
         (data_field, allocation_spec((data_rows, hidden_size), dtype, _WORKSPACE_ALIGNMENT)),
@@ -122,6 +126,7 @@ def _spec_workspace_bytes(
         shared_intermediate_size=specification.get("shared_intermediate_size"),
         fuse_token_permute=specification.get("fuse_token_permute", False),
         top_k=specification["top_k"],
+        compute_split=specification.get("compute_split"),
     )
     return sum(
         spec.dtype.itemsize * math.prod(spec.shape)
@@ -144,6 +149,7 @@ def _bound_workspace_allocations(spec: MegaMoeSpec, dtype: torch.dtype, receive_
         shared_intermediate_size=spec.shared_intermediate_size,
         fuse_token_permute=spec.fuse_token_permute,
         top_k=spec.top_k,
+        compute_split=spec.compute_split,
     )
 
 
@@ -210,6 +216,7 @@ class MegaMoeWorkspace:
     closing: bool = False
     used: bool = False
     event_counter_bytes: int = MIN_EVENT_CAPACITY * 4
+    push_credit_offset: int = 0
     forward_ready_initialized: bool = False
     backward_ready_initialized: bool = False
     capacity_floor: int = 0
@@ -296,6 +303,10 @@ class MegaMoeWorkspace:
         self.expert_capacity = receive_capacity
         self.routed_slots = spec.routed_slots
         self.event_counter_bytes = _event_counter_bytes(spec)
+        self.push_credit_offset = (
+            event_workspace_bytes(spec.ep_size, self.event_counter_bytes // 4)
+            if spec.dispatch_mode == "push" and spec.compute_split is not None else 0
+        )
         self.forward_ready_initialized = False
         self.backward_ready_initialized = False
 
@@ -378,6 +389,10 @@ class MegaMoeWorkspace:
         self.expert_capacity = requested_capacity
         self.routed_slots = spec.routed_slots
         self.event_counter_bytes = _event_counter_bytes(spec)
+        self.push_credit_offset = (
+            event_workspace_bytes(spec.ep_size, self.event_counter_bytes // 4)
+            if spec.dispatch_mode == "push" and spec.compute_split is not None else 0
+        )
         try:
             for field_name, allocation in allocations:
                 setattr(self, field_name, shmem.empty(
@@ -416,11 +431,14 @@ class MegaMoeWorkspace:
         if events is None:
             raise RuntimeError(f"MegaMoe workspace {field_name} is not initialized.")
         events[:self.event_counter_bytes].zero_()
-        if events.numel() == self.event_counter_bytes or ready_initialized:
+        protocol_end = self.push_credit_offset or events.numel()
+        if self.push_credit_offset:
+            events[protocol_end:].zero_()
+        if protocol_end == self.event_counter_bytes or ready_initialized:
             return events
 
         # Initialize the persistent generation before any peer can signal it.
-        events[self.event_counter_bytes:].zero_()
+        events[self.event_counter_bytes:protocol_end].zero_()
         shmem.host_barrier()
         if forward:
             self.forward_ready_initialized = True

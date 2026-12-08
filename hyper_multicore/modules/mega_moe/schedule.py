@@ -53,8 +53,8 @@ def resolve_compute_split(tuning, scheduler, precision):
         if split is not None:
             raise ValueError('compute_split requires MegaMoE policy="token_wave"')
         return None
-    if precision != 'mxfp8' or tuning.dispatch_mode != 'pull':
-        raise ValueError('token_wave requires MXFP8 Pull')
+    if precision != 'mxfp8' or (tuning.dispatch_mode == 'push' and tuning.forward_dispatch_dtype != 'mxfp8'):
+        raise ValueError('token_wave requires MXFP8 Pull or indexed MXFP8 Push')
     if scheduler.queue_ready_lookahead is not None or scheduler.lowering != 'auto':
         raise ValueError('token_wave requires queue_ready_lookahead=None and lowering="auto"')
     if split is None:
@@ -325,6 +325,7 @@ def explain_schedule(cfg):
     cubes = cfg.num_workers // 2
     schedule = getattr(cfg, 'schedule_info', {})
     token_wave = schedule.get('policy') == TOKEN_WAVE
+    dispatch, dispatch_count = schedule.get('push_dispatch_tasks', (0, 0))
     queues = []
     for worker, queue in enumerate(cfg.worker_queues):
         if token_wave and queue.begin == queue.end and (worker < cubes or (worker - cubes) % 2 == 0):
@@ -352,8 +353,11 @@ def explain_schedule(cfg):
         if token_wave and task.task_type == TaskType.TASK_SHMEM_GET_MEM:
             entry = {'type': int(task.task_type), 'completion': 'tile_rows'}
         elif token_wave and task.task_type == TaskType.TASK_SHMEM_PUT_MEM_SIGNAL:
-            entry.pop('dependent_event')
-            entry['readiness'] = 'last_gmm_tiles'
+            if dispatch <= tid < dispatch + dispatch_count:
+                entry = {'type': int(task.task_type), 'completion': 'remote_tile_rows'}
+            else:
+                entry.pop('dependent_event')
+                entry['readiness'] = 'last_gmm_tiles'
         tasks[tid] = entry
     result = {'layout': 'explicit', 'schedule': schedule, 'queues': queues, 'tasks': tasks,
             'event_triggers': list(cfg.all_event_num_triggers[:cfg.event_capacity])}

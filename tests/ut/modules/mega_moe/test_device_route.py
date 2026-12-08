@@ -135,8 +135,8 @@ def test_long_unaligned_route_keeps_indexed_dispatch(initial_tokens, ep, wave, m
 
     scratch = torch.zeros(256, dtype=torch.uint8) if wave else None
 
-    def indexed(*operands, scratch_bytes, pull):
-        assert pull
+    def indexed(*operands, scratch_bytes, pull, wave_compute_rows):
+        assert pull and wave_compute_rows == 0
         assert scratch_bytes == (256 if wave else 0)
         if ep == 1:
             workspace.wait_for_reuse.assert_called_once_with(stream=workspace.route_preparation_stream)

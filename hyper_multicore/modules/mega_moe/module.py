@@ -217,8 +217,8 @@ class MegaMoeExperts(MulticoreModule):
                 raise ValueError(f"{name}=True requires FC2 pre-weighting (apply_probs_before_fc2=True)")
             if enabled and tuning.dispatch_mode != "pull" and not indexed_push:
                 raise ValueError(f"{name}=True requires Pull dispatch or indexed MXFP8 Push")
-        if tuning.fuse_backward_epilogue and (precision != "mxfp8" or compute_split is not None):
-            raise ValueError("Fused backward epilogue requires non-wave MXFP8")
+        if tuning.fuse_backward_epilogue and precision != "mxfp8":
+            raise ValueError("Fused backward epilogue requires MXFP8")
         if compute_split is not None and tuning.pair_peer_puts:
             raise ValueError('token_wave does not support pair_peer_puts')
         if shared_intermediate_size is not None:
@@ -257,9 +257,9 @@ class MegaMoeExperts(MulticoreModule):
             raise ValueError('forward_dispatch_dtype must be "bf16" or "mxfp8"')
         if dispatch_dtype == "mxfp8" and (
             precision != "mxfp8" or not tuning.fuse_token_permute or not recompute.permute
-            or compute_split is not None or transport == "mte"
+            or transport == "mte"
         ):
-            raise ValueError('MXFP8 forward Dispatch requires whole-expert MXFP8, UDMA, '
+            raise ValueError('MXFP8 forward Dispatch requires MXFP8, UDMA, '
                              'fuse_token_permute=True and input recomputation')
         specification = {
             'recompute': recompute,

@@ -182,6 +182,12 @@ def _align_capacity(capacity: int) -> int:
     )
 
 
+def token_wave_tile_capacity(receive_capacity: int, local_experts: int, compute_split: int) -> int:
+    """Bound the number of expert-local Tiles in the receive capacity."""
+    active = min(receive_capacity, local_experts)
+    return active + (receive_capacity - active) // compute_split
+
+
 def _resolve_receive_capacity(
     initial_capacity_factor: float | None,
     routed_slots: int,

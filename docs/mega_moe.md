@@ -235,7 +235,7 @@ Cube 单独执行。前向或反向选中 Stream-K 时，Cube 计算 partial，A
 
 在 Ascend950 上，可以通过 `MegaMoeTuningOptions(fuse_backward_epilogue=True)`
 将输入梯度恢复到 token 顺序，并在启用共享专家时将两路输入梯度相加。输入梯度恢复由计算 AIV 执行。
-这一选项要求关闭 Token Wave，可与选择性重算同时使用。
+整专家和 Token Wave 都可与选择性重算一起启用。Token Wave 在全部 Combine 传输和所需的共享 dX 完成后恢复输入梯度。
 
 训练框架可额外传入 `weight_grad_buffers` 回调。每次反向时，回调接收当次的权重 root，
 依次为路由专家 gate/up、down，再加启用时的共享专家 gate/up、down。回调返回
@@ -482,7 +482,7 @@ GC 时机不一致或仍有反向图会延后回收；持续保持活模型/图�
 | `compute_split` | `None` | `token_wave` 中的计算 Tile 行数。省略时用 256，显式值接受 256 或 512。其他调度要求 `None`。 |
 | `fuse_token_permute` | `False` | 显式开启 MXFP8 前向输入和反向输出梯度的索引 Dispatch。启用输入重算时，反向输入恢复也复用同一份索引。 |
 | `fuse_token_unpermute` | `False` | 显式开启 MXFP8 前向输出在 MegaMoE kernel 内的 token 顺序还原。 |
-| `forward_dispatch_dtype` | `"bf16"` | 前向输入 Dispatch 的载荷精度。`"mxfp8"` 要求 `ascend950` 的整专家 MXFP8、UDMA、索引 Dispatch 和输入重算。支持 Pull 和 Push。 |
+| `forward_dispatch_dtype` | `"bf16"` | 前向输入 Dispatch 的载荷精度。`"mxfp8"` 要求 `ascend950` 的 MXFP8、UDMA、索引 Dispatch 和输入重算。支持 Pull 和 Push。 |
 | `scheduler` | `None` | 可选 `MegaMoeSchedulerOptions`，保留硬件适用的默认调度。 |
 
 push 初始接收容量按 `ceil(min(initial_capacity_factor, EP) × 预留 source token 数 × top_k)`
@@ -515,10 +515,10 @@ experts = MegaMoeExperts(
 两个融合开关默认关闭，可在 `ascend950` 的 MXFP8 UDMA 路径上独立开启。两者都要求 FC2 前加权，并使用 Pull 或 `forward_dispatch_dtype="mxfp8"` 的索引 Push。
 `fuse_token_permute=True` 还要求启动前设置 `HYPER_MULTICORE_MEGAMOE_DEVICE_ROUTE=1`。缺少所需配置时构造会报错。
 若实际后端或 SHMEM 引擎不支持已开启的融合，资源绑定会报错。整专家和 `token_wave` 均可组合两个开关。
-Token Wave 沿用原通信分片和到达信用，设备路由 MetaData 同时清零 Wave scratch。
+Token Wave 沿用原通信分片。Pull 在接收端发布 Tile 就绪，索引 Push 的 MetaData 生成目标专家的行起点和 Tile 起点。
 索引记录随路由容量分配。MetaData 将逻辑分组分配给已有 AIV，较大的路由表在核内分轮排序。
 Dispatch 沿用配置的通信分片。索引 Dispatch 在 task 内按每批最多 128 条路由搬运，以满足 UDMA gather 的入口上限。
-该 task 的所有批次完成后才触发一次完成事件。实际 token 数可以小于对齐的计算计划，
+整专家在 task 的所有批次完成后触发完成事件。Token Wave 在每批数据写入完成后通知对应的 Tile。实际 token 数可以小于对齐的计算计划，
 冷启动和扩容调用同样使用索引 Dispatch。设备路由要求 EP 组内同长，实际接收量须落在预留容量内。
 元数据暂存须适配设备 UB，原生元素偏移须处于 INT32 范围。
 
@@ -541,7 +541,7 @@ Profiler 在每个执行远端读取的 AIV1 上显示一次 `Dispatch_IndexPref
 
 ### MXFP8 前向输入通信
 
-在已启用设备路由的 `ascend950` UDMA 环境中，可为整专家 MXFP8 执行器设置以下选项。
+在已启用设备路由的 `ascend950` UDMA 环境中，整专家和 Token Wave 均可配置 MXFP8 前向通信。
 低精通信要求 FC2 前加权、输入重算和 Permute 融合。通过 `dispatch_mode` 选择 Pull 或 Push。
 
 ```python
@@ -644,7 +644,7 @@ tuning = MegaMoeTuningOptions(
 ```
 
 对于 Ascend 950 的路由专家 MXFP8 路径，可以显式开启正反向 Token Wave。
-该策略使用当前构建的原生 MXFP8 适配器和 UDMA Pull，按 EP 拓扑和设备可用 AIC 数建表。
+该策略使用当前构建的原生 MXFP8 适配器，支持 UDMA Pull 和索引 MXFP8 Push，按 EP 拓扑和设备可用 AIC 数建表。
 `hidden_size` 和 `intermediate_size` 须按 64 对齐。GMM 的 N 向基本块为 256 列，
 行块的逻辑 N 块多于物理 AIC 数时，由同一个 AIC 顺次执行多个 N 块。
 通信分片沿用 MegaMoE 的通用规则。调度的 `lowering` 用 `"auto"`，
@@ -653,9 +653,9 @@ Token Wave 支持 FC2 前后路由概率加权，以及路由专家的 `recomput
 `recompute_options.activation`。激活恢复以专家为单位，为 `dW2` 补充列量化数据。
 FC2 前加权时，Dispatch 同时传输 token 和概率。反向激活恢复等待对应专家的概率到齐，
 恢复的未加权激活供该专家的 SwiGLU 梯度使用。Combine 同步返回输入梯度和概率梯度。
-开启融合 Permute 或 `prioritize_routed=True` 时，输入重算在反向主 kernel 内执行。每个专家的 dY Tile 量化后，
-同一批 Dispatch owner 复用接收区取回输入。恢复的输入列量化只为 `dW1` 供数。
-每个 AIV1 完成自己的恢复 GET 后进入 Combine 队列。对应专家的恢复 GET 全部完成后，Combine 可以写回复用的输入源区。
+开启融合 Permute 或 `prioritize_routed=True` 时，输入重算在反向主 kernel 内执行。Pull 在 dY Tile 量化后复用接收区取回输入，
+使用复用源区时，Combine 还等待该专家的恢复 GET 完成。索引 Push 顺次发送 dY 和 X，X 使用独立接收区。
+输入列量化以专家为单位，只为 `dW1` 供数。每个 AIV1 完成自己的发送或恢复读取后进入 Combine 队列。
 该策略按单个 PUT 的 Tile 就绪情况提交，
 默认关闭 `pair_peer_puts`，显式开启会被拒绝。双 QP 仍可使用。
 

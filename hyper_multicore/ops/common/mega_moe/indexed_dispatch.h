@@ -2,6 +2,7 @@
 #pragma once
 
 #include "common/mega_moe/indexed_route_record.h"
+#include "common/mega_moe/contracts/mx_token_wave.h"
 #include "data_plane/dual_qp_rma.h"
 #include "data_plane/udma_gather.h"
 #include "runtime/cycle_trace_recorder.h"
@@ -194,9 +195,27 @@ __aicore__ inline void WriteIndexedProbabilities(GM_ADDR destination, AscendC::L
   WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
 }
 
-__aicore__ inline void RunIndexedPush(const MulticoreRuntime::TaskDesc &task, GM_ADDR *inputs,
+struct WavePushCredit {
+  __gm__ int32_t *counters;
+  uint32_t compute_rows;
+};
+
+__aicore__ inline void CreditIndexedPushRows(WavePushCredit credit, WaveDestination expert,
+                                             uint64_t row, uint32_t rows, int32_t peer) {
+  const uint64_t end = row + rows;
+  for (; row < end;) {
+    const uint32_t tile = (row - expert.row_begin) / credit.compute_rows;
+    const uint64_t next = expert.row_begin + static_cast<uint64_t>(tile + 1) * credit.compute_rows;
+    const uint64_t limit = next < end ? next : end;
+    plane::signal_add(credit.counters + expert.tile_begin + tile, limit - row, peer);
+    row = limit;
+  }
+}
+
+__aicore__ inline bool RunIndexedPush(const MulticoreRuntime::TaskDesc &task, GM_ADDR *inputs,
                                       GM_ADDR descriptor, GM_ADDR events,
-                                      const __gm__ MxLaunchDescriptor *launch, uint32_t worker) {
+                                      const __gm__ MxLaunchDescriptor *launch, uint32_t worker,
+                                      WavePushCredit credit = {}) {
   using namespace AscendC;
   using namespace MulticoreRuntime;
   const auto route = MulticoreMoE::ResolveTransferRoute(task, descriptor);
@@ -206,14 +225,14 @@ __aicore__ inline void RunIndexedPush(const MulticoreRuntime::TaskDesc &task, GM
   // first carries the empty credits; every populated fragment still waits for its own PUTs.
   const uint32_t empty = first && slice.valid_tiles < static_cast<uint64_t>(route.fragments)
       ? route.fragments - slice.valid_tiles : 0;
+  const bool forward = launch->version == MX_INDEXED_MXFP8_PUSH_VERSION;
+  const bool replay = !forward && task.extra_value_0 == MX_INDEXED_INPUT_REPLAY;
   if (slice.count > 0) {
     CheckIndexedSlice(slice);
-    const bool forward = launch->version == MX_INDEXED_MXFP8_PUSH_VERSION;
-    const bool replay = !forward && task.extra_value_0 == MX_INDEXED_INPUT_REPLAY;
     const bool local = route.peer == plane::my_pe();
     const bool dual_qp = UsesDualQp(task);
-    const uint32_t base = launch->buffer_count -
-        (forward ? MX_INDEXED_PUSH_OPERANDS : MX_INDEXED_BACKWARD_PUSH_OPERANDS);
+    const uint32_t operands = MxOperatorOperandCount(launch->buffer_count, launch->wave_buffer);
+    const uint32_t base = operands - (forward ? MX_INDEXED_PUSH_OPERANDS : MX_INDEXED_BACKWARD_PUSH_OPERANDS);
     const uint32_t row_bytes = slice.hidden * (forward ? 1 : sizeof(bfloat16_t));
     const uint32_t scale_bytes = slice.hidden / 32;
     const uint32_t source_slot = task.inputs[1].input_position;
@@ -221,17 +240,26 @@ __aicore__ inline void RunIndexedPush(const MulticoreRuntime::TaskDesc &task, GM
     const uint64_t source_row = (slice.source + slice.first) / slice.hidden;
     const uint64_t target_row = (slice.destination + slice.first) / slice.hidden;
     const uint32_t count = slice.count / slice.hidden;
+    const bool tiled = credit.counters != nullptr && !replay;
+    const uint64_t layout_bytes = credit.counters == nullptr ? 0 : route.experts * sizeof(WaveDestination);
+    const uint64_t record_limit = launch->buffer_bytes[base] - layout_bytes;
     constexpr uint32_t record_bytes = kIndexedRecordWords * sizeof(uint32_t);
     constexpr uint32_t probability_bytes = kDispatchTileRows * sizeof(uint32_t);
-    if ((source_row + count) * record_bytes > launch->buffer_bytes[base] ||
+    if (layout_bytes > launch->buffer_bytes[base] || (source_row + count) * record_bytes > record_limit ||
         (target_row + count) * row_bytes > launch->buffer_bytes[output_slot] ||
         (!local && !replay && (worker / 2 + 1) * probability_bytes > launch->buffer_bytes[base + 1]) ||
         (forward && (target_row + count) * scale_bytes > launch->buffer_bytes[MX_FORWARD_RECEIVED_SCALE])) {
       Trap();
     }
+    WaveDestination destination{};
+    if (tiled) {
+      const auto layout = reinterpret_cast<const __gm__ WaveDestination *>(inputs[base] + record_limit);
+      const auto expert = layout + task.task_index / route.fragments;
+      destination = {expert->row_begin, expert->tile_begin};
+    }
     auto scratch = inputs[base + 1] + (worker / 2) * probability_bytes;
     const auto input = inputs[source_slot];
-    const auto input_scale = forward ? inputs[launch->buffer_count - 1] : nullptr;
+    const auto input_scale = forward ? inputs[operands - 1] : nullptr;
     for (uint32_t offset = 0; offset < count; offset += kDispatchTileRows) {
       const uint32_t rows = count - offset < kDispatchTileRows ? count - offset : kDispatchTileRows;
       const uint64_t destination_row = target_row + offset;
@@ -269,13 +297,18 @@ __aicore__ inline void RunIndexedPush(const MulticoreRuntime::TaskDesc &task, GM
       if (remote_probs != nullptr) {
         plane::put_udma<uint8_t>(remote_probs, scratch, rows * sizeof(uint32_t), route.peer, 0);
       }
+      // A Tile can advance as soon as its part of this transfer is visible.
+      if (tiled) CreditIndexedPushRows(credit, destination, destination_row, rows, route.peer);
     }
   }
+  // Token Wave derives main Dispatch's expert readiness from completed Tiles.
+  if (credit.counters != nullptr && !replay) return slice.count > 0;
   const uint32_t credits = empty + (slice.count > 0);
   if (credits != 0) {
     plane::signal(reinterpret_cast<__gm__ int32_t *>(events) + task.trigger_event,
                   credits, plane::SignalOp::Add, route.peer);
   }
+  return slice.count > 0;
 }
 
 __aicore__ inline __attribute__((noinline)) void RunIndexedDispatch(

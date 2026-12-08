@@ -7,10 +7,10 @@ import struct
 from hyper_multicore.scheduler.config import RuntimeConfigC
 from hyper_multicore.tasks.gmm_mxfp8 import MX_GMM_TILES, MxGmmDescriptor
 
-from ...spec import MegaMoeSpec
+from ...spec import MegaMoeSpec, token_wave_tile_capacity
 
 _PLAN_MAGIC = 0x4D585756  # MXWV
-_PLAN_VERSION = 6
+_PLAN_VERSION = 7
 TOKEN_WAVE_GMM_TILE = 't6'
 _WAVE_PLAN = struct.Struct('<19I')
 _DISPATCH_ROUTE = struct.Struct('<3I')
@@ -22,15 +22,10 @@ _TILE_EVENTS = 5
 _CACHE_LINE_WORDS = 16
 
 
-def _tile_capacity(receive_capacity: int, local_experts: int, compute_split: int) -> int:
-    active = min(receive_capacity, local_experts)
-    return active + (receive_capacity - active) // compute_split
-
-
 def validate_token_wave_device(spec: MegaMoeSpec) -> None:
     """Check the transport and GMM geometry required by the wave worker."""
     if spec.transport_engine != 'udma':
-        raise ValueError('token_wave requires UDMA Pull')
+        raise ValueError('token_wave requires UDMA')
     if spec.hidden_size % 64 or spec.intermediate_size % 64:
         raise ValueError('token_wave requires hidden_size and intermediate_size to be multiples of 64')
 
@@ -48,11 +43,11 @@ def serialize_token_wave_plan(
     dispatch_table: bytes = b'', restore_activation_task: int = 0xFFFFFFFF,
     restore_input_dispatch: int = 0xFFFFFFFF, restore_input_quant: int = 0xFFFFFFFF,
 ) -> bytes:
-    """Reserve enough tile IDs for all routes admitted by the Pull capacity."""
+    """Reserve enough tile IDs for all routes admitted by the receive capacity."""
     base_m = MX_GMM_TILES[TOKEN_WAVE_GMM_TILE][0]
     # Each nonempty expert can contribute one partial tile. Distribute one
     # row to each such expert first, then start a new tile every split rows.
-    tile_capacity = _tile_capacity(receive_capacity, local_experts, compute_split)
+    tile_capacity = token_wave_tile_capacity(receive_capacity, local_experts, compute_split)
     # The four Combine-path tasks occupy the first slots. Forward has no weight gradients.
     starts = stage_tasks + (0xFFFFFFFF,) * (6 - len(stage_tasks))
     return _WAVE_PLAN.pack(_PLAN_MAGIC, _PLAN_VERSION, compute_split, base_m, tile_capacity, dispatch_task,
@@ -62,7 +57,7 @@ def serialize_token_wave_plan(
 
 
 def token_wave_dispatch_table(cfg, spec: MegaMoeSpec, dispatch_task: int, fragments: int) -> tuple[int, bytes]:
-    """Encode each AIV's GET prefix as RATR-ordered routes and an original queue suffix."""
+    """Separate Dispatch from Combine, compressing Pull routes by expert."""
     words, runs = [], []
     experts = spec.local_experts
     dispatch_limit = dispatch_task + fragments * spec.num_experts
@@ -74,7 +69,8 @@ def token_wave_dispatch_table(cfg, spec: MegaMoeSpec, dispatch_task: int, fragme
             if not dispatch_task <= tid < dispatch_limit:
                 break
             route, fragment = divmod(tid - dispatch_task, fragments)
-            groups[route % experts].setdefault(route, []).append(fragment)
+            if spec.dispatch_mode == "pull":
+                groups[route % experts].setdefault(route, []).append(fragment)
             count += 1
         if any(dispatch_task <= tid < dispatch_limit for tid in indices[count:]):
             raise ValueError('Token Wave Dispatch must precede Combine on each AIV')
@@ -97,7 +93,7 @@ def token_wave_storage_bytes(descriptor: bytes, local_experts: int, cubes: int, 
 
 def token_wave_route_scratch_bytes(spec: MegaMoeSpec, receive_capacity: int) -> int:
     """Size forward scratch before the bounded metadata kernel has run."""
-    tiles = _tile_capacity(receive_capacity, spec.local_experts, spec.compute_split)
+    tiles = token_wave_tile_capacity(receive_capacity, spec.local_experts, spec.compute_split)
     return _storage_bytes(tiles, spec.local_experts, spec.num_cube_cores, spec.ep_size)
 
 

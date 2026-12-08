@@ -9,7 +9,9 @@ import pytest
 import torch
 
 from hyper_multicore.experimental import MegaMoeSchedulerOptions, MegaMoeTuningOptions
-from hyper_multicore.modules.mega_moe.backends.mxfp8.diagnostics import _capture_token_wave_annotation
+from hyper_multicore.modules.mega_moe.backends.mxfp8.diagnostics import (
+    MxProfileOwnerContext, _capture_token_wave_annotation, _transfer_profile_tiles, resolve_mx_profile_owner,
+)
 from hyper_multicore.modules.mega_moe.backends.mxfp8.graph import build_mxfp8_runtime
 from hyper_multicore.modules.mega_moe.backends.mxfp8.launch_contract import serialize_mx_launch_metadata
 from hyper_multicore.modules.mega_moe.backends.mxfp8.shared_expert import prepare_shared_tilings
@@ -328,6 +330,63 @@ def test_full_shared_priority_partitions_wave_candidates(forward):
         assert graph.get_op('shared_swiglu_grad_quant').predecessors == [da]
 
 
+@pytest.mark.parametrize('partial', ['bfloat16', 'float32'])
+def test_indexed_push_wave_composes_shared_replay_and_epilogue(partial):
+    spec = MegaMoeSpec(
+        local_num_tokens=4096, hidden_size=2304, intermediate_size=2560, num_experts=64, top_k=6,
+        initial_capacity_factor=1.25, receive_capacity=30720, ep_size=8, ep_group=None, rank_id=2,
+        num_cube_cores=32, architecture=3510, precision='mxfp8', dispatch_mode='push',
+        transport_engine='udma', udma_dual_qp=True, schedule_policy='token_wave', compute_split=256,
+        recompute=MegaMoeRecomputeOptions(permute=True, activation=True), prioritize_routed=True,
+        shared_intermediate_size=2304, shared_stage_endpoints=('down', 'dx'), fuse_token_permute=True,
+        fuse_token_unpermute=True, fuse_backward_epilogue=True, apply_probs_before_fc2=True,
+        forward_dispatch_dtype='mxfp8', partial_weight_grad_dtype=partial,
+    )
+    tilings = prepare_shared_tilings(spec, 0, 'cpu', with_backward=True)
+    forward = build_mxfp8_runtime(spec, forward=True, shared_tilings=tilings)
+    assert 'quant_input' not in forward.config.schedule_info['template_stages']
+    assert forward.config.completion_event == 0 and forward.combine_event > 0
+    native_puts = [task for task in explain_schedule(forward.config)['tasks'].values()
+                   if task['type'] == TaskType.TASK_SHMEM_PUT_MEM_SIGNAL]
+    assert any(task.get('completion') == 'remote_tile_rows' for task in native_puts)
+    assert any(task.get('readiness') == 'last_gmm_tiles' for task in native_puts)
+
+    backward = build_mxfp8_runtime(spec, forward=False, shared_tilings=tilings)
+    config = backward.config
+    tasks = {}
+    start = 0
+    for op in backward.graph.topological_sort():
+        tasks[op.name] = config.all_tasks[start]
+        start += op.task_num
+    replay = tasks['restore_input_dispatch']
+    receive_slot = replay.outputs[0].input_position
+    assert replay.task_type == TaskType.TASK_SHMEM_PUT_MEM_SIGNAL and replay.extra_value_0 == 1
+    assert receive_slot != tasks['dispatch'].outputs[0].input_position
+    assert receive_slot == tasks['restore_input_quant'].inputs[0].input_position
+    assert tasks['restore_input_quant'].dependent_event == replay.trigger_event + spec.rank_id * spec.local_experts
+    assert config.all_event_num_triggers[tasks['restore_activation'].dependent_event] == 1
+    assert tasks['backward_restore_dx'].dependent_event & EVENT_PAIR_FLAG
+    if partial == 'bfloat16':
+        assert tasks['dw1'].trigger_event == tasks['backward_write_dw1'].dependent_event
+    else:
+        assert tasks['dw1'].trigger_event == EVENT_INVALID_ID
+
+
+def test_push_wave_trace_uses_destination_expert_and_only_labels_local_tiles():
+    spec = SimpleNamespace(rank_id=1, local_experts=2, num_experts=4, hidden_size=64,
+                           local_num_tokens=256, compute_split=256, dispatch_mode='push')
+    context = MxProfileOwnerContext(spec)
+    replay = SimpleNamespace(name='restore_input_dispatch')
+    remote = SimpleNamespace(task_split_num=8, task_index=0)
+    local = SimpleNamespace(task_split_num=8, task_index=4)
+    assert resolve_mx_profile_owner(replay, remote, context) == 0
+    assert resolve_mx_profile_owner(replay, local, context) == 2
+    routes = ([0] * 4, [8192, 0, 8192, 0], 128, 'push')
+    tiles = ((0, 0), (256, 1))
+    assert _transfer_profile_tiles({'stage_task_index': 0}, routes, spec, tiles) == ()
+    assert _transfer_profile_tiles({'stage_task_index': 4}, routes, spec, tiles) == (0,)
+
+
 @pytest.mark.parametrize(('ep', 'cores', 'rank'), [(8, 32, 2), (64, 24, 63)])
 def test_token_wave_dispatch_matches_filtered_worker_queues(monkeypatch, ep, cores, rank):
     monkeypatch.setenv('HYPER_MULTICORE_MX_GMM_TILE', 'baseline')
@@ -406,7 +465,7 @@ def test_detailed_trace_links_tiles_across_task_and_wave(split, direction, first
     group_list = torch.tensor([0, split + 80])
     offsets = torch.tensor([0, (split - 32) * spec.hidden_size])
     sizes = torch.tensor([0, 64 * spec.hidden_size])
-    routes = {stage: (offsets, sizes, 128) for stage in ('Dispatch', 'Combine')}
+    routes = {stage: (offsets, sizes, 128, 'pull') for stage in ('Dispatch', 'Combine')}
 
     def event(name, stage, **args):
         return {'ph': 'X', 'name': name, 'args': {'task_stage': stage, **args}}

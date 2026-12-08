@@ -13,7 +13,7 @@
 namespace MulticoreMx {
 
 constexpr uint32_t MX_TOKEN_WAVE_MAGIC = 0x4D585756;  // MXWV
-constexpr uint32_t MX_TOKEN_WAVE_VERSION = 6;
+constexpr uint32_t MX_TOKEN_WAVE_VERSION = 7;
 constexpr uint32_t MX_TOKEN_WAVE_GROUPS = 3;
 constexpr uint32_t MX_TOKEN_WAVE_FIX_SLOTS = 4;
 constexpr uint32_t MX_TOKEN_WAVE_PACKED = 1U << 31;
@@ -45,6 +45,14 @@ MX_WAVE_INLINE bool IsTokenWavePlanValid(const TokenWavePlan &plan) {
   return plan.magic == MX_TOKEN_WAVE_MAGIC && plan.version == MX_TOKEN_WAVE_VERSION &&
          plan.base_m == 256 && (plan.compute_rows == 256 || plan.compute_rows == 512);
 }
+
+// A sender's view of the destination expert in row space and in the
+// receiver's dense Tile ID space. Both prefixes reset at each peer.
+struct WaveDestination {
+  uint32_t row_begin;
+  uint32_t tile_begin;
+};
+static_assert(sizeof(WaveDestination) == 2 * sizeof(uint32_t));
 
 struct WaveDispatchRoute {
   uint32_t route;
