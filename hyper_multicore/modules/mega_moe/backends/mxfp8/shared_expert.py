@@ -123,6 +123,8 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
     endpoint = spec.shared_stage_endpoints[0 if forward else 1]
     stages = tuple(Forward if forward else Backward)
     candidates = set(stages[:stages.index(endpoint) + 1]) if endpoint is not None else set()
+    protect_routed_weights = (not forward and spec.compute_split is not None and endpoint == Backward.DX
+                              and not any(tiling.native_cubes for tiling in matmuls.values()))
     buffers = {}
 
     def buffer(name, shape, dtype_size=2):
@@ -145,7 +147,8 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
                           [operand.param_position for operand in (*inputs, *outputs)],
                           1, SplitSpec(None, lambda _: fill.workers), -1, fill)
         ops.append(op)
-        if name in candidates:
+        # Only shared dA needs an early Cube slot to unblock the shared AIV0 pipeline.
+        if name in candidates and (not protect_routed_weights or kind != OpType.BMM or name == Backward.DA):
             candidate_ops.add(op.name)
         if after is not None:
             graph.add_edge(after, op)
@@ -189,6 +192,12 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
             partial = cube_matmul(grad, grad_lhs, grad_rhs, grad_out, after)
             cube_matmul(dw, dw_lhs, dw_rhs, dw_out, partial)
             return reduce_matmul(grad, grad_out, partial)
+        if (spec.compute_split is not None and grad == Backward.DA and grad in candidates and dw in candidates
+                and not matmuls[grad].native_cubes and not matmuls[dw].native_cubes):
+            # Dense dA can release SwiGLU while the independent dW2 runs.
+            grad_done = matmul(grad, grad_lhs, grad_rhs, grad_out, after)
+            matmul(dw, dw_lhs, dw_rhs, dw_out, after)
+            return grad_done
         dw_done = matmul(dw, dw_lhs, dw_rhs, dw_out, after)
         return matmul(grad, grad_lhs, grad_rhs, grad_out, dw_done)
 
@@ -196,8 +205,10 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
         _add_forward_stages(spec, tilings.rows, buffer, quant, matmul)
     else:
         _add_backward_stages(spec, tilings.rows, buffer, quant, gradients)
-    # Head-only queues already put tail Vector stages behind their routed work.
-    join = next((op for op in (cube_ops if head_only else ops) if op.name not in candidate_ops), None)
+    # Each Wave Cube holds the shared tail until its own routed work has finished.
+    join = None
+    if spec.compute_split is None:
+        join = next((op for op in (cube_ops if head_only else ops) if op.name not in candidate_ops), None)
     if join is not None:
         routed_join = not forward and spec.prioritize_routed
         ready_split = SplitSpec(None, lambda values: cubes if head_only else

@@ -138,7 +138,7 @@ extern "C" void HmcLaunchBoundedRoute_arch3510(unsigned, void*, uint8_t*, uint8_
 #if defined(HMC_UTILITY_ARCH3510)
 extern "C" void HmcLaunchBoundedIndexedRoute_arch3510(unsigned, void*, uint8_t*, uint8_t*, uint8_t*,
     int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int64_t, int32_t, int32_t,
-    uint8_t*, uint8_t*, uint8_t*, uint8_t*, int32_t);
+    uint8_t*, uint8_t*, uint8_t*, uint8_t*, int32_t, uint8_t*, int32_t);
 #endif
 namespace {
 using PreparedRoute = std::tuple<at::Tensor, at::Tensor, at::Tensor>;
@@ -233,7 +233,7 @@ std::vector<at::Tensor> BoundedRoute(const at::Tensor& payload, int64_t rank,
   if (ids) {
     TORCH_CHECK(UtilityDeviceAttribute<kNpuArchAttribute>(payload.get_device(), "architecture") == 3510,
                 "indexed route requires Ascend950");
-    TORCH_CHECK(probabilities && mapping && index_scratch && !scratch_bytes &&
+    TORCH_CHECK(probabilities && mapping && index_scratch &&
                 workers >= 2 && workers <= 64 && workers % 2 == 0, "invalid indexed route launch");
     const int64_t routes = tokens * topk;
     TORCH_CHECK((ids->scalar_type() == at::kInt || ids->scalar_type() == at::kLong) &&
@@ -255,7 +255,7 @@ std::vector<at::Tensor> BoundedRoute(const at::Tensor& payload, int64_t rank,
       HmcLaunchBoundedIndexedRoute_arch3510(workers, stream, address(payload), address(offsets), address(sizes),
           g.peers, g.experts, rank, g.stride, g.group, g.programs, g.bytes, g.row_stride, hidden_size,
           capacity, tokens, topk, address(*ids), address(*probabilities), address(*mapping), address(*index_scratch),
-          ids->scalar_type() == at::kLong);
+          ids->scalar_type() == at::kLong, scratch_bytes ? address(scratch) : nullptr, scratch_bytes);
       return;
 #else
       TORCH_CHECK(false, "indexed route requires Ascend950");

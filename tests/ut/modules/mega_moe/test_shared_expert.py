@@ -12,10 +12,12 @@ import pytest
 import torch
 
 from hyper_multicore import MegaMoeExperts, MegaMoeNumericsOptions, SwiGLUParameters
+from hyper_multicore.diagnostics.common.graph import validate_mega_kernel_diagnostic_contract
 from hyper_multicore.modules.mega_moe import invocation, workspace
 from hyper_multicore.modules.mega_moe.backends.mxfp8 import backend, execution, shared_expert
 from hyper_multicore.modules.mega_moe.backends.mxfp8.autograd import execute_mxfp8_experts
 from hyper_multicore.modules.mega_moe.backends.mxfp8.graph import build_mxfp8_runtime
+from hyper_multicore.modules.mega_moe.backends.mxfp8.launch_contract import RUNTIME_INPUT_COUNT
 from hyper_multicore.modules.mega_moe.route import PreparedTopKRoute, RouteMetadata
 from hyper_multicore.modules.mega_moe.schedule import explain_schedule
 from hyper_multicore.modules.mega_moe.spec import MegaMoeSpec, SharedBackwardStage
@@ -364,6 +366,31 @@ def test_shared_graph_waits_for_routed_math_and_preserves_combine(ep, experts, f
             assert len(tail) == 2 and tail[0] == (entry_name, worker['worker'] // 2)
 
 
+@pytest.mark.parametrize('forward', [True, False])
+def test_token_wave_shared_tail_uses_local_routed_completion(forward, dense_tiler):
+    spec = MegaMoeSpec(128, 7168, 3072, 56, 6, 128, 0, 8, None, 0, 32,
+                       dispatch_mode='pull', precision='mxfp8', architecture=3510,
+                       shared_intermediate_size=3072)
+    whole = _shared_runtime(spec, forward, 128)
+    wave = _shared_runtime(replace(spec, schedule_policy='token_wave', compute_split=256), forward, 128)
+    validate_mega_kernel_diagnostic_contract(wave.graph, wave.config, RUNTIME_INPUT_COUNT)
+    stages = _tasks_by_stage(wave)
+    first_cube = 'shared_up' if forward else 'shared_dw2'
+    entry = 'shared_quant_x' if forward else 'shared_quant_dy'
+    quant_tasks = stages[entry]
+    event = quant_tasks[0].trigger_event
+    assert 'shared_ready' not in stages
+    assert {task.dependent_event for task in quant_tasks} == {EVENT_INVALID_ID}
+    assert {task.trigger_event for task in quant_tasks} == {event}
+    assert {task.dependent_event for task in stages[first_cube]} == {event}
+    assert wave.config.all_event_num_triggers[event] == len(quant_tasks) == spec.num_cube_cores
+    for worker, tasks, candidates, original, original_candidates in _paired_queues(wave, whole):
+        assert not candidates and not original_candidates
+        if worker['kind'] == 'aic' or worker['worker'] % 2 == 0:
+            assert tasks == [task for task in original if task[0].startswith('shared_') and task[0] != 'shared_ready']
+            assert tasks[0][0] == (first_cube if worker['kind'] == 'aic' else entry)
+
+
 @pytest.mark.parametrize('forward, endpoint, lookahead', [
     (True, 'quant_x', 8),
     (True, 'up', None),
@@ -462,8 +489,8 @@ def test_shared_forward_and_backward_bind_current_weights_and_actual_rows(rows, 
     shared = _root((256, 64)), _root((64, 128))
     fresh_col_data = [torch.zeros_like(root.col_data) for root in shared]
 
-    def launch(buffers, runtime, events, plan, direction='forward', *, indexed_dispatch=False):
-        del events, plan
+    def launch(buffers, runtime, events, direction='forward', *, indexed_dispatch=False):
+        del events
         assert not indexed_dispatch
         names = runtime.host.shared_buffer_names
         assert len(buffers) == runtime.host.buffer_count

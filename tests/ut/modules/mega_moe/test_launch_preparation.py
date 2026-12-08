@@ -115,8 +115,10 @@ def test_indexed_backward_has_its_own_launch_format():
     assert MxLaunchDescriptor.from_buffer_copy(forward.numpy().tobytes()).version == 9
     assert backward is prepare_mxfp8_launch(buffers, runtime, events, spec, cache=cache,
                                             indexed_dispatch=True, direction='backward')
-    with pytest.raises(ValueError, match='token wave does not support'):
-        prepare_mxfp8_launch(buffers, runtime, events, replace(spec, compute_split=256), indexed_dispatch=True)
+    with_wave = prepare_mxfp8_launch(buffers, runtime, events, replace(spec, compute_split=256),
+                                    indexed_dispatch=True, direction='backward')
+    record = MxLaunchDescriptor.from_buffer_copy(with_wave.numpy().tobytes())
+    assert (record.version, record.wave_buffer, record.buffer_count) == (11, len(buffers) - 2, len(buffers))
 
 
 def test_launch_cache_distinguishes_token_unpermute(monkeypatch):
@@ -135,5 +137,9 @@ def test_launch_cache_distinguishes_token_unpermute(monkeypatch):
     assert record.unpermute_ub_bytes == 253952
     assert enabled is prepare_mxfp8_launch(buffers, runtime, events, spec, cache=cache,
                                           indexed_dispatch=True, unpermute_event=32)
-    with pytest.raises(ValueError, match='whole-expert forward'):
+    wave = prepare_mxfp8_launch([*buffers, *buffers[:2]], runtime, events, replace(spec, compute_split=256),
+                                 indexed_dispatch=True, unpermute_event=32)
+    record = MxLaunchDescriptor.from_buffer_copy(wave.numpy().tobytes())
+    assert (record.version, record.wave_buffer, record.unpermute_event) == (9, len(buffers), 32)
+    with pytest.raises(ValueError, match='requires forward'):
         prepare_mxfp8_launch(buffers, runtime, events, spec, direction='backward', unpermute_event=32)

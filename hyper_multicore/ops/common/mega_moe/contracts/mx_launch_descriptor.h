@@ -35,6 +35,16 @@ struct MxLaunchDescriptor {
 };
 static_assert(sizeof(MxLaunchDescriptor) == 680, "MX launch descriptor size mismatch");
 static_assert(offsetof(MxLaunchDescriptor, runtime_bytes) == 48, "Runtime bounds mismatch");
+
+// The Wave plan and scratch are appended after the operator operands.
+#ifdef __NPU_ARCH__
+__aicore__ inline
+#else
+constexpr
+#endif
+uint32_t MxOperatorOperandCount(uint32_t buffer_count, uint32_t wave_buffer) {
+  return wave_buffer ? wave_buffer : buffer_count;
+}
 #ifdef __NPU_ARCH__
 __aicore__ inline
 #else

@@ -180,12 +180,12 @@ class MXFP8Execution:
         self.shared_tilings = shared_tilings
         self._profile_scope = None
 
-    def _launch(self, buffers, runtime, events, plan, direction="forward", *, capture_phase=None,
+    def _launch(self, buffers, runtime, events, direction="forward", *, capture_phase=None,
                 wave_scratch=None, indexed_dispatch=False, unpermute_event=0):
         """Submit the graph with exact buffer bounds and optional profiling."""
         if events.numel() < runtime.event_capacity * 4:
             raise ValueError("MX event storage is smaller than the graph")
-        launch_graph = partial(launch_mxfp8_experts, spec=plan.spec, direction=direction)
+        launch_graph = partial(launch_mxfp8_experts, spec=runtime.spec, direction=direction)
         prepare_launch = prepare_mxfp8_launch
         if indexed_dispatch or unpermute_event:
             prepare_launch = partial(prepare_mxfp8_launch, direction=direction, indexed_dispatch=indexed_dispatch,
@@ -205,11 +205,11 @@ class MXFP8Execution:
                 self._profile_scope = scope
             elif scope is not None:
                 scope = {**scope, 'phase': 'backward'}
-            profile_mx_launch(buffers, runtime, events, plan.spec, direction,
+            profile_mx_launch(buffers, runtime, events, direction,
                               prepare_launch, launch_graph, scope=scope)
             return
-        launch = prepare_launch(buffers, runtime.runtime, events, plan.spec,
-                                     cache=self.resources.launch_cache)
+        launch = prepare_launch(buffers, runtime.runtime, events, runtime.spec,
+                                cache=self.resources.launch_cache)
         # Disabled diagnostics never read this binding, matching the BF16 adapter.
         launch_graph(buffers, runtime.runtime, events, events, launch)
 
@@ -309,12 +309,12 @@ class MXFP8Execution:
             if quantize_source:
                 buffers.extend((hidden.reshape(-1, spec.hidden_size).contiguous(), source_scale))
             if indexed_dispatch or unpermute_event:
-                self._launch(buffers, plan.forward, events, plan, indexed_dispatch=indexed_dispatch,
-                             unpermute_event=unpermute_event)
+                self._launch(buffers, plan.forward, events, wave_scratch=route.launch_scratch,
+                             indexed_dispatch=indexed_dispatch, unpermute_event=unpermute_event)
             elif route.launch_scratch is None:
-                self._launch(buffers, plan.forward, events, plan)
+                self._launch(buffers, plan.forward, events)
             else:
-                self._launch(buffers, plan.forward, events, plan, wave_scratch=route.launch_scratch)
+                self._launch(buffers, plan.forward, events, wave_scratch=route.launch_scratch)
             expert_output = workspace.routed_buffer[:source_rows]
             if spec.apply_probs_before_fc2:
                 if output is None:
@@ -391,7 +391,7 @@ class MXFP8Execution:
         buffers[18:20] = [x_col, x_scale]
         buffers[25:27] = [runtime.gmm, runtime.quant]
         events = workspace.prepare_event_counters(forward=True)
-        self._launch(buffers, runtime, events, plan, direction='forward', capture_phase='backward')
+        self._launch(buffers, runtime, events, direction='forward', capture_phase='backward')
 
     def backward(self, gradient: torch.Tensor, saved: tuple[torch.Tensor, ...], metadata: _ExecutionMetadata,
                  weight1: MXFP8PhysicalWeight, weight2: MXFP8PhysicalWeight,
@@ -432,15 +432,13 @@ class MXFP8Execution:
                     plan_tokens = spec.local_num_tokens
                     input_replay_source = workspace.source_buffer[plan_tokens:2 * plan_tokens]
                     input_replay_source[:tokens].copy_(hidden_rows)
-                elif spec.dispatch_mode == 'pull':
-                    replay_source = workspace.routed_buffer
-                    if probs.numel():
-                        multicore_ops.moe_token_permute_from_mapping_out(
-                            original_hidden.reshape(-1, spec.hidden_size).contiguous(), mapping, probs,
-                            replay_source[:probs.numel()], probs.new_empty(probs.numel()))
-                else:
+                elif plan.input_recompute is not None:
                     self._restore_input(original_hidden, probs, mapping, group_list, capacity, x_col, x_col_scale,
                                         (dispatch_target, dispatch_source, dispatch_size), plan)
+                elif probs.numel():
+                    multicore_ops.moe_token_permute_from_mapping_out(
+                        original_hidden.reshape(-1, spec.hidden_size).contiguous(), mapping, probs,
+                        workspace.routed_buffer[:probs.numel()], probs.new_empty(probs.numel()))
             if shared_weights is not None and spec.recompute.shared_full:
                 sx, scale, gate_up = _replay_shared_up(shared_saved[1], shared_forward_weight1,
                                                       spec.shared_intermediate_size)
@@ -528,7 +526,7 @@ class MXFP8Execution:
             elif indexed_dispatch:
                 buffers.extend((input_replay_source if original_hidden is not None else source[:0],
                                 token_ids, received_probs))
-            self._launch(buffers, plan.backward, events, plan, direction="backward",
+            self._launch(buffers, plan.backward, events, direction="backward",
                          indexed_dispatch=indexed_dispatch)
             if not spec.fuse_backward_epilogue:
                 grad_hidden = multicore_ops.moe_token_permute_grad(

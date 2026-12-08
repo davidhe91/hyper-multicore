@@ -110,7 +110,7 @@ Cube 和偶数 AIV。所有 Cube 任务发布完成事件后，偶数 AIV 使用
 共享图仅在两阶段都属于同一候选前缀或尾部，并且权重梯度无需使用 scratch 时分叉，
 其余情况顺序执行。逻辑阶段的候选配置同时应用于它的 partial 和归并。
 每个路由专家的最后一个 GEMM 发布本专家事件，供奇数 AIV 的 Combine 队列独立推进。
-前向和反向在默认窗口及窗口 `0/1` 下，尾部 Vector 任务都排在本核路由任务之后并等待共享前序。
+整专家调度的前向和反向在默认窗口及窗口 `0/1` 下，尾部 Vector 任务都排在本核路由任务之后并等待共享前序。
 每条 Cube 队列在本核路由任务后直接发布完成通知，首个尾部共享 BMM 同时等待这些通知和共享前序。
 所有阶段都是候选时，共享计算链没有路由完成汇合点。窗口 `8` 的尾部共享阶段等待本 rank 的
 路由计算汇合。默认反向等待逐专家 dX。启用 `prioritize_routed` 时，反向 Cube 汇合还需要 Cube 发布的
@@ -201,15 +201,31 @@ arch35 BF16 与 MXFP8 将各自数学阶段映射到共享专家调度策略，�
 数学队列可以进行独立就绪选择。
 
 MXFP8 Token Wave 复用专家任务描述符作为数学模板，设备根据每次调用的专家实际行数生成 Tile。
-AIV1 执行静态通信队列。完成 GET 后按与各计算 Tile 相交的行数发布信用，PUT 等待其覆盖的 Tile 写回。
-AIC0 按就绪情况发布 Wave。AIV0 和 AIV1 通过各自的 FIX ring 观察 GMM 写回，最后一个块完成后才发布
+缓存的 Token Wave 计划按 AIV1 和专家保存 Dispatch 路由。AIV1 在握手后读取本轮路由长度，按原 RATR
+顺序执行有效 GET，并沿用原 task ID。完成 GET 后按与各计算 Tile 相交的行数发布信用。
+Dispatch 结束后执行原有 Combine 队列，PUT 等待其覆盖的 Tile 写回，空 PUT 也发布完成信号。
+AIC0 按就绪情况发布 Wave，执行最后一批之前发布终止包。AIV0 和 AIV1 通过各自的 FIX ring 观察 GMM 写回，最后一个块完成后才发布
 Tile 的后继就绪。最后一次 GET 和首阶段 GMM 的最后一次 FIX 信用分别置位。两张位图按调用的 Tile 容量分配，
 AIV0 从中读取窗口内的就绪 Tile，优先执行激活量化。每个 AIV 排空配对的 ring 后发布全局完成信用。
 反向 AIC 在 `dW1`、`dW2` 结束后才关闭
 ring，权重梯度仍进入整次 kernel 的完成条件。
 
-在整个 Wave 的 M 块均完整时，Cube 复用同一 Blaze batch。只要该 Wave 含短尾，整个 Wave 都走通用 GMM。
-`explain_schedule()` 的 Token Wave 输出列出实际消费的 AIV1 队列、数学模板范围和有效计算分片。
+开启 `recompute_options.permute` 时，Token Wave 复用整专家的 Dispatch 和列量化任务。反向先用前向保存的映射及路由元数据
+重放 Dispatch 和输入列量化，再提交主反向图。两次提交顺序复用 Pull 源缓冲区，重放产出的列量化数据由 `dW1` 消费。
+开启 `recompute_options.activation` 时，AIV0 优先执行已就绪的行量化任务，再从已有的 FC1 输出恢复整专家的激活列量化。
+`dW2` 同时等待本专家的激活恢复和全部 dY 量化信用。
+
+使用共享专家尾部调度时，偶数 AIV 完成本核路由量化后接续共享入口量化，再排空 FIX ring、发布路由读完成信用，
+随后执行剩余共享任务。每个 AIC 完成本核路由工作后接续共享队列，首个共享 BMM 等待共享入口量化的数据就绪事件。
+奇数 AIV 独立推进路由 Combine。
+
+连续 Wave 的 M 块均完整时，每个 AIC 保留同一个本地 pipe 和 Blaze batch。同一阶段续用当前 tiling，
+切换行 GMM 阶段时先排空本核流水，再在同一个 batch 上重绑 tiling。遇到含短尾的 Wave、整专家权重梯度
+或路由 Wave 结束时，AIC 释放驻留资源。含短尾的整个 Wave 仍走通用 GMM。
+行 Wave 按实际 M、N 块分配到物理 AIC，每个逻辑块发出一次 FIX 完成信用。Task trace 在事件参数中保留
+逻辑 N 列块 `n_block`，复用模板的详细任务名在 `_tile_` 前附加 `_n_` 标签。
+`explain_schedule()` 的 Token Wave 输出列出静态 AIV1 队列、启用时的共享尾部队列、数学模板范围和计算分片配置。每次调用的
+有效 GET 由当前路由长度决定，可通过 Trace 查看。
 
 BF16 离线生成路径还使用 RATR（Rank-Aware Tile Reordering），按目标 rank 交错排列 dispatch/combine
 传输任务，并按本地 rank 错开目标顺序。它调整队列索引，不改变数学计算；当前实现见
@@ -393,10 +409,11 @@ dW1 等本专家的输入列量化和 SwiGLU 梯度列量化，dW2 等本专家�
 索引 Dispatch 在前向按接收行保存源 token 行号和 FP32 路由概率，每次调用独立持有。反向将 `dY` 写入 Pull
 源缓冲区的首段，启用输入重算时将 `X` 写入下一段。两个 GET 共用本地行号表，`dY` GET 同时把本地保存的
 路由概率写入 `received_p`，数据和概率到齐后才发布原有完成事件。两段源区在远端读完前保持有效，Combine
-继续写入其独立的结果区。
+继续写入其独立的结果区。Token Wave 的索引 GET 复用通信分片，数据和概率完成后发布 Tile 到达信用。
+索引 X 重算在主反向图内，仍须等 `QuantDy` 读完共用接收区。其源区独立于 Combine 目标区，Combine
+沿用 dX 的就绪依赖。
 
 前向走外部 Permute 时，反向也按原映射重排输入，并借用最终 Combine 的 routed 缓冲作为恢复 GET 的源。
-输入重算复用保存的路由，沿用主反向 Dispatch 提供的概率。Push 输入重算使用独立恢复调用。
+输入重算复用保存的路由，沿用主反向 Dispatch 提供的概率。Push 和 Token Wave 的输入重算使用独立恢复调用。
 激活重算使用保存的 FC1 输出。开启 `prioritize_routed` 时，dA 由 QuantDy 直接解锁。FC2 前加权的 SwiGLU 梯度还要等恢复未加权激活，以计算概率梯度。
-FC2 前后概率加权继续由 `apply_probs_before_fc2` 决定；
-关闭前移时，概率到连续 FP32 的转换留在核心调用之后。Token Wave 仍遵循其现有的独立支持范围。
+FC2 前后概率加权继续由 `apply_probs_before_fc2` 决定。关闭前移时，概率到连续 FP32 的转换留在核心调用之后。

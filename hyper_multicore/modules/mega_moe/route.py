@@ -528,7 +528,8 @@ def prepare_topk_route(
     prepare_workspace: Callable[[int, int], None] | None = None,
     select_placement: Callable | None = None,
     prepare_execution: Callable | None = None,
-    prepare_local: Callable[[int], tuple[int, Any]] | None = None,
+    prepare_local: Callable[[], Any] | None = None,
+    size_launch_scratch: Callable[[int], int] | None = None,
 ) -> PreparedTopKRoute:
     """Overlap Top-K permutation with count exchange and build route metadata.
 
@@ -553,8 +554,8 @@ def prepare_topk_route(
         if select_placement is not None:
             raise ValueError("MegaMoE device routing does not support expert placement")
         return _prepare_bounded_route(hidden_states, topk_ids, flat_ids, spec, tokens_per_expert,
-                                      workspace, autograd_mask, prepare_workspace, prepare_execution, prepare_local,
-                                      probabilities=topk_weights)
+                                      workspace, autograd_mask, prepare_workspace, prepare_execution,
+                                      prepare_local, size_launch_scratch, probabilities=topk_weights)
     if spec.dynamic_tokens:
         return _prepare_dynamic_route(hidden_states, topk_ids, flat_ids, spec, tokens_per_expert,
                                       workspace, autograd_mask, prepare_workspace, select_placement)
@@ -1101,7 +1102,8 @@ def _prepare_bounded_route(hidden: torch.Tensor, ids: torch.Tensor, flat_ids: to
                            workspace: MegaMoeWorkspace, autograd_mask: int,
                            prepare_workspace: Callable[[int, int], None] | None,
                            prepare_execution: Callable | None = None,
-                           prepare_local: Callable[[int], tuple[int, Any]] | None = None, *,
+                           prepare_local: Callable[[], Any] | None = None,
+                           size_launch_scratch: Callable[[int], int] | None = None, *,
                            probabilities: torch.Tensor | None = None) -> PreparedTopKRoute:
     """Keep current counts on Device and size activations from the aligned average load.
 
@@ -1138,7 +1140,6 @@ def _prepare_bounded_route(hidden: torch.Tensor, ids: torch.Tensor, flat_ids: to
         workspace, caller, hidden.device, (hidden, ids, flat_ids, supplied_counts, probabilities),
     ))
     scratch_bytes, local = 0, None
-    prepare_shared = prepare_local is not None and spec.shared_intermediate_size is not None
     with stream_scope as stream:
         with torch.npu.stream(stream):
             if indexed_dispatch:
@@ -1151,8 +1152,8 @@ def _prepare_bounded_route(hidden: torch.Tensor, ids: torch.Tensor, flat_ids: to
                 hidden, flat_ids, spec, supplied_counts, autograd_mask | layout_bit, workspace, stream=stream)
             gathered, work = _start_dynamic_gather(payload, spec)
             try:
-                if prepare_local is not None and not prepare_shared:
-                    scratch_bytes, _ = prepare_local(plan_tokens)
+                if size_launch_scratch is not None:
+                    scratch_bytes = size_launch_scratch(plan_tokens)
                 if single_stream:
                     # Let the count exchange run while the caller stream permutes into the source buffer.
                     permuted = prepare_source()
@@ -1173,8 +1174,8 @@ def _prepare_bounded_route(hidden: torch.Tensor, ids: torch.Tensor, flat_ids: to
                     workspace.wait_for_reuse(stream=stream)
                 views = multicore_ops.bounded_indexed_route(
                     *args, flat_ids.contiguous(), probabilities.float().contiguous(),
-                    mapping, index_storage, 2 * spec.num_cube_cores, pull=pull)
-                launch_scratch = None
+                    mapping, index_storage, 2 * spec.num_cube_cores, scratch_bytes=scratch_bytes, pull=pull)
+                launch_scratch = views.pop() if scratch_bytes else None
             elif scratch_bytes:
                 views = multicore_ops.bounded_route(*args, scratch_bytes=scratch_bytes)
                 launch_scratch = views.pop()
@@ -1187,8 +1188,8 @@ def _prepare_bounded_route(hidden: torch.Tensor, ids: torch.Tensor, flat_ids: to
         if needs_growth:
             # Unequal token counts can make only some ranks need collective growth.
             stream.synchronize()
-        if prepare_shared:
-            _, local = prepare_local(plan_tokens)
+        if prepare_local is not None:
+            local = prepare_local()
         if not single_stream:
             permuted = prepare_source()
             if indexed_dispatch:

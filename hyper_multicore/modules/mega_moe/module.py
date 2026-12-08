@@ -219,8 +219,8 @@ class MegaMoeExperts(MulticoreModule):
                 raise ValueError(f"{name}=True requires Pull dispatch or indexed MXFP8 Push")
         if tuning.fuse_backward_epilogue and (precision != "mxfp8" or compute_split is not None):
             raise ValueError("Fused backward epilogue requires non-wave MXFP8")
-        if compute_split is not None and shared_intermediate_size is not None:
-            raise ValueError('token_wave requires routed-only execution')
+        if compute_split is not None and tuning.pair_peer_puts:
+            raise ValueError('token_wave does not support pair_peer_puts')
         if shared_intermediate_size is not None:
             if precision != "mxfp8":
                 raise ValueError("The shared expert requires MXFP8 precision")
@@ -243,8 +243,6 @@ class MegaMoeExperts(MulticoreModule):
         recompute = MegaMoeRecomputeOptions() if recompute_options is None else recompute_options
         if not isinstance(recompute, MegaMoeRecomputeOptions):
             raise TypeError('recompute_options must be MegaMoeRecomputeOptions or None')
-        if compute_split is not None and (numerics.apply_probs_before_fc2 or recompute.permute or recompute.activation):
-            raise ValueError('token_wave requires post-FC2 probability weighting and no selective recomputation')
         if precision != 'mxfp8' and any((recompute.permute, recompute.activation, recompute.shared_activation)):
             raise ValueError('Selective MegaMoE recomputation requires MXFP8')
         if recompute.shared_activation and shared_intermediate_size is None:
@@ -295,12 +293,12 @@ class MegaMoeExperts(MulticoreModule):
             "source_token_bound": source_bound,
             "transport_engine": transport,
             "udma_dual_qp": tuning.udma_dual_qp,
-            "pair_peer_puts": tuning.pair_peer_puts,
+            "pair_peer_puts": tuning.pair_peer_puts if compute_split is None else False,
             "ready_depth": scheduler.queue_ready_lookahead,
             "prioritize_routed": (
                 scheduler.prioritize_routed and precision == "mxfp8"
                 and (tuning.dispatch_mode == "pull" or indexed_push)
-                and recompute.permute and scheduler.queue_ready_lookahead == 8
+                and recompute.permute and (compute_split is not None or scheduler.queue_ready_lookahead == 8)
             ),
             "schedule_policy": scheduler.policy or "auto",
             "batch_experts": bool(scheduler.batch_experts),
@@ -628,7 +626,7 @@ class MegaMoeExperts(MulticoreModule):
         prepare_local = None
         if shared_tilings is not None and resources.spec.device_route_capacity_factor is not None:
             prepare_execution = partial(resources.prepare_forward, shared_tilings=shared_tilings)
-            prepare_local = partial(resources.prepare_bounded_local, hidden_flat, shared_tilings=shared_tilings)
+            prepare_local = partial(resources.prepare_bounded_shared, hidden_flat, shared_tilings)
         with prepare_expert_invocation(
             hidden_flat, topk_ids, topk_weights, tokens_per_expert, weights, resources,
             weight_error=weight_error, tiling_error=tiling_error, planner=self._planner,
