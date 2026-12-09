@@ -37,7 +37,7 @@ def prepare_expert_invocation(
     tiling_error: ValueError | None = None, planner: "BasePlanner | None" = None,
     shared_expert_weights: tuple[torch.Tensor, torch.Tensor] | None = None,
     prepare_execution: Callable | None = None,
-    prepare_local: Callable[[int], tuple[int, Any]] | None = None,
+    prepare_local: Callable[[], Any] | None = None,
 ) -> Iterator[PreparedTopKRoute]:
     """Converge preflight errors on the existing route collective before physical binding.
 
@@ -82,7 +82,7 @@ def prepare_expert_invocation(
         if resources.spec.device_route_capacity_factor is not None:
             options["prepare_execution"] = prepare_execution or resources.prepare_forward
             if resources.spec.compute_split is not None:
-                prepare_local = partial(resources.prepare_bounded_local, hidden, shared_tilings=None)
+                options["size_launch_scratch"] = resources.bounded_wave_scratch_bytes
             if prepare_local is not None:
                 options["prepare_local"] = prepare_local
     elif pull:

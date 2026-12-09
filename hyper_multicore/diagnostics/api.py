@@ -21,7 +21,7 @@ from typing import Any
 
 import torch
 
-from hyper_multicore.diagnostics.common.call import DiagnosticCall, LaunchContext
+from hyper_multicore.diagnostics.common.call import DiagnosticCall, LaunchContext, TraceAnnotationCapture
 from hyper_multicore.diagnostics.common.graph import DiagnosticSpec, GraphDiagnosticMetadata
 from hyper_multicore.diagnostics.common.runtime import PreparedDiagnosticRuntime
 from hyper_multicore.diagnostics.common.session import _get_active_session
@@ -56,6 +56,7 @@ class MegaKernelDiagnostics:
         self, parameters: Sequence[torch.Tensor | None], *, direction: str,
         fallback_event_counters: torch.Tensor | None = None,
         tags: dict[str, str] | None = None,
+        capture_trace_annotation: TraceAnnotationCapture | None = None,
     ) -> DiagnosticCall:
         """Select exactly one tool, or return an ordinary no-op context.
 
@@ -66,8 +67,11 @@ class MegaKernelDiagnostics:
             parameters: Complete native ABI bindings for this invocation.
             direction: Forward or backward invocation direction.
             fallback_event_counters: Existing execution-owned event counters, if any.
+            capture_trace_annotation: Optional snapshot of detailed trace metadata after device synchronization.
         """
-        context = LaunchContext(self._runtime, parameters, direction, fallback_event_counters, tags)
+        context = LaunchContext(
+            self._runtime, parameters, direction, fallback_event_counters, tags, capture_trace_annotation,
+        )
         session = _get_active_session()
         if session is None or not session.is_capture_enabled():
             return DiagnosticCall(context.ordinary_arguments())
@@ -86,7 +90,6 @@ def prepare_mega_kernel_diagnostics(
     execution_mode: str = "event_driven", vector_worker_stride: int = 2,
     graph_adapter: Callable[[Any, RuntimeConfigC], ComputeGraph] | None = None,
     profile_record_floors: Mapping[str, tuple[int, int]] | None = None,
-    profile_track: Callable[[int, int], tuple[str, int]] | None = None,
     profile_stage_names: Mapping[int, str] | None = None,
     profile_separate_spans: frozenset[int] = frozenset(),
 ) -> MegaKernelDiagnostics:
@@ -112,7 +115,6 @@ def prepare_mega_kernel_diagnostics(
             and the caller's graph must remain unchanged.
         profile_record_floors: Minimum AIC and AIV counts by capture granularity.
             The "wave" entry also declares support for sparse capture.
-        profile_track: Optional name and stable order for a core type and block ID.
         profile_stage_names: Optional names for component-owned native trace descriptors.
         profile_separate_spans: Nested record descriptors drawn separately from their enclosing tasks.
 
@@ -144,7 +146,7 @@ def prepare_mega_kernel_diagnostics(
     runtime = PreparedDiagnosticRuntime(
         graph, runtime_config, DiagnosticSpec(
             kernel_name, owner_label, owner_resolver, owner_context,
-            execution_mode, vector_worker_stride, graph_adapter, profile_record_floors, profile_track,
+            execution_mode, vector_worker_stride, graph_adapter, profile_record_floors,
             profile_stage_names, profile_separate_spans,
         ),
         parameter_count=parameter_count, tensor_factory=tensor_factory, rank=rank, device_id=device_id,
