@@ -157,7 +157,7 @@ class _MegaMoeExecutionResources:
             self.spec.activation_parameters,
             self.spec.precision, self.spec.transport_engine, self.spec.ready_depth, self.spec.prioritize_routed,
             self.spec.udma_dual_qp, self.spec.pair_peer_puts,
-            self.spec.schedule_policy, self.spec.lowering,
+            self.spec.schedule_policy, self.spec.lowering, self.spec.input_replay_quant,
             self.spec.initial_capacity_factor, self.spec.capacity_growth_factor,
             self.spec.dispatch_split, self.spec.combine_split, self.spec.compute_split,
             self.spec.max_local_num_tokens, self.spec.auto_tokens, self.spec.device_route_capacity_factor,
@@ -200,7 +200,8 @@ class _MegaMoeExecutionResources:
                   "fuse_token_permute", "fuse_token_unpermute", "forward_dispatch_dtype", "backward_dispatch_dtype",
                   "precision", "transport_engine", "udma_dual_qp", "pair_peer_puts",
                   "ready_depth", "prioritize_routed", "schedule_policy", "lowering", "compute_split", "shared_compute_split",
-                  "batch_experts", "nominal_schedule", "hot_replica", "source_token_bound", "planner_key", "recompute")
+                  "input_replay_quant", "batch_experts", "nominal_schedule", "hot_replica", "source_token_bound",
+                  "planner_key", "recompute")
         # BF16 is the sole supported dtype; the literal tags also identify the protocol.
         manifest = ("dynamic_tokens_v3", "bfloat16", self.spec.expert_weight_layout, self.spec.architecture,
                     tuple(tuple(spec.get(key) for key in fields) for spec in specifications))

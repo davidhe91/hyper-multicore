@@ -321,10 +321,16 @@ class MegaMoeExperts(MulticoreModule):
                 and recompute.permute and (compute_split is not None or scheduler.queue_ready_lookahead == 8)
             ),
             "schedule_policy": scheduler.policy or "auto",
+            "input_replay_quant": scheduler.input_replay_quant,
             "batch_experts": bool(scheduler.batch_experts),
             "nominal_schedule": bool(scheduler.nominal_schedule),
             "lowering": scheduler.lowering,
         }
+        if scheduler.input_replay_quant != 'deferred' and (
+            not specification['prioritize_routed'] or compute_split is not None
+        ):
+            raise ValueError('input_replay_quant=first_expert requires whole-expert MXFP8 input replay, '
+                             'routed priority and queue_ready_lookahead=8')
         if planner is not None and specification["ep_size"] <= 1:
             raise ValueError("HotReplica requires an explicit EP group with more than one rank")
         if source_bound is not None:

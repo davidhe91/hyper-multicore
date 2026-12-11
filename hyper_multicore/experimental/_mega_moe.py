@@ -64,6 +64,11 @@ class MegaMoeSchedulerOptions:
             the main windows. With shared priority enabled, an eligible shared
             Cube task that feeds an eligible shared AIV0 task can run before
             routed weight gradients.
+        input_replay_quant: ``"deferred"`` retains restored-input quantization
+            in the candidate queue. ``"first_expert"`` inserts the first expert's
+            column quantization after its SwiGLU gradient tasks in each math
+            worker's primary queue, supplying dW1 while later experts progress.
+            Requires whole-expert MXFP8 input replay, routed priority, and window 8.
     """
     policy: str | None = None
     queue_ready_lookahead: int | None = None
@@ -72,6 +77,7 @@ class MegaMoeSchedulerOptions:
     lowering: Literal["auto", "dense", "compact"] = "auto"
     prioritize_shared: Mapping[Literal["forward", "backward"], str] | None = None
     prioritize_routed: bool = True
+    input_replay_quant: Literal["deferred", "first_expert"] = "deferred"
 
 
 @dataclass(frozen=True)

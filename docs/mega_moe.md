@@ -657,8 +657,13 @@ tuning = MegaMoeTuningOptions(udma_dual_qp=False, pair_peer_puts=False)
 | `lowering` | `"auto"`（默认）、`"dense"`、`"compact"` | `"dense"` 保留固定分片。`"auto"` 在 Push、`intermediate_size < 2048` 且预计描述符数至少压缩四倍时选 compact，否则用 dense。显式 `"compact"` 要求满足这些条件，`nominal_schedule=True` 时免于倍率判定。 | `"auto"` 与 `"dense"` 都使用逐专家 dense。`"compact"` 会报错。 |
 | `prioritize_shared` | `None`（默认），或从 `"forward"` / `"backward"` 到阶段名的映射 | 使用默认值或空映射。 | 启用 MXFP8 共享专家时，可按[共享专家阶段](#共享专家调度)配置各方向的优先调度终点。 |
 | `prioritize_routed` | `True`（默认）、`False` | 使用 `True`。 | [反向路由优化](#反向路由调度)用于 MXFP8 Pull 或低精索引 Push 的输入重算。整专家使用窗口 `8`，Token Wave 使用设备就绪窗口。配置 `False` 可关闭。 |
+| `input_replay_quant` | `"deferred"`（默认）、`"first_expert"` | 使用默认值。 | `"first_expert"` 将首个本地专家的输入列量化插入其 SwiGLU 梯度量化之后，为 dW1 提前供数。要求整专家 MXFP8 输入重算、`prioritize_routed=True` 和窗口 `8`；Token Wave 不支持。 |
 
 `0` 按队首顺序执行，`1` 通过就绪检查只看队首，`8` 在当前 worker 的前 8 个槽中取最靠前的就绪任务。
+`input_replay_quant="first_expert"` 在数学 Vector 的主队列插入两个首专家列量化任务，并将该主队列的扫描范围扩大到完整队列，
+避免等待输入恢复的任务挡住后续梯度生产者。通信 Vector 的任务归属、传输顺序和就绪窗口保持原配置。
+该选项为每实例显式调优参数，不按池子自动选择；EP64 的性能收益需按实际输入与部署环境复核。
+
 `256` 是 `arch22` compact 的内部默认值，使用 `None` 选择。窗口按单个 worker 队列中的任务槽计数，
 参与执行的 AIV 核数由设备规格和任务放置决定。compact 使用持久 lane 遍历运行时有效分片，
 `nominal_schedule` 调整参与分片的 lane 数，所有有效行仍会处理。
