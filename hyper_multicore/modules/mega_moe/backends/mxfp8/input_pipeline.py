@@ -47,6 +47,7 @@ def fuse_input_replay(backward: MXFP8Runtime, spec: MegaMoeSpec) -> MXFP8Runtime
     replay = build_input_recompute_runtime(spec)
     old, restore = backward.config, replay.config
     overlap = spec.prioritize_routed
+    interleave_first = spec.input_replay_quant == 'first_expert'
     push = spec.dispatch_mode == "push"
     aliases_receive = not push and spec.backward_dispatch_dtype == "bf16"
     dispatch_port = backward.buffer_count if push else 0
@@ -187,7 +188,7 @@ def fuse_input_replay(backward: MXFP8Runtime, spec: MegaMoeSpec) -> MXFP8Runtime
                     lane = (worker - spec.num_cube_cores) // 2
                     start = ranges['restore_input_quant'].start + expert * 2 * spec.num_cube_cores + lane
                     quant_tasks = (start, start + spec.num_cube_cores)
-                    if overlap:
+                    if overlap and not (interleave_first and expert == 0):
                         # Input columns feed dW1. Keep the AIV0 main window
                         # available for dY and SwiGLU gradient quantization.
                         replay_quant.extend(quant_tasks)
@@ -207,11 +208,20 @@ def fuse_input_replay(backward: MXFP8Runtime, spec: MegaMoeSpec) -> MXFP8Runtime
         target[:len(flat)] = flat
         cfg.task_index_num[kind] = len(flat)
     validate_transport_owners(cfg, spec, vectors)
+    vector_depths = [queue.ready_depth for queue in old.worker_queues[spec.num_cube_cores:]]
+    if interleave_first:
+        # The inserted X column tasks are not dY/dU producers. An unready
+        # replay must not hide those producers outside the bounded main window.
+        for worker in range(0, len(vectors), 2):
+            vector_depths[worker] = sum(tid not in candidates and tid not in shared_candidates
+                                        for tid in vectors[worker])
     cfg = install_worker_queues(cfg, cubes, vectors,
         cube_ready_depth=old.worker_queues[0].ready_depth,
-        vector_ready_depths=[queue.ready_depth for queue in old.worker_queues[spec.num_cube_cores:]],
+        vector_ready_depths=vector_depths,
         candidate_tasks=candidates, candidate_depths=old.worker_candidate_depths, fifo_candidates=shared_candidates)
     cfg.schedule_info = {**old.schedule_info, 'input_replay': 'restore_x_during_dx'}
+    if interleave_first:
+        cfg.schedule_info['input_replay_quant'] = spec.input_replay_quant
     return replace(backward, graph=graph, config=cfg, buffer_count=backward.buffer_count + 2 * int(push),
                    quant_descriptors=backward.quant_descriptors + replay.quant_descriptors,
                    source_quant_event=source_quant_event)
