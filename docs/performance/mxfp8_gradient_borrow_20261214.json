@@ -1,0 +1,43 @@
+{
+  "selection": "rank16/light-b1/step1, matched historical EP32 capture",
+  "scope": "Earlier validated gradient borrowing; not overnight fusion or latest sustained clock conditions",
+  "samples": [
+    {
+      "mode": "input_interleave2_grad32_count_scatter",
+      "source": "ep32-borrow-gradient/ep32-gborrow-20261213-v1-profile-ep32/node2/run00-input_interleave2_grad32_count_scatter/fp8_push/light-b1/pipeline.json",
+      "sha256": "215a63bf53ffb816acb86d4f178331f199e966b68f4d3f8196ce97d7f4fdcce0",
+      "span_ms": 4.257545,
+      "ready_ms": 0.026309000000000003,
+      "backward_unprofiled": {
+        "p50_ms": 4.344280004501343,
+        "p95_ms": 4.46452751159668,
+        "reduction_pct": 0.0,
+        "group_p50_ms": [
+          4.340501070022583,
+          4.34128999710083
+        ],
+        "module_mfu_pct": 75.69342520723296
+      }
+    },
+    {
+      "mode": "input_interleave2_borrow_priority4_count_scatter",
+      "source": "ep32-borrow-gradient/ep32-gborrow-20261213-v1-profile-ep32/node2/run03-input_interleave2_borrow_priority4_count_scatter/fp8_push/light-b1/pipeline.json",
+      "sha256": "81af4a52163eb53ddc522ad9146ea66748c0dda9a5451a02e57a12bc8abad58e",
+      "span_ms": 3.9924519999999997,
+      "ready_ms": 0.031052,
+      "backward_unprofiled": {
+        "p50_ms": 4.101243495941162,
+        "p95_ms": 4.34302077293396,
+        "reduction_pct": 5.594402485759609,
+        "group_p50_ms": [
+          4.085909605026245,
+          4.089663028717041
+        ],
+        "module_mfu_pct": 80.17895887562722
+      }
+    }
+  ],
+  "historical_source_base": "2fa4b265abfbccaa563e98cf08a24c3952bac9b7",
+  "integrated_source_base": "262c886a2c7598e8e2b2fb280dc2c0fd30d69828",
+  "integrated_version_npu_validation": "NOT_RUN"
+}

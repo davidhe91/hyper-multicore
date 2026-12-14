@@ -331,6 +331,7 @@ class MegaMoeExperts(MulticoreModule):
             ),
             "schedule_policy": scheduler.policy or "auto",
             "input_replay_quant": scheduler.input_replay_quant,
+            "gradient_borrow_experts": scheduler.gradient_borrow_experts,
             "batch_experts": bool(scheduler.batch_experts),
             "nominal_schedule": bool(scheduler.nominal_schedule),
             "lowering": scheduler.lowering,
@@ -340,6 +341,13 @@ class MegaMoeExperts(MulticoreModule):
         ):
             raise ValueError('input_replay_quant=first_expert requires whole-expert MXFP8 input replay, '
                              'routed priority and queue_ready_lookahead=8')
+        if scheduler.gradient_borrow_experts and (
+            not specification['prioritize_routed'] or compute_split is not None
+            or specification['ep_size'] not in (32, 64)
+            or num_experts // specification['ep_size'] < scheduler.gradient_borrow_experts
+        ):
+            raise ValueError('gradient_borrow_experts=4 requires whole-expert MXFP8 input replay, '
+                             'routed priority, queue_ready_lookahead=8, EP32/EP64 and at least four local experts')
         if planner is not None and specification["ep_size"] <= 1:
             raise ValueError("HotReplica requires an explicit EP group with more than one rank")
         if source_bound is not None:
