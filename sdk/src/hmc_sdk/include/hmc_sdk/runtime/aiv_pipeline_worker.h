@@ -54,8 +54,7 @@ class AivPipelineWorkerBase {
   __aicore__ inline bool BindQueue(uint32_t worker_id, __gm__ uint8_t *runtime_config, uint64_t runtime_bytes,
                                    uint32_t stage_count, GM_ADDR diagnostic_buffer,
                                    uint64_t diagnostic_buffer_bytes) {
-    if (runtime_config == nullptr || runtime_bytes < sizeof(RuntimeHeader) ||
-        reinterpret_cast<uint64_t>(runtime_config) % RUNTIME_BUFFER_ALIGNMENT != 0) {
+    if (!isRuntimeHeaderValid(runtime_config, runtime_bytes)) {
       return false;
     }
     const uint64_t task_capacity = getRuntimeTaskCapacity(runtime_config);

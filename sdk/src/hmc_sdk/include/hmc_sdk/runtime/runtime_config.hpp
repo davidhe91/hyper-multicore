@@ -49,6 +49,9 @@ constexpr uint32_t TASK_AICORE_INDEX_TYPE_COUNT = 3;
 
 using TaskId = uint32_t;
 
+// The queue may contain a termination descriptor outside the logical task count.
+__aicore__ inline bool isTaskIdValid(TaskId id, uint32_t capacity) { return id < capacity; }
+
 enum class DeviceDiagnosticMode : uint32_t {
   DISABLED = 0,
   CYCLE_PROFILE = 1,
@@ -526,14 +529,18 @@ __aicore__ inline bool areTaskIndexCountsValid(__gm__ uint8_t *tiling, uint64_t 
   return true;
 }
 
+__aicore__ inline bool isRuntimeHeaderValid(__gm__ uint8_t *runtime, uint64_t runtime_bytes) {
+  if (runtime == nullptr || runtime_bytes < sizeof(RuntimeHeader) ||
+      reinterpret_cast<uint64_t>(runtime) % RUNTIME_BUFFER_ALIGNMENT != 0) {
+    return false;
+  }
+  return reinterpret_cast<__gm__ RuntimeHeader *>(runtime)->protocol_version <= RUNTIME_PROTOCOL_VERSION;
+}
+
 // Check byte and index bounds before reading variable-sized arrays.
 __aicore__ inline bool isRuntimeStorageValid(__gm__ uint8_t *tiling, uint64_t runtime_bytes,
                                              uint64_t event_bytes, uint32_t ep_size = 1, uint64_t local_experts = 0) {
-  if (runtime_bytes < sizeof(RuntimeHeader) || runtime_bytes >= RUNTIME_ADDRESS_SPACE_BYTES) {
-    return false;
-  }
-  const auto *header = reinterpret_cast<__gm__ RuntimeHeader *>(tiling);
-  if (header->protocol_version > RUNTIME_PROTOCOL_VERSION) {
+  if (runtime_bytes >= RUNTIME_ADDRESS_SPACE_BYTES || !isRuntimeHeaderValid(tiling, runtime_bytes)) {
     return false;
   }
   uint64_t capacity = getRuntimeTaskCapacity(tiling);

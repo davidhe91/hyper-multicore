@@ -92,6 +92,8 @@ class _HandoffCommands:
             write(build_dir / "torch_cxx_standard.txt", "20")
         if self.fail_vendor and kwargs.get("label", "").startswith("vendor-"):
             raise RuntimeError("vendor failed")
+        if kwargs.get("label") == "component-plan":
+            subprocess.run(command, env=kwargs["env"], check=True)
         if kwargs.get("label") == "common-prepare":
             write(Path(kwargs["env"]["HP_SHMEM_HANDOFF"]), json.dumps({"architectures": self.handoff}))
             return json.dumps({"ops_nn_source": "nn", "ops_transformer_source": "transformer",
@@ -198,18 +200,18 @@ class BuildChecks(unittest.TestCase):
         """Resolve all distributions without running an adapter compiler or importing Torch."""
         selected = BOOTSTRAP.load_module("selected")
 
-        def invoke(command, *, label, env):
+        def _invoke(command, *, label, env):
             self.assertEqual(label, "component-plan")
             subprocess.run(command, env=env, cwd=self.root, check=True)
 
-        run = SimpleNamespace(root=ROOT, directory=self.root, commands=invoke)
-        identity = dict(python_abi="cp311", host_arch="aarch64", torch_version="2.12.0+cpu",
-                        torch_release="2.12.0", pta_release="2.12.0", pta_version="2.12.0.post3",
-                        torch_cxx11_abi=True, cann_version="test")
+        run = SimpleNamespace(root=ROOT, directory=self.root, commands=_invoke)
+        identity = {"python_abi": "cp311", "host_arch": "aarch64", "torch_version": "2.12.0+cpu",
+                    "torch_release": "2.12.0", "pta_release": "2.12.0", "pta_version": "2.12.0.post3",
+                    "torch_cxx11_abi": True, "cann_version": "test"}
         all_names = ",".join(sorted(BUILD.FULL.components))
         self.assertEqual(BUILD.parse_arguments(["--component", all_names]).product, BUILD.FULL)
         self.assertEqual(len(BUILD.STANDALONE), 6)
-        for name, product in BUILD.STANDALONE.items():
+        for name, product in {**BUILD.STANDALONE, all_names: BUILD.FULL}.items():
             with self.subTest(name=name):
                 work = self.root / name
                 work.mkdir()
@@ -404,8 +406,9 @@ class BuildChecks(unittest.TestCase):
             if mismatch:
                 handoff["arch35"]["sdk_soc_type"] = "Ascend910B"
             commands = _HandoffCommands(handoff)
-            run = SimpleNamespace(commands=commands, events=[], isolated=False)
-            identity = {"python_abi": "cp310", "host_arch": "aarch64", "torch_version": "2.12.0",
+            run = SimpleNamespace(commands=commands, events=[], isolated=False, root=ROOT, directory=self.root)
+            identity = {"torch_release": "2.12.0", "pta_release": "2.12.0", "cann_version": "test",
+                        "python_abi": "cp310", "host_arch": "aarch64", "torch_version": "2.12.0",
                         "pta_version": "2.12.0.post3", "torch_cxx11_abi": True,
                         "build_fingerprint": "f" * 64, "source_sha256": "f" * 64, "build_commit": "fixture"}
             with self.subTest(socs=socs, mismatch=mismatch), \
@@ -415,9 +418,9 @@ class BuildChecks(unittest.TestCase):
                     patch.object(FRAMEWORK, "cann_tool_environment", return_value={}):
                 if mismatch:
                     with self.assertRaises(ValueError):
-                        BUILD.build_common(args, run, Path(sys.executable))
+                        BUILD.build_common(args, run, Path(sys.executable), [identity])
                     continue
-                common, sdks = BUILD.build_common(args, run, Path(sys.executable))
+                common, sdks = BUILD.build_common(args, run, Path(sys.executable), [identity])
                 self.assertEqual(common, self.root / "native/common" / os.uname().machine / "payload")
                 if previous_common is not None:
                     self.assertEqual(common, previous_common)
@@ -431,7 +434,7 @@ class BuildChecks(unittest.TestCase):
                     commands.calls.clear()
                     commands.fail_vendor = True
                     with self.assertRaises(RuntimeError):
-                        BUILD.build_common(args, run, Path(sys.executable))
+                        BUILD.build_common(args, run, Path(sys.executable), [identity])
                     self.assertFalse(any("merge" in call for call in commands.calls))
 
     def test_vendor_schedule_overlaps_misses_with_bounded_jobs(self):

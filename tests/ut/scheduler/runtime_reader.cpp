@@ -71,6 +71,10 @@ namespace Runtime = MulticoreRuntime;
 static_assert(sizeof(Runtime::TensorDesc) == 64);
 static_assert(sizeof(Runtime::TaskDesc) == 576);
 
+extern "C" bool valid_task_id(uint32_t id, uint32_t capacity) {
+  return Runtime::isTaskIdValid(id, capacity);
+}
+
 extern "C" void read_device_diagnostic_modes(uint32_t *result) {
   result[0] = static_cast<uint32_t>(Runtime::DeviceDiagnosticMode::DISABLED);
   result[1] = static_cast<uint32_t>(Runtime::DeviceDiagnosticMode::CYCLE_PROFILE);

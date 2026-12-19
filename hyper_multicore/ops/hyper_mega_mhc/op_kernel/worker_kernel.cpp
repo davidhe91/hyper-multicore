@@ -108,8 +108,10 @@ class KernelWorker
       case TaskType::TASK_RMS_NORM:
         ExecuteRmsNorm(taskDesc);
         break;
-      default:
+      case TaskType::TASK_TERMINATE:
         break;
+      default:
+        AscendC::Trap();
     }
   }
 

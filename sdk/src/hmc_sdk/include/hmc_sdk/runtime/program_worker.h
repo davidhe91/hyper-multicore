@@ -215,7 +215,11 @@ class ProgramWorkerBase {
     CycleTraceRecorder &recorder;
     WorkerQueue view;
     uint64_t idle_start = 0;
-    __aicore__ inline TaskId TaskAt(uint32_t index) { return worker.GetTaskIndex(index); }
+    __aicore__ inline TaskId TaskAt(uint32_t index) {
+      const TaskId id = worker.GetTaskIndex(index);
+      if (!isTaskIdValid(id, worker.runtime_task_capacity)) AscendC::Trap();
+      return id;
+    }
     __aicore__ inline bool IsReady(TaskId task) { return worker.IsQueuedTaskReady(task); }
     __aicore__ inline void Execute(TaskId task) {
       if (isTaskProfileMode(mode) && idle_start != 0) {
@@ -374,7 +378,7 @@ class ProgramWorkerBase {
   }
 
   __aicore__ inline void LoadTaskDescriptor(TaskId task_id, TaskDesc &task_desc) {
-    if (task_id >= runtime_task_capacity) {
+    if (!isTaskIdValid(task_id, runtime_task_capacity)) {
       AscendC::Trap();
     }
     getTaskDesc(this->runtimeConfigPtr, &task_desc, task_id);

@@ -104,8 +104,11 @@ __aicore__ inline bool IsMoeTaskOptionsValid(const TaskDesc &task, uint32_t prob
     case TaskType::TASK_SHMEM_PUT_MEM_SIGNAL:
     case TaskType::TASK_SHMEM_GET_MEM:
       return IsTransportTaskOptionsValid(task, probability_position);
-    default:
+    case TaskType::TASK_TERMINATE:
+    case TaskType::TASK_BEGIN_TASK_GRAPH:
       return true;
+    default:
+      return false;
   }
 }
 }  // namespace MulticoreRuntime

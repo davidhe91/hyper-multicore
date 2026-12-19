@@ -28,8 +28,8 @@ from .build_workspace import framework_slot
 from .soc_selection import ARCHITECTURES
 
 
-def prepare_plan(args, run, directory, identities, env):
-    """Run the repository SDK in a build-only process, with no application imports."""
+def _provider_pins(args: Namespace) -> dict:
+    """Select only locked inputs used by these operators and architectures."""
     locks = prepare_dependencies.load_dependency_locks()
     revision = prepare_dependencies.dependency_revisions(locks["ops_nn"])["common"]
     pins = {}
@@ -46,6 +46,13 @@ def prepare_plan(args, run, directory, identities, env):
         if "arch35" in args.architectures:
             pins.update(blaze=locks["ops_tensor"], mx_quant=nn["mxfp8"], mx_grad=nn["mxfp8_swiglu_grad"],
                         token_permute=transformer["token_permute"])
+    return pins
+
+
+def prepare_plan(args: Namespace, run: BuildContext, directory: Path, identities: list[dict],
+                 env: dict) -> tuple[dict, dict]:
+    """Run the repository SDK in a build-only process, with no application imports."""
+    pins = _provider_pins(args)
     variants = [{"name": framework_slot(record), "torch_release": record["torch_release"],
                  "pta_release": record["pta_release"], "torch_cxx11_abi": record["torch_cxx11_abi"]}
                 for record in identities]
@@ -60,7 +67,8 @@ def prepare_plan(args, run, directory, identities, env):
     components = plan["components"]
     requires = {name for component in components for name in component["requires"]}
     requires.update(name for item in components for program in item["programs"] for name in program["requires"])
-    if tuple(c["name"] for c in components) != args.product.components or requires != set(pins):
+    names = tuple(c["name"] for c in components)
+    if names != tuple(sorted(args.product.components)) or requires != set(pins):
         raise ValueError("Plan disagrees with selected component or provider inventory")
     entries = {program["device_entry"] for item in components for program in item["programs"]}
     expected = set(args.product.kernels)
@@ -144,7 +152,7 @@ def build_selected(args: Namespace, run: BuildContext, directory: Path, identiti
     return common
 
 
-def stage_python(plan, directory, common):
+def stage_python(plan: dict, directory: Path, common: Path) -> None:
     """Ship only Python runtime modules and operator presets in the selected plan."""
     for name in sorted({path for item in plan["components"] for path, _ in item["file_hashes"]}):
         if name.endswith((".py", ".yaml")):

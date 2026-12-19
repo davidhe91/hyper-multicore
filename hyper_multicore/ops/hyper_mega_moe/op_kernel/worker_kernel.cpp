@@ -80,9 +80,6 @@ class KernelWorker : public ProgramWorkerBase<KernelWorker, VectorWorkerPolicy::
     switch (task_desc.task_type) {
       case TaskType::TASK_BEGIN_TASK_GRAPH:
         break;
-      case TaskType::TASK_MATMUL:
-        ExecuteMatmul(task_desc);
-        break;
       case TaskType::TASK_GROUPED_MATMUL:
         ExecuteGroupedMatmul(task_desc);
         break;
@@ -106,16 +103,16 @@ class KernelWorker : public ProgramWorkerBase<KernelWorker, VectorWorkerPolicy::
         ExecuteMoeShmemGetMem<DTYPE_DISPATCH_TARGET>(task_desc, input_list, input_list[TILING_IDX]);
 #endif
         break;
-      default:
+      case TaskType::TASK_TERMINATE:
         break;
+      default:
+        AscendC::Trap();
     }
   }
 
  private:
   const __gm__ MulticoreMoE::ReplicaLaunch *replica_launch_ = nullptr;
   CycleTraceRecorder *replica_trace_ = nullptr;
-
-  __aicore__ inline void ExecuteMatmul(const TaskDesc &task_desc) {}
 
   __aicore__ inline void cacheWriteThrough(__gm__ uint8_t *sourceAddr, int64_t length) {
     if (length <= 0) {

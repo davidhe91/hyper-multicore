@@ -5,17 +5,14 @@
 #include "runtime_config.hpp"
 
 namespace MulticoreRuntime {
-// Read a native program's declared byte limits, partition count and total group count.
-template <uint32_t RuntimeSlot, uint32_t EventSlot, uint32_t PartitionSlot, uint32_t GroupSlot>
-struct NativeRuntimeReader {
-  template <class Program>
-  __aicore__ static inline bool Validate(__gm__ uint8_t *runtime, __gm__ uint8_t *tiling) {
-    const uint64_t runtime_bytes = getExtraValueFromTiling(tiling, RuntimeSlot);
-    const uint64_t event_bytes = getExtraValueFromTiling(tiling, EventSlot);
-    const uint32_t partitions = static_cast<uint32_t>(getExtraValueFromTiling(tiling, PartitionSlot));
-    if (partitions == 0) return false;
-    const uint64_t groups = getExtraValueFromTiling(tiling, GroupSlot) / partitions;
-    return isRuntimeStorageValid(runtime, runtime_bytes, event_bytes, partitions, groups);
+template <uint32_t RuntimeSlot, uint32_t EventSlot>
+struct NativeStorageReader {
+  __aicore__ static inline bool Validate(__gm__ uint8_t *runtime, __gm__ uint8_t *tiling,
+                                         uint32_t partitions, uint32_t local_groups) {
+    const int64_t runtime_bytes = getExtraValueFromTiling(tiling, RuntimeSlot);
+    const int64_t event_bytes = getExtraValueFromTiling(tiling, EventSlot);
+    return runtime_bytes > 0 && event_bytes > 0 && partitions > 0 && local_groups > 0 &&
+           isRuntimeStorageValid(runtime, runtime_bytes, event_bytes, partitions, local_groups);
   }
 };
 }  // namespace MulticoreRuntime

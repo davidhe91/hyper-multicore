@@ -120,8 +120,7 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
         architectures = sorted({str(sdk["npu_arch"]) for sdk in sdks.values()})
         definitions.extend([f"-DHP_ROUTE_SORT_HEADERS={common.parent / 'route-sort-headers'}",
                             f"-DHP_MULTICORE_NPU_ARCHS={';'.join(architectures)}"])
-    if getattr(args, "product", FULL) != FULL:
-        definitions.append(f"-DHP_SELECTED_SOURCES={common.parent / 'selected.cmake'}")
+    definitions.append(f"-DHP_SELECTED_SOURCES={common.parent / 'selected.cmake'}")
     compile_adapter(python, directory / "torch", payload, "torch", definitions, args, run, env, identifier)
     validate_elf(payload / "libhyper_multicore_torch.so", identity["host_arch"], run.commands, env)
     if getattr(args, "product", FULL) != FULL:
@@ -383,8 +382,23 @@ def build_progress_summary(args: argparse.Namespace, run: BuildContext, framewor
     message(f"Build log: {run.directory / 'build.log'}")
 
 
+def _communication_backends(directory: Path, architectures: dict) -> dict:
+    """Reject a mismatched SDK handoff before compiling any vendor kernels."""
+    handoff = json.loads((directory / "sdk.json").read_text())
+    sdks = handoff["architectures"]
+    if set(sdks) != set(architectures):
+        raise ValueError("SHMEM SDK backends do not match the requested SoCs")
+    for name, socs in architectures.items():
+        sdk = sdks[name]
+        if sdk["sdk_soc_type"] != ARCHITECTURES[name]["sdk_soc_type"] or sdk["soc_list"] != socs:
+            raise ValueError(f"SHMEM SDK backend {name} does not match {socs}")
+        sdk.update(**ARCHITECTURES[name], shmem_root=f"shmem/lib/{name}",
+                   kernel_root=f"lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel/{name}")
+    return sdks
+
+
 def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
-                 identities: list[dict] | None = None) -> tuple[Path, dict[str, dict]]:
+                 identities: list[dict]) -> tuple[Path, dict[str, dict]]:
     """Use caller CANN tools for SDK/ops and cached vendor resources in either mode."""
     directory = NATIVE / "common" / WORKSPACE.safe_component(platform.machine())
     WORKSPACE.reset_workspace(directory, ROOT)
@@ -393,11 +407,10 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
     product = getattr(args, "product", FULL)
     if not product.communication:
         return load_module("selected").build_selected(args, run, directory, identities, env), {}
-    env.update(HP_PRODUCT_COMPONENTS=",".join(product.components), HP_SELECTED_SOURCES="", HP_PRODUCT_PLAN="")
-    if product != FULL:
-        selected = load_module("selected")
-        plan, _ = selected.prepare_plan(args, run, directory, identities, env)
-        env.update(HP_SELECTED_SOURCES=str(directory / "selected.cmake"), HP_PRODUCT_PLAN=plan["fingerprint"])
+    selected = load_module("selected")
+    plan, _ = selected.prepare_plan(args, run, directory, identities, env)
+    env.update(HP_PRODUCT_COMPONENTS=",".join(product.components),
+               HP_SELECTED_SOURCES=str(directory / "selected.cmake"), HP_PRODUCT_PLAN=plan["fingerprint"])
     message(f"Common CANN tools: Python {python}; using caller environment")
     env.update(PYTHON_BIN=str(python), HP_NATIVE_STAGE="common", HP_COMPONENT_ROOT=str(common),
                HP_NATIVE_WORK_ROOT=str(directory / "work"), HP_SHMEM_WORK_ROOT=str(NATIVE / "sdk" / platform.machine()),
@@ -412,16 +425,7 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
                "--soc-list", args.soc_list]
     prepared = json.loads(run.commands(command + ["--phase", "prepare", "--jobs", str(args.jobs)],
                                        label="common-prepare", env=env, capture=True))
-    handoff = json.loads((directory / "sdk.json").read_text())
-    sdks = handoff["architectures"]
-    if set(sdks) != set(args.architectures):
-        raise ValueError("SHMEM SDK backends do not match the requested SoCs")
-    for name, socs in args.architectures.items():
-        sdk = sdks[name]
-        if sdk["sdk_soc_type"] != ARCHITECTURES[name]["sdk_soc_type"] or sdk["soc_list"] != socs:
-            raise ValueError(f"SHMEM SDK backend {name} does not match {socs}")
-        sdk.update(**ARCHITECTURES[name], shmem_root=f"shmem/lib/{name}",
-                   kernel_root=f"lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel/{name}")
+    sdks = _communication_backends(directory, args.architectures)
     env.update(HP_OPS_NN_SOURCE=prepared["ops_nn_source"],
                HP_OPS_TRANSFORMER_SOURCE=prepared["ops_transformer_source"],
                HP_OPS_TENSOR_SOURCE=prepared.get("ops_tensor_source", ""),

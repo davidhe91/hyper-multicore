@@ -78,3 +78,19 @@ assert not set(sys.modules).intersection({"hyper_multicore", "torch", "torch_npu
     subprocess.run([sys.executable, "-B", "-S", "-c", script, str(scale_root)], cwd=exported,
                    env={}, check=True, timeout=30)
     assert before == _contents(exported)
+
+
+def test_runtime_without_build_packages(tmp_path):
+    """Install just the package entry and Core, with no site packages or PYTHONPATH."""
+    source = Path(__file__).resolve().parents[1] / "src" / "hmc_sdk"
+    target = tmp_path / "hmc_sdk"
+    shutil.copytree(source / "core", target / "core")
+    shutil.copyfile(source / "__init__.py", target / "__init__.py")
+    probe = """
+import sys
+from hmc_sdk.core.runtime import allocate_runtime_config, serialize_runtime_config
+assert callable(allocate_runtime_config) and callable(serialize_runtime_config)
+assert not any(name.startswith(('hmc_sdk.build', 'hmc_sdk.contract', 'hmc_sdk.providers', 'torch'))
+               for name in sys.modules)
+"""
+    subprocess.run([sys.executable, "-B", "-E", "-S", "-c", probe], cwd=tmp_path, check=True)

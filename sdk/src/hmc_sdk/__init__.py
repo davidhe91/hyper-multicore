@@ -14,9 +14,25 @@
 # ============================================================================
 """Offline component contracts and build planning."""
 
-from hmc_sdk.contract.component import ComponentSpec, load_component
-from hmc_sdk.contract.program import ProgramSpec, link_program
-from hmc_sdk.build.resolve import BuildPlan, FrameworkVariant, Provider, resolve
+from importlib import import_module
 
-__all__ = ["BuildPlan", "ComponentSpec", "FrameworkVariant", "ProgramSpec", "Provider", "link_program",
-           "load_component", "resolve"]
+_EXPORTS = {
+    "BuildPlan": "build.resolve",
+    "ComponentSpec": "contract.component",
+    "load_component": "contract.component",
+    "ProgramSpec": "contract.program",
+    "link_program": "contract.program",
+    "FrameworkVariant": "build.resolve",
+    "Provider": "build.resolve",
+    "resolve": "build.resolve",
+}
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name: str) -> object:  # pylint: disable=invalid-name
+    """Keep the runtime importable without build tooling."""
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
+    globals()[name] = value
+    return value

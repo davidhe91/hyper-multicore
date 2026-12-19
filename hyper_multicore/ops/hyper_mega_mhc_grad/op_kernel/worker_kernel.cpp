@@ -164,8 +164,10 @@ class KernelWorker
       case TaskType::TASK_MHC_GRAD_PREV_X_AND_POST:
         ExecuteMhcGradPrevXAndPost(taskDesc);
         break;
-      default:
+      case TaskType::TASK_TERMINATE:
         break;
+      default:
+        AscendC::Trap();
     }
   }
 
