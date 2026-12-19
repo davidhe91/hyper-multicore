@@ -200,9 +200,11 @@ def _local_targets(root: Path, manifest: dict) -> None:
     """Check local kernels independently of communication provider availability."""
     targets = manifest.get("targets")
     components = manifest.get("components")
-    if not isinstance(components, list) or len(components) != 1 or not isinstance(components[0], str):
-        raise ValueError("Expected one standalone component")
-    if (not components[0].isidentifier() or "architectures" in manifest
+    if (not isinstance(components, list) or not components
+            or not all(isinstance(name, str) and name.isidentifier() for name in components)
+            or sorted(set(components)) != components):
+        raise ValueError("Expected unique, sorted product components")
+    if ("architectures" in manifest
             or manifest.get("providers") != {"comm": {}} or not isinstance(targets, dict) or not targets):
         raise ValueError("Invalid standalone adapter manifest")
     kernel = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel"

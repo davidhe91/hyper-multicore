@@ -34,7 +34,7 @@ from . import artifacts as HELPERS, framework_environments as FRAMEWORK
 from . import vendor_cache as VENDOR
 from . import command_runner as CONSOLE, build_workspace as WORKSPACE
 from ._bootstrap import load_module
-from .products import FULL, STANDALONE
+from .products import FULL, STANDALONE, selection
 from .command_runner import message
 from .build_utils import atomic_json as write_json, measured, version_label
 from .build_state import BuildContext, BuildResult, PreparedFramework
@@ -720,7 +720,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all", action="store_true",
                         help="Build every configured framework target; adapter concurrency follows --jobs")
-    parser.add_argument("--component", choices=tuple(STANDALONE), help="Build one training component")
+    parser.add_argument("--component", type=selection, choices=tuple(STANDALONE),
+                        help="Comma-separated training components")
     parser.add_argument("--soc-list", default=DEFAULT_SOC_LIST)
     parser.add_argument("--jobs", type=int, default=os.cpu_count(),
                         help="Compiler job budget, shared by concurrent adapters")

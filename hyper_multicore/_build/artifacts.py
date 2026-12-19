@@ -96,7 +96,7 @@ def _source_identity(root: Path) -> dict:
                 path.name == "hyper_multicore_build_info"
                 or path.suffix
                 in {".py", ".asc", ".cpp", ".cc", ".h", ".hpp", ".sh", ".bash",
-                    ".toml", ".patch", ".json", ".ini", ".cmake", ".txt"}
+                    ".toml", ".in", ".patch", ".json", ".ini", ".cmake", ".txt"}
             ):
                 if any(part in {"lib", "__pycache__"} for part in path.relative_to(root).parts):
                     continue

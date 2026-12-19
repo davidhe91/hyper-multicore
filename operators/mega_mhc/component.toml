@@ -1,0 +1,53 @@
+namespace = "hyper_multicore"
+name = "mega_mhc"
+version = "1"
+sdk_api = "1"
+targets = ["arch22", "arch35"]
+requires = ["rms_norm", "sinkhorn"]
+exports = [{public_name="MegaMhc", module="modules.mega_mhc", symbol="MegaMhc"}]
+
+[sources]
+python = [
+    "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py",
+    "modules/__init__.py", "modules/_precision.py", "modules/mega_mhc", "modules/mega_mhc_grad",
+    "modules/mega_mhc_common.py", "diagnostics", "scheduler",
+    "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/mhc.py", "torch/_checks.py",
+]
+torch = ["torch/csrc/registration_mhc.cpp", "torch/csrc/mega_mhc.cpp"]
+include_dirs = ["ops/runtime", "torch/csrc", "ops/hyper_mega_mhc", "ops/hyper_mega_mhc_grad"]
+
+# Registered native programs retain their CANN schemas and private worker tables.
+
+[[programs]]
+entry = "forward"
+executor = "native"
+layout = "runtime-v1"
+protocol = "local"
+host_entry = "HyperMegaMhc"
+device_entry = "hyper_mega_mhc"
+host_sources = [
+    "ops/hyper_mega_mhc/op_host/hyper_mega_mhc_def.cpp",
+    "ops/hyper_mega_mhc/op_host/hyper_mega_mhc_infershape.cpp",
+    "ops/hyper_mega_mhc/op_host/hyper_mega_mhc_tiling.cpp",
+    "ops/hyper_mega_mhc/op_host/op_api/aclnn_hyper_mega_mhc.cpp",
+    "ops/hyper_mega_mhc/op_host/op_api/hyper_mega_mhc.cpp",
+]
+device_sources = ["ops/hyper_mega_mhc/op_kernel/hyper_mega_mhc.cpp"]
+ports = []
+
+[[programs]]
+entry = "backward"
+executor = "native"
+layout = "runtime-v1"
+protocol = "local"
+host_entry = "HyperMegaMhcGrad"
+device_entry = "hyper_mega_mhc_grad"
+host_sources = [
+    "ops/hyper_mega_mhc_grad/op_host/hyper_mega_mhc_grad_def.cpp",
+    "ops/hyper_mega_mhc_grad/op_host/hyper_mega_mhc_grad_infershape.cpp",
+    "ops/hyper_mega_mhc_grad/op_host/hyper_mega_mhc_grad_tiling.cpp",
+    "ops/hyper_mega_mhc_grad/op_host/op_api/aclnn_hyper_mega_mhc_grad.cpp",
+    "ops/hyper_mega_mhc_grad/op_host/op_api/hyper_mega_mhc_grad.cpp",
+]
+device_sources = ["ops/hyper_mega_mhc_grad/op_kernel/hyper_mega_mhc_grad.cpp"]
+ports = []

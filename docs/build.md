@@ -103,9 +103,9 @@ payload 的 `set_env.bash` 配置 native 库和 vendor 搜索路径，须在启�
 
 ## 其他构建方式与参数
 
-### 单独构建 MegaGate
+### 按组件构建 wheel
 
-需要在模型中单独使用 MegaGate 时，按[默认构建](#默认构建)准备环境并安装构建依赖，然后从仓库根目录构建 wheel。
+需要在模型中单独使用 MegaGate、MegaMhc 或两者时，按[默认构建](#默认构建)准备环境并安装构建依赖，然后从仓库根目录构建 wheel。
 默认包含所有支持的 SoC。以下示例只选择 Ascend950。
 
 ```bash
@@ -120,6 +120,18 @@ python -c 'from hyper_multicore import MegaGate; print(MegaGate.__name__)'
 NumPy、Torch 和配套的 TorchNpu，并已激活 CANN。运行时无需开发 SDK、源码目录或 SHMEM。
 单选包包含 Route 和 RouteGrad，以及 MegaGate 使用的诊断接口，无法导入 MegaMhc 或 MegaMoeExperts。
 请在源码仓外验证，避免本地同名目录遮蔽已安装的包。
+
+单独使用 MegaMhc 时传入 `--component mega_mhc`，导入 `from hyper_multicore import MegaMhc`。
+同一个模型需要两个组件时可使用组合包。组件顺序不影响结果，重复或未知的组件名会报错。
+选编需要匹配的 Python 代码和注册表，不能与 `--native-only` 一起使用。
+
+```bash
+bash build.sh --component mega_gate,mega_mhc --jobs 24
+python -m pip install --no-deps dist/*gate.mhc-*.whl
+cd /path/to/model
+source "$(command -v hyper_multicore_set_env.bash)"
+python -c 'from hyper_multicore import MegaGate, MegaMhc'
+```
 
 选编沿用默认构建对 `dist/` 和正式 payload 的清理规则。需要保留上次产物时请先归档。
 `build/native/logs/build-plan.json` 记录所选源文件、目标架构和依赖版本。构建成功仅说明产物校验通过，

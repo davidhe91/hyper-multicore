@@ -160,10 +160,11 @@ class BuildChecks(unittest.TestCase):
     def test_gate_plan_resolves_only_local_programs_and_required_sources(self) -> None:
         """Generate a real component plan without downloads, frameworks or compilers."""
         revision = DEPENDENCIES.dependency_revisions(DEPENDENCIES.load_dependency_locks()["ops_nn"])["common"]
-        request = {"targets": ["arch22", "arch35"], "pin": revision, "toolchain": "test",
+        request = {"targets": ["arch22", "arch35"], "components": ["mega_gate"],
+                   "pins": {"linear_index": revision}, "toolchain": "test",
                    "variants": [{"name": "fixture", "torch_release": "2.12.0", "pta_release": "2.12.0",
                                  "torch_cxx11_abi": True}]}
-        subprocess.run([sys.executable, str(ROOT / "operators/mega_gate/plan.py"), str(self.root), json.dumps(request)],
+        subprocess.run([sys.executable, str(ROOT / "operators/plan.py"), str(self.root), json.dumps(request)],
                        env={**os.environ, "PYTHONPATH": str(ROOT / "sdk/src")}, cwd=self.root, check=True)
         plan = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
         self.assertEqual(set(plan["host_entries"]), {"HyperMegaGateRoute", "HyperMegaGateRouteGrad"})
@@ -180,6 +181,18 @@ class BuildChecks(unittest.TestCase):
         self.assertEqual(len(component["sources"]["torch"]), 2)
         for path, digest in inputs.items():
             self.assertEqual(hashlib.sha256((self.root / "component" / path).read_bytes()).hexdigest(), digest)
+
+    def test_composed_local_product_is_canonical_and_excludes_transport(self) -> None:
+        """Order does not change the product, provider set or artifact version."""
+        product = BUILD.parse_arguments(["--component", "mega_mhc,mega_gate"]).product
+        self.assertEqual(product, BUILD.parse_arguments(["--component", "mega_gate,mega_mhc"]).product)
+        self.assertFalse(product.communication)
+        self.assertEqual(product.version("1.2.3+pt.2"), "1.2.3+pt.2.gate.mhc")
+        self.assertEqual(set(product.kernels), {"hyper_mega_gate_route", "hyper_mega_gate_route_grad",
+                                               "hyper_mega_mhc", "hyper_mega_mhc_grad"})
+        for value in ("mega_gate,mega_gate", "mega_mhc,", "mega_mhc,unknown"):
+            with self.subTest(value=value), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                BUILD.parse_arguments(["--component", value])
 
     def test_component_selection_is_explicit_and_requires_matching_python(self) -> None:
         """A selected adapter must not end up behind the full source-tree loader."""

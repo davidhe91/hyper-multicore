@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Compile a selected fixed-pipeline product using the existing vendor toolchain."""
+"""Compile a selected product using the existing vendor toolchain."""
 
 from argparse import Namespace
 import json
@@ -30,27 +30,37 @@ from .soc_selection import ARCHITECTURES
 
 def _prepare_plan(args, run, directory, identities, env):
     """Run the repository SDK in a build-only process, with no application imports."""
-    revision = prepare_dependencies.dependency_revisions(
-        prepare_dependencies.load_dependency_locks()["ops_nn"])["common"]
+    locks = prepare_dependencies.load_dependency_locks()
+    revision = prepare_dependencies.dependency_revisions(locks["ops_nn"])["common"]
+    pins = {}
+    if "mega_gate" in args.product.components:
+        pins["linear_index"] = {**revision, "patches": []}
+    if "mega_mhc" in args.product.components:
+        patches = [item for item in revision["patches"] if Path(item["path"]).name.startswith("rms_norm")]
+        pins["rms_norm"] = {**revision, "patches": patches}
+        pins["sinkhorn"] = prepare_dependencies.dependency_revisions(locks["ops_transformer"])["mhc"]
     variants = [{"name": framework_slot(record), "torch_release": record["torch_release"],
                  "pta_release": record["pta_release"], "torch_cxx11_abi": record["torch_cxx11_abi"]}
                 for record in identities]
-    request = {"targets": list(args.architectures), "pin": revision, "variants": variants,
+    request = {"targets": list(args.architectures), "pins": pins, "components": args.product.components,
+               "variants": variants,
                "toolchain": identities[0]["cann_version"]}
-    script = run.root / "operators" / args.component / "plan.py"
+    script = run.root / "operators" / "plan.py"
     run.commands([sys.executable, str(script), str(directory), json.dumps(request)], label="component-plan",
                  env={**env, "PYTHONPATH": str(run.root / "sdk/src")})
     shutil.copyfile(directory / "plan.json", run.directory / "build-plan.json")
     plan = json.loads((directory / "plan.json").read_text(encoding="utf-8"))
-    component, = plan["components"]
-    if (component["name"],) != args.product.components or component["requires"] != ["linear_index"]:
+    components = plan["components"]
+    requires = {name for component in components for name in component["requires"]}
+    if tuple(c["name"] for c in components) != args.product.components or requires != set(pins):
         raise ValueError("Plan disagrees with selected component or provider inventory")
-    if {program["device_entry"] for program in component["programs"]} != set(args.product.kernels):
+    entries = {program["device_entry"] for item in components for program in item["programs"]}
+    if entries != set(args.product.kernels):
         raise ValueError("Plan disagrees with selected kernel inventory")
-    return plan, revision
+    return plan, pins
 
 
-def _assemble(run, directory, revision):
+def _assemble_gate(run, directory, revision):
     """Export only the locked LinearIndex host implementation, without applying any patches."""
     source = run.native / "deps/ops_nn/src"
     prepare_dependencies.prepare_revision(revision, source)
@@ -62,7 +72,7 @@ def _assemble(run, directory, revision):
                                 label=f"export-{filename}", capture=True)
         (destination / filename).write_text(contents, encoding="utf-8")
     ops = directory / "component/ops"
-    for kernel in ops.glob("*/op_kernel"):
+    for kernel in ops.glob("hyper_mega_gate*/op_kernel"):
         shutil.copytree(ops / "runtime", kernel / "runtime")
 
 
@@ -101,9 +111,16 @@ def check_adapter(python: Path, run: BuildContext, common: Path, payload: Path, 
 
 
 def build_selected(args: Namespace, run: BuildContext, directory: Path, identities: list[dict], env: dict) -> Path:
-    """Build the communication-free Gate product and merge all requested architectures."""
-    plan, revision = _prepare_plan(args, run, directory, identities, env)
-    _assemble(run, directory, revision)
+    """Build the communication-free product and merge all requested architectures."""
+    plan, pins = _prepare_plan(args, run, directory, identities, env)
+    if "linear_index" in pins:
+        _assemble_gate(run, directory, pins["linear_index"])
+    if "sinkhorn" in pins:
+        deps = run.native / "deps"
+        prepare_dependencies.prepare_revision(pins["rms_norm"], deps / "ops_nn/src")
+        prepare_dependencies.prepare_revision(pins["sinkhorn"], deps / "ops_transformer/src")
+        load_module("assemble_multicore_source").assemble_mhc(
+            directory / "component/ops", directory / "inputs", deps, pins["rms_norm"], pins["sinkhorn"])
     inputs = [_vendor(run, directory, target["target"], args.jobs, env) for target in plan["targets"]]
     common = directory / "payload"
     vendor = common / "lib/vendors/hyper_multicore_nn"
@@ -112,8 +129,7 @@ def build_selected(args: Namespace, run: BuildContext, directory: Path, identiti
     for library in vendor.rglob("*.so"):
         validate_elf(library, identities[0]["host_arch"], run.commands, env)
     shutil.copyfile(run.root / "hyper_multicore/set_env.bash", common / "lib/set_env.bash")
-    component, = plan["components"]
-    for name, _ in component["file_hashes"]:
+    for name in sorted({path for item in plan["components"] for path, _ in item["file_hashes"]}):
         if name.endswith(".py"):
             (common / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(directory / "component" / name, common / name)

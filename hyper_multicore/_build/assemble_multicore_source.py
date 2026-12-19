@@ -28,7 +28,10 @@ import tarfile
 import tempfile
 from typing import Any
 
-from prepare_dependencies import dependency_revisions, load_dependency_locks, verify_git_dependency
+if __package__:
+    from .prepare_dependencies import dependency_revisions, load_dependency_locks, verify_git_dependency
+else:
+    from prepare_dependencies import dependency_revisions, load_dependency_locks, verify_git_dependency
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -367,10 +370,6 @@ def _compose_hyper_multicore_ops(
     shutil.copy2(_SHMEM_CCSRC / "cann" / "device.h", shmem_root / "cann" / "device.h")
     shutil.copy2(_SHMEM_CCSRC / "cann" / "signal.h", shmem_root / "cann" / "signal.h")
     shutil.copytree(_SHMEM_CCSRC / "data_plane", shmem_root / "data_plane")
-    shutil.copytree(
-        transformer_mhc_copy / "common" / "include",
-        source_root / "ops_transformer_common",
-    )
     for operator_name in _HYPER_OPERATORS:
         operator_root = source_root / operator_name
         shutil.copytree(_MULTICORE_OPS / operator_name, operator_root)
@@ -401,8 +400,30 @@ def _compose_hyper_multicore_ops(
         ops_nn_copy / "activation" / "swi_glu_grad" / "op_kernel",
         source_root / "hyper_mega_moe_grad" / "op_kernel" / "swi_glu_grad",
     )
+    for name in ("hyper_mega_mhc", "hyper_mega_mhc_grad"):
+        shutil.copytree(_MULTICORE_OPS / name, source_root / name)
+    compose_mhc_providers(source_root, ops_nn_copy, transformer_mhc_copy)
+
+
+def assemble_mhc(source_root: Path, inputs: Path, deps: Path, nn: dict, transformer: dict) -> None:
+    """Stage only the pinned normalization and Sinkhorn sources for a selected MHC."""
+    rms = inputs / "rms"
+    mhc = inputs / "mhc"
+    _export_git_tree(deps / "ops_nn/src", rms, nn["commit"],
+                     tuple(name for name in _OPS_NN_PATHS if name.startswith("norm/")))
+    _export_git_tree(deps / "ops_transformer/src", mhc, transformer["commit"], _OPS_TRANSFORMER_MHC_PATHS)
+    _apply_locked_adapters(rms, nn)
+    _apply_locked_adapters(mhc, transformer)
+    compose_mhc_providers(source_root, rms, mhc)
+
+
+def compose_mhc_providers(source_root: Path, ops_nn_copy: Path, transformer_mhc_copy: Path) -> None:
+    """Bind only the MHC providers, shared by selected and complete builds."""
+    shutil.copytree(
+        transformer_mhc_copy / "common" / "include",
+        source_root / "ops_transformer_common",
+    )
     mhc_root = source_root / "hyper_mega_mhc"
-    shutil.copytree(_MULTICORE_OPS / "hyper_mega_mhc", mhc_root)
     shutil.copytree(_MULTICORE_OPS / "runtime", mhc_root / "op_kernel" / "runtime")
     shutil.copytree(
         ops_nn_copy / "norm" / "rms_norm" / "op_kernel",
@@ -422,7 +443,6 @@ def _compose_hyper_multicore_ops(
     )
 
     mhc_grad_root = source_root / "hyper_mega_mhc_grad"
-    shutil.copytree(_MULTICORE_OPS / "hyper_mega_mhc_grad", mhc_grad_root)
     shutil.copytree(_MULTICORE_OPS / "runtime", mhc_grad_root / "op_kernel" / "runtime")
     shutil.copytree(
         ops_nn_copy / "norm" / "rms_norm_grad" / "op_kernel",

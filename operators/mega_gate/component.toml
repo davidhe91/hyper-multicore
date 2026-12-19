@@ -14,7 +14,7 @@ python = [
     "scheduler/_core/__init__.py", "scheduler/_core/graph.py", "scheduler/_core/layout.py",
     "scheduler/_core/resources.py", "scheduler/_core/queues.py",
     "scheduler/runtime.py", "scheduler/worker_queues.py",
-    "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/_checks.py",
+    "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/gate.py", "torch/_checks.py",
 ]
 torch = ["torch/csrc/mega_gate_registration.cpp", "torch/csrc/mega_gate.cpp"]
 include_dirs = ["ops/runtime", "torch/csrc", "ops/common/mega_gate", "ops/hyper_mega_gate", "ops/hyper_mega_gate_grad"]

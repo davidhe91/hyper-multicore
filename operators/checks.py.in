@@ -12,13 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Required registrations for the standalone Gate adapter."""
+"""Required registrations for the selected adapter."""
 
 import torch
 
+SCHEMAS = None
+
 
 def check_adapter() -> None:
-    """Require all Gate overloads before publishing a successful registration."""
-    for name in ("mega_gate_route", "mega_gate_route_out", "mega_gate_route_grad"):
+    """Require selected overloads before publishing a successful registration."""
+    for name in SCHEMAS:
         if not hasattr(getattr(torch.ops.hyper_multicore, name), "default"):
-            raise RuntimeError(f"Missing Gate registration: {name}")
+            raise RuntimeError(f"Missing adapter registration: {name}")
