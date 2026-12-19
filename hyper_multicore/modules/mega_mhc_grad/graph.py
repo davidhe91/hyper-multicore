@@ -18,15 +18,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from hyper_multicore.scheduler._core.graph import TilePartition
+from hyper_multicore.scheduler._core.writer import PlanWriter
 from hyper_multicore.scheduler.config import (
     ATOMIC_ADD_VALUE_LEN,
-    EVENT_INVALID_ID,
     FAST_DEPENDENCY_POLL_INTERVAL_US,
     MIN_EVENT_CAPACITY,
     RuntimeConfigC,
     TaskAiCoreType,
-    TaskDescC,
-    TaskSplitValue,
     TaskType,
 )
 from hyper_multicore.scheduler.graph import (
@@ -36,7 +35,6 @@ from hyper_multicore.scheduler.graph import (
     SplitSpec,
     TensorSpec,
 )
-from hyper_multicore.tasks.task_base import FillConfig
 
 
 DEFAULT_GRAD_TOKEN_TILE = 32
@@ -165,204 +163,44 @@ def make_grad_tiling(token_count: int, token_tile: int) -> MegaMhcGradTiling:
         Derived AIV and AIC tiling metadata.
     """
     cube_tile = max(token_tile, NATIVE_GRAD_CUBE_TILE)
-    tile_count = (token_count + token_tile - 1) // token_tile
-    macro_count = (token_count + cube_tile - 1) // cube_tile
+    tile_count = TilePartition(token_count, token_tile).count
+    macro_count = TilePartition(token_count, cube_tile).count
     return MegaMhcGradTiling(token_count, token_tile, cube_tile, tile_count, macro_count)
 
 
-def _append_task(
-    cfg: RuntimeConfigC,
-    tsv: TaskSplitValue,
-    *,
-    task_type: TaskType,
-    core_type: TaskAiCoreType,
-    dependent_event: int,
-    trigger_event: int,
-    task_index: int,
-    task_num: int,
-    split_value: int,
-    dependency_poll_interval_us: int = 0,
-) -> None:
-    """Append one pure AIC or AIV task to RuntimeConfig."""
-    task = TaskDescC()
-    task.task_type = task_type
-    task.task_aicore_type = core_type
-    task.dependent_event = dependent_event
-    task.trigger_event = trigger_event
-    task.task_index = task_index
-    task.task_split_num = task_num
-    task.task_split_value = split_value
-    # Reuse the current runtime ABI's third task-specific value for the
-    # dependency polling interval required by the 4-task backward pipeline.
-    task.dependency_poll_interval_us = dependency_poll_interval_us
-    task_id = tsv.pre_task_num
-    cfg.all_tasks[task_id] = task
-    if core_type == TaskAiCoreType.TASK_AICORE_CUBE:
-        cfg.cube_task_indices[tsv.pre_cube_task_num] = task_id
-        cfg.task_index_num[0] += 1
-        tsv.pre_cube_task_num += 1
-    elif core_type == TaskAiCoreType.TASK_AICORE_VECTOR:
-        cfg.vector_task_indices[tsv.pre_vector_task_num] = task_id
-        cfg.task_index_num[1] += 1
-        tsv.pre_vector_task_num += 1
-    else:
-        raise ValueError(f"HyperMegaMhcGrad task must be pure AIC or AIV, got {core_type!r}.")
-    tsv.pre_task_num += 1
-
-
 @dataclass(frozen=True)
-class _InitFillConfig(FillConfig):
-    """Zero atomic-reduction outputs before any producer is released."""
+class _GradFill:
+    """Describe the local vector-tile to cube-macro dependencies."""
 
+    stage: TaskType
     tiling: MegaMhcGradTiling
 
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append the reduction-output initialization task.
-
-        Args:
-            cfg: Runtime configuration receiving the task.
-            op: Initialization graph node.
-            tsv: Mutable task counters.
-        """
-        layout = build_event_layout(self.tiling.tile_count, self.tiling.macro_count)
-        cfg.all_event_num_triggers[layout.init_done] = op.task_num
-        for task_index in range(op.task_num):
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_GRAD_PREV_A,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=EVENT_INVALID_ID,
-                trigger_event=layout.init_done,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=0,
-            )
-
-
-@dataclass(frozen=True)
-class _RmsNormGradFillConfig(FillConfig):
-    """Emit one standalone RMSNormGrad task for each AIV token tile."""
-
-    tiling: MegaMhcGradTiling
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append one RMSNorm gradient task per AIV token tile.
-
-        Args:
-            cfg: Runtime configuration receiving the tasks.
-            op: RMSNorm gradient graph node.
-            tsv: Mutable task counters.
-        """
-        layout = build_event_layout(self.tiling.tile_count, self.tiling.macro_count)
-        for task_index in range(op.task_num):
-            ready_event = layout.rms_ready_base + task_index
-            cfg.all_event_num_triggers[ready_event] = 1
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_RMS_NORM_GRAD,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=layout.init_done,
-                trigger_event=ready_event,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=self.tiling.token_tile,
-                dependency_poll_interval_us=FAST_DEPENDENCY_POLL_INTERVAL_US,
-            )
-
-
-@dataclass(frozen=True)
-class _PrepareFillConfig(FillConfig):
-    """Emit fused shifted previous-A and mapping tasks."""
-
-    tiling: MegaMhcGradTiling
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append fused previous-A and mapping tasks.
-
-        Args:
-            cfg: Runtime configuration receiving the tasks.
-            op: Fused preparation graph node.
-            tsv: Mutable task counters.
-        """
-        layout = build_event_layout(self.tiling.tile_count, self.tiling.macro_count)
-        for macro_index in range(self.tiling.macro_count):
-            producer_count = self.tiling.vector_tiles_in_macro(macro_index)
-            cfg.all_event_num_triggers[layout.macro_ready_base + macro_index] = producer_count
-        for task_index in range(op.task_num):
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_GRAD_PREV_A_AND_MAPPING,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=layout.rms_ready_base + task_index,
-                trigger_event=layout.macro_ready_base + self.tiling.macro_for_tile(task_index),
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=self.tiling.token_tile,
-                dependency_poll_interval_us=FAST_DEPENDENCY_POLL_INTERVAL_US,
-            )
-
-
-@dataclass(frozen=True)
-class _PhiRmsFillConfig(FillConfig):
-    """Emit AIC ProcessMatmul1/2 tasks over configurable macro-tiles."""
-
-    tiling: MegaMhcGradTiling
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append projection-gradient tasks for all AIC macro-tiles.
-
-        Args:
-            cfg: Runtime configuration receiving the tasks.
-            op: Projection-gradient graph node.
-            tsv: Mutable task counters.
-        """
-        layout = build_event_layout(self.tiling.tile_count, self.tiling.macro_count)
-        for macro_index in range(op.task_num):
-            cfg.all_event_num_triggers[layout.phi_rms_base + macro_index] = 1
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_GRAD_PHI_RMS,
-                core_type=TaskAiCoreType.TASK_AICORE_CUBE,
-                dependent_event=layout.macro_ready_base + macro_index,
-                trigger_event=layout.phi_rms_base + macro_index,
-                task_index=macro_index,
-                task_num=op.task_num,
-                split_value=self.tiling.cube_tile,
-            )
-
-
-@dataclass(frozen=True)
-class _PreviousXFillConfig(FillConfig):
-    """Emit fused ComputeGradX1 and MhcPost backward tasks."""
-
-    tiling: MegaMhcGradTiling
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append fused previous-X and MhcPost gradient tasks.
-
-        Args:
-            cfg: Runtime configuration receiving the tasks.
-            op: Fused final-stage graph node.
-            tsv: Mutable task counters.
-        """
-        layout = build_event_layout(self.tiling.tile_count, self.tiling.macro_count)
-        cfg.all_event_num_triggers[layout.final] = op.task_num
-        for task_index in range(op.task_num):
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_GRAD_PREV_X_AND_POST,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=(layout.phi_rms_base + self.tiling.macro_for_tile(task_index)),
-                trigger_event=layout.final,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=self.tiling.token_tile,
-            )
+    def fill(self, writer: PlanWriter, op: OperatorNode) -> None:
+        """Emit a whole backward stage, including the short final macro."""
+        tiles, macros = self.tiling.tile_count, self.tiling.macro_count
+        layout = build_event_layout(tiles, macros)
+        core = TaskAiCoreType.TASK_AICORE_VECTOR
+        rms = range(layout.rms_ready_base, layout.rms_ready_base + tiles)
+        macro = range(layout.macro_ready_base, layout.macro_ready_base + macros)
+        phi = range(layout.phi_rms_base, layout.phi_rms_base + macros)
+        poll = 0
+        if self.stage == TaskType.TASK_MHC_GRAD_PREV_A:
+            waits, signals = None, layout.init_done
+        elif self.stage == TaskType.TASK_RMS_NORM_GRAD:
+            waits, signals = layout.init_done, rms
+            poll = FAST_DEPENDENCY_POLL_INTERVAL_US
+        elif self.stage == TaskType.TASK_MHC_GRAD_PREV_A_AND_MAPPING:
+            waits, signals = rms, (macro[self.tiling.macro_for_tile(i)] for i in range(tiles))
+            poll = FAST_DEPENDENCY_POLL_INTERVAL_US
+        elif self.stage == TaskType.TASK_MHC_GRAD_PHI_RMS:
+            core = TaskAiCoreType.TASK_AICORE_CUBE
+            waits, signals = macro, phi
+        elif self.stage == TaskType.TASK_MHC_GRAD_PREV_X_AND_POST:
+            waits, signals = (phi[self.tiling.macro_for_tile(i)] for i in range(tiles)), layout.final
+        else:
+            raise ValueError(f"Unexpected backward stage {self.stage}")
+        writer.emit(core, self.stage, op.task_num, op.split_value,
+                    waits=waits, signals=signals, poll_interval_us=poll)
 
 
 def order_vector_tasks_by_stage(config: RuntimeConfigC) -> None:
@@ -403,7 +241,7 @@ def build_mega_mhc_grad_graph(
     token_tile: int = DEFAULT_GRAD_TOKEN_TILE,
     *,
     num_vector_cores: int,
-) -> tuple[ComputeGraph, TaskSplitValue]:
+) -> tuple[ComputeGraph, TilePartition]:
     """Build the RMS -> PrevAAndMapping -> PhiRms -> PrevXAndPost token pipeline.
 
     Args:
@@ -413,7 +251,7 @@ def build_mega_mhc_grad_graph(
         num_vector_cores: Number of Vector cores.
 
     Returns:
-        Compute graph and its single-rank topology description.
+        Compute graph and its token tile partition.
     """
     if token_count <= 0 or hidden_size <= 0 or num_vector_cores <= 0:
         raise ValueError(
@@ -423,14 +261,14 @@ def build_mega_mhc_grad_graph(
     token_tile = resolve_grad_token_tile(token_count, token_tile)
     tiling = make_grad_tiling(token_count, token_tile)
     build_event_layout(tiling.tile_count, tiling.macro_count)
-    topology = TaskSplitValue(tp=1, ep=1, seq_size=token_count, all_expert_num=1, top_k=1)
+    partition = TilePartition(token_count, token_tile)
     data = TensorSpec("grad_data", [token_count, hidden_size], 0)
 
     def make_op(
         name: str,
         task_num: int,
         split_value: int,
-        fill_config: FillConfig,
+        fill_config: _GradFill,
         diagnostic_stage_name: str,
     ) -> OperatorNode:
         """Construct one backward pipeline operator node.
@@ -462,35 +300,35 @@ def build_mega_mhc_grad_graph(
         "grad_output_init",
         num_vector_cores,
         0,
-        _InitFillConfig(tiling),
+        _GradFill(TaskType.TASK_MHC_GRAD_PREV_A, tiling),
         "GradOutputInit",
     )
     rms_norm_grad = make_op(
         "rms_norm_grad",
         tiling.tile_count,
         token_tile,
-        _RmsNormGradFillConfig(tiling),
+        _GradFill(TaskType.TASK_RMS_NORM_GRAD, tiling),
         "RmsNormGrad",
     )
     prev_a_and_mapping = make_op(
         "mhc_grad_prev_a_and_mapping",
         tiling.tile_count,
         token_tile,
-        _PrepareFillConfig(tiling),
+        _GradFill(TaskType.TASK_MHC_GRAD_PREV_A_AND_MAPPING, tiling),
         "MhcGradPrevAAndMapping",
     )
     phi_rms = make_op(
         "mhc_grad_phi_rms",
         tiling.macro_count,
         tiling.cube_tile,
-        _PhiRmsFillConfig(tiling),
+        _GradFill(TaskType.TASK_MHC_GRAD_PHI_RMS, tiling),
         "MhcGradPhiRms",
     )
     prev_x_and_post = make_op(
         "mhc_grad_prev_x_and_post",
         tiling.tile_count,
         token_tile,
-        _PreviousXFillConfig(tiling),
+        _GradFill(TaskType.TASK_MHC_GRAD_PREV_X_AND_POST, tiling),
         "MhcGradPrevXAndPost",
     )
 
@@ -500,5 +338,5 @@ def build_mega_mhc_grad_graph(
     graph.add_edge(init, rms_norm_grad).add_edge(rms_norm_grad, prev_a_and_mapping)
     graph.add_edge(prev_a_and_mapping, phi_rms)
     graph.add_edge(phi_rms, prev_x_and_post)
-    graph.propagate_splits(topology)
-    return graph, topology
+    graph.propagate_splits(partition)
+    return graph, partition

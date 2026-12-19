@@ -18,6 +18,7 @@ import ctypes
 import struct
 from functools import lru_cache
 
+from hyper_multicore.scheduler._core.layout import DenseLayout
 from hyper_multicore.scheduler.config import (
     ATOMIC_ADD_VALUE_LEN,
     GROUP_LIST_CACHE_LINE_BYTES,
@@ -39,13 +40,12 @@ RUNTIME_FIXED_BYTES = (
 )
 
 
-def _check_capacity(value: int, name: str, minimum: int = 0) -> None:
-    """Reject values that cannot be represented by aligned runtime arrays."""
-    is_integer = isinstance(value, int) and not isinstance(value, bool)
-    if not is_integer:
-        raise ValueError(f"{name} must be an integer >= {minimum} aligned to 16, got {value!r}.")
-    if value < minimum or value % 16:
-        raise ValueError(f"{name} must be an integer >= {minimum} aligned to 16, got {value!r}.")
+_DENSE_LAYOUT = DenseLayout(
+    fixed_bytes=RUNTIME_FIXED_BYTES,
+    task_bytes=TASK_DESC_SIZE + 12,  # Three uint32 queue indices per task.
+    event_bytes=ctypes.sizeof(EventDescC) + 4,
+    minimum_events=MIN_EVENT_CAPACITY,
+)
 
 
 def runtime_cube_worker_capacity(num_workers: int) -> int:
@@ -86,13 +86,9 @@ def runtime_config_serialized_size(
     Returns:
         Image size representable by the device's uint32 byte offsets.
     """
-    _check_capacity(task_capacity, "task_capacity")
-    _check_capacity(event_capacity, "event_capacity", MIN_EVENT_CAPACITY)
+    _DENSE_LAYOUT.check_capacities(task_capacity, event_capacity)
     scratch_bytes = grouped_matmul_group_list_capacity(local_experts, num_workers) * 8
-    size = RUNTIME_FIXED_BYTES + event_capacity * 20 + task_capacity * (TASK_DESC_SIZE + 12) + scratch_bytes
-    if size >= 1 << 32:
-        raise ValueError("runtime descriptor exceeds uint32 device byte offsets")
-    return size
+    return _DENSE_LAYOUT.size(task_capacity, event_capacity, extension_bytes=scratch_bytes)
 
 
 @lru_cache(maxsize=16)

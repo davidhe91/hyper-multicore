@@ -16,9 +16,10 @@
 from abc import ABC, abstractmethod
 from typing import Any
 
-import numpy as np
+from hyper_multicore.scheduler.config import RuntimeConfigC
+from hyper_multicore.scheduler.task_block import _TASK_DTYPE, fill_task_block
 
-from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC
+__all__ = ["FillConfig", "_TASK_DTYPE", "fill_task_block"]
 
 
 class FillConfig(ABC):
@@ -33,16 +34,3 @@ class FillConfig(ABC):
     @abstractmethod
     def fill(self, cfg: RuntimeConfigC, op: Any, tsv: Any) -> None:
         """Fill tasks into cfg for the given op using runtime state tsv."""
-
-
-_TASK_DTYPE = np.dtype(TaskDescC)
-
-
-def fill_task_block(cfg: RuntimeConfigC, start: int, count: int, template: TaskDescC) -> np.ndarray:
-    """Copy common fields into this operator's contiguous slice of the host ABI."""
-    storage = np.frombuffer(cfg.all_tasks, dtype=_TASK_DTYPE)
-    if start < 0 or count < 0 or start + count > len(storage):
-        raise IndexError("task block exceeds runtime capacity")
-    block = storage[start:start + count]
-    block[:] = np.frombuffer(template, dtype=storage.dtype, count=1)[0]
-    return block

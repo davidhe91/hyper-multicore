@@ -52,6 +52,33 @@ lock 中每个名称只有一份锁定记录，sha256 为 64 位小写十六进�
   任务映射相同不代表源码相同。源码变化后重新加载组件，再比较完整计划的 fingerprint。
   调用方必须提供真实的 toolchain 标识和适配器选择，才能将计划用于对应环境的比较。
 
+## 编排本地静态任务
+
+组件选择执行顺序和分片规则。使用 DAG 时，先调用 `graph.propagate_splits(partition)`，
+再把选好的 `builder(node, writer)` 传给 `hmc_sdk.core.writer.compile_plan`。
+每个节点可以写入多个批次，合计任务数必须与节点声明一致。不同组件的策略名称相互独立。
+[自定义编排示例](tests/test_writer.py) 在相同的输入上分别使用正序和逆序。
+
+固定布局也可以直接填写批次。下面的生产阶段分成三片，最后一片只有一行。
+两个消费者均须等到事件 0 的三次完成通知才能执行。核类型和任务编号由调用方约定。
+
+```python
+from hmc_sdk.core.graph import TilePartition
+from hmc_sdk.core.writer import PlanWriter
+
+tiles = TilePartition(extent=65, tile=32)
+writer = PlanWriter(workers={1: 1, 2: 2}, task_capacity=tiles.count + 2, event_capacity=1)
+writer.emit(1, 101, tiles.count, tiles.tile, signals=0)
+writer.emit(2, 102, 2, 1, waits=0)
+plan = writer.finalize()
+assert plan.thresholds == ((0, 3),)
+```
+
+此处 `task_capacity` 为应写满的任务总数。事件编号从零开始，小于 `event_capacity`。
+`None` 表示该任务没有等待或发布事件。`reorder` 仅接受同一核类型下的完整排列。
+`finalize` 按同类核数和固定步长检查各队列能否推进，返回只读计划。无论检查成功或失败，该写入器都不能再次提交或修改。
+该检查适用于本地 FIFO 队列，不覆盖动态抢占、跨设备事件或通信可见性。
+
 ## 验证
 
 从主仓根目录运行 `python -m pytest sdk/tests -q`，或在 SDK 目录运行 `python -m pytest -q`。

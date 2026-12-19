@@ -37,6 +37,11 @@ def test_exported_sdk_has_no_parent_imports_or_writes(tmp_path, scale_root):
     script = """
 import sys
 from hmc_sdk import Provider, load_component, resolve
+from hmc_sdk.core.graph import TilePartition
+from hmc_sdk.core.writer import PlanWriter
+writer = PlanWriter({2: 2}, 2, 1)
+writer.emit(2, 101, TilePartition(33, 32).count, 32, signals=0)
+assert writer.finalize().thresholds == ((0, 2),)
 scale = load_component(sys.argv[1])
 core = Provider("core", "1", "1" * 64, ("arch35",))
 plan = resolve([scale], ["arch35"], lock=[core])

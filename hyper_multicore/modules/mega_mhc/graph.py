@@ -19,14 +19,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from hyper_multicore.scheduler._core.graph import TilePartition
+from hyper_multicore.scheduler._core.writer import PlanWriter
 from hyper_multicore.scheduler.config import (
     ATOMIC_ADD_VALUE_LEN,
-    EVENT_INVALID_ID,
     MIN_EVENT_CAPACITY,
-    RuntimeConfigC,
     TaskAiCoreType,
-    TaskDescC,
-    TaskSplitValue,
     TaskType,
 )
 from hyper_multicore.scheduler.graph import (
@@ -36,7 +34,6 @@ from hyper_multicore.scheduler.graph import (
     SplitSpec,
     TensorSpec,
 )
-from hyper_multicore.tasks.task_base import FillConfig
 
 
 DEFAULT_TOKEN_TILE = 32
@@ -111,267 +108,58 @@ def resolve_token_tile(token_count: int, requested_tile: int, num_cube_cores: in
     return token_tile
 
 
-def _append_task(
-    cfg: RuntimeConfigC,
-    tsv: TaskSplitValue,
-    *,
-    task_type: TaskType,
-    core_type: TaskAiCoreType,
-    dependent_event: int,
-    trigger_event: int,
-    task_index: int,
-    task_num: int,
-    split_value: int,
-) -> None:
-    """Append one task to the matching static AIC or AIV schedule."""
-    task = TaskDescC()
-    task.task_type = task_type
-    task.task_aicore_type = core_type
-    task.dependent_event = dependent_event
-    task.trigger_event = trigger_event
-    task.task_index = task_index
-    task.task_split_num = task_num
-    task.task_split_value = split_value
-    task_id = tsv.pre_task_num
-    cfg.all_tasks[task_id] = task
-    if core_type == TaskAiCoreType.TASK_AICORE_CUBE:
-        cfg.cube_task_indices[tsv.pre_cube_task_num] = task_id
-        cfg.task_index_num[0] += 1
-        tsv.pre_cube_task_num += 1
-    elif core_type == TaskAiCoreType.TASK_AICORE_VECTOR:
-        cfg.vector_task_indices[tsv.pre_vector_task_num] = task_id
-        cfg.task_index_num[1] += 1
-        tsv.pre_vector_task_num += 1
-    else:
-        raise ValueError(f"HyperMegaMhc task must be pure AIC or AIV, got {core_type!r}.")
-    tsv.pre_task_num += 1
-
-
-_AIV_PIPELINE_TYPES = (
-    TaskType.TASK_MHC_NORM_CAST,
-    TaskType.TASK_MHC_INPUT_MIX,
-    TaskType.TASK_RMS_NORM,
-    TaskType.TASK_MHC_MAPPING,
-)
-
-
-def _reorder_vector_task_waves(
-    cfg: RuntimeConfigC,
-    tsv: TaskSplitValue,
-    tile_count: int,
-    wave_size: int,
-) -> None:
+def _order_waves(writer: PlanWriter, tile_count: int, wave_size: int) -> None:
     """Fill Projection gaps with NormCast/InputMix/RMSNorm waves before Mapping."""
-    if wave_size <= 0:
-        raise ValueError(f"wave_size must be positive, got {wave_size}.")
-    post_task_ids = []
-    pipeline_task_ids = {task_type: [] for task_type in _AIV_PIPELINE_TYPES}
-    for schedule_index in range(tsv.pre_vector_task_num):
-        task_id = cfg.vector_task_indices[schedule_index]
-        task_type = TaskType(cfg.all_tasks[task_id].task_type)
-        if task_type == TaskType.TASK_MHC_POST:
-            post_task_ids.append(task_id)
-        elif task_type in pipeline_task_ids:
-            pipeline_task_ids[task_type].append(task_id)
+    ids = {span.opcode: span.ids for span in writer.spans}
+    order = list(ids[TaskType.TASK_MHC_POST])
+    stages = (TaskType.TASK_MHC_NORM_CAST, TaskType.TASK_MHC_INPUT_MIX, TaskType.TASK_RMS_NORM)
+    for start in range(0, tile_count, wave_size):
+        for stage in stages:
+            order.extend(ids[stage][start:start + wave_size])
+    order.extend(ids[TaskType.TASK_MHC_MAPPING])
+    writer.reorder(TaskAiCoreType.TASK_AICORE_VECTOR, order)
+
+
+@dataclass(frozen=True)
+class _ForwardFill:
+    """The component owns its ring reuse dependencies and vector wave order."""
+
+    stage: TaskType
+    ring_slots: int = 0
+    wave_size: int = 0
+
+    def fill(self, writer: PlanWriter, op: OperatorNode) -> None:
+        """Emit one stage using the shared tile partition."""
+        count = op.task_num
+        layout = build_event_layout(count)
+        core = TaskAiCoreType.TASK_AICORE_VECTOR
+        norm = range(layout.norm_base, layout.norm_base + count)
+        projection = range(layout.projection_base, layout.projection_base + count)
+        mix = range(layout.input_mix_base, layout.input_mix_base + count)
+        if self.stage == TaskType.TASK_MHC_POST:
+            waits, signals = None, layout.post_done
+        elif self.stage == TaskType.TASK_MHC_NORM_CAST:
+            waits = (layout.post_done if i < self.ring_slots else projection[i - self.ring_slots]
+                     for i in range(count))
+            signals = norm
+        elif self.stage == TaskType.TASK_MHC_PROJECTION:
+            core = TaskAiCoreType.TASK_AICORE_CUBE
+            waits, signals = norm, projection
+        elif self.stage == TaskType.TASK_MHC_INPUT_MIX:
+            waits, signals = norm, mix
+        elif self.stage == TaskType.TASK_MHC_MAPPING:
+            waits, signals = projection, layout.final
+        elif self.stage == TaskType.TASK_RMS_NORM:
+            waits, signals = mix, layout.final
         else:
-            raise ValueError(f"Unexpected AIV task type in HyperMegaMhc schedule: {task_type!r}.")
-
-    if len(post_task_ids) != tile_count:
-        raise ValueError(f"Expected {tile_count} MhcPost tasks, got {len(post_task_ids)}.")
-    for task_type, task_ids in pipeline_task_ids.items():
-        if len(task_ids) != tile_count:
-            raise ValueError(f"Expected {tile_count} {task_type.name} tasks, got {len(task_ids)}.")
-
-    reordered_task_ids = list(post_task_ids)
-    for wave_start in range(0, tile_count, wave_size):
-        wave_end = min(wave_start + wave_size, tile_count)
-        for task_type in _AIV_PIPELINE_TYPES[:3]:
-            reordered_task_ids.extend(pipeline_task_ids[task_type][wave_start:wave_end])
-    reordered_task_ids.extend(pipeline_task_ids[TaskType.TASK_MHC_MAPPING])
-    for schedule_index, task_id in enumerate(reordered_task_ids):
-        cfg.vector_task_indices[schedule_index] = task_id
-
-
-@dataclass(frozen=True)
-class _PostFillConfig(FillConfig):
-    """Emit token-local residual update tasks on AIV."""
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append the MhcPost task slice to the runtime configuration.
-
-        Args:
-            cfg: Runtime configuration receiving tasks.
-            op: Scheduled operator node.
-            tsv: Mutable task split counters.
-        """
-        layout = build_event_layout(op.task_num)
-        cfg.all_event_num_triggers[layout.post_done] = op.task_num
-        for task_index in range(op.task_num):
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_POST,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=EVENT_INVALID_ID,
-                trigger_event=layout.post_done,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=op.split_value,
-            )
-
-
-@dataclass(frozen=True)
-class _NormCastFillConfig(FillConfig):
-    """Emit AIV normalization/cast tasks with safe X-cast ring-slot reuse."""
-
-    ring_slots: int
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append NormCast tasks and ring-buffer reuse dependencies.
-
-        Args:
-            cfg: Runtime configuration receiving tasks.
-            op: Scheduled operator node.
-            tsv: Mutable task split counters.
-        """
-        layout = build_event_layout(op.task_num)
-        for task_index in range(op.task_num):
-            dependent_event = layout.post_done
-            if task_index >= self.ring_slots:
-                dependent_event = layout.projection_base + task_index - self.ring_slots
-            trigger_event = layout.norm_base + task_index
-            cfg.all_event_num_triggers[trigger_event] = 1
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_NORM_CAST,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=dependent_event,
-                trigger_event=trigger_event,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=op.split_value,
-            )
-
-
-@dataclass(frozen=True)
-class _ProjectionFillConfig(FillConfig):
-    """Emit projection tasks on AIC."""
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append token-tiled AIC projection tasks.
-
-        Args:
-            cfg: Runtime configuration receiving tasks.
-            op: Scheduled operator node.
-            tsv: Mutable task split counters.
-        """
-        layout = build_event_layout(op.task_num)
-        for task_index in range(op.task_num):
-            trigger_event = layout.projection_base + task_index
-            cfg.all_event_num_triggers[trigger_event] = 1
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_PROJECTION,
-                core_type=TaskAiCoreType.TASK_AICORE_CUBE,
-                dependent_event=layout.norm_base + task_index,
-                trigger_event=trigger_event,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=op.split_value,
-            )
-
-
-@dataclass(frozen=True)
-class _MappingFillConfig(FillConfig):
-    """Emit per-tile mapping/Sinkhorn tasks after the corresponding Projection."""
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append mapping and Sinkhorn tasks after their projection tiles.
-
-        Args:
-            cfg: Runtime configuration receiving tasks.
-            op: Scheduled operator node.
-            tsv: Mutable task split counters.
-        """
-        layout = build_event_layout(op.task_num)
-        cfg.all_event_num_triggers[layout.final] = 2 * op.task_num
-        for task_index in range(op.task_num):
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_MAPPING,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=layout.projection_base + task_index,
-                trigger_event=layout.final,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=op.split_value,
-            )
-
-
-@dataclass(frozen=True)
-class _InputMixFillConfig(FillConfig):
-    """Emit input-mix tasks after NormCast to fill the Projection AIV gap."""
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append shifted input-mix tasks after the matching NormCast tiles.
-
-        Args:
-            cfg: Runtime configuration receiving tasks.
-            op: Scheduled operator node.
-            tsv: Mutable task split counters.
-        """
-        layout = build_event_layout(op.task_num)
-        for task_index in range(op.task_num):
-            trigger_event = layout.input_mix_base + task_index
-            cfg.all_event_num_triggers[trigger_event] = 1
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_MHC_INPUT_MIX,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=layout.norm_base + task_index,
-                trigger_event=trigger_event,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=op.split_value,
-            )
-
-
-@dataclass(frozen=True)
-class _RmsNormFillConfig(FillConfig):
-    """Emit shifted input RMSNorm tasks on AIV."""
-
-    wave_size: int
-
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
-        """Append shifted RMSNorm tasks and arrange the AIV task waves.
-
-        Args:
-            cfg: Runtime configuration receiving tasks.
-            op: Scheduled operator node.
-            tsv: Mutable task split counters.
-        """
-        layout = build_event_layout(op.task_num)
-        for task_index in range(op.task_num):
-            _append_task(
-                cfg,
-                tsv,
-                task_type=TaskType.TASK_RMS_NORM,
-                core_type=TaskAiCoreType.TASK_AICORE_VECTOR,
-                dependent_event=layout.input_mix_base + task_index,
-                trigger_event=layout.final,
-                task_index=task_index,
-                task_num=op.task_num,
-                split_value=op.split_value,
-            )
-        _reorder_vector_task_waves(cfg, tsv, op.task_num, self.wave_size)
+            raise ValueError(f"Unexpected forward stage {self.stage}")
+        writer.emit(core, self.stage, count, op.split_value, waits=waits, signals=signals)
+        if self.stage == TaskType.TASK_RMS_NORM:
+            _order_waves(writer, count, self.wave_size)
 
 
 def _assemble_forward_graph(
-    topology: TaskSplitValue,
+    partition: TilePartition,
     post: OperatorNode,
     norm_cast: OperatorNode,
     projection: OperatorNode,
@@ -385,7 +173,7 @@ def _assemble_forward_graph(
         graph.add_op(operator)
     graph.add_edge(post, norm_cast).add_edge(norm_cast, projection).add_edge(projection, mapping)
     graph.add_edge(norm_cast, input_mix).add_edge(input_mix, rms_norm)
-    graph.propagate_splits(topology)
+    graph.propagate_splits(partition)
     return graph
 
 
@@ -394,7 +182,7 @@ def _make_post_and_norm_cast(
     updated_residual: TensorSpec,
     normalized: TensorSpec,
     token_tile: int,
-    task_num_fn: Callable[[TaskSplitValue], int],
+    task_num_fn: Callable[[TilePartition], int],
     ring_slots: int,
 ) -> tuple[OperatorNode, OperatorNode]:
     """Create the two opening AIV stages."""
@@ -407,7 +195,7 @@ def _make_post_and_norm_cast(
         split_value=token_tile,
         split_spec=SplitSpec(None, task_num_fn, [0]),
         tiling_position=18,
-        fill_config=_PostFillConfig(),
+        fill_config=_ForwardFill(TaskType.TASK_MHC_POST),
         diagnostic_stage_name="MhcPost",
     )
     norm_cast = OperatorNode(
@@ -419,7 +207,7 @@ def _make_post_and_norm_cast(
         split_value=token_tile,
         split_spec=SplitSpec(None, task_num_fn, [0]),
         tiling_position=18,
-        fill_config=_NormCastFillConfig(ring_slots),
+        fill_config=_ForwardFill(TaskType.TASK_MHC_NORM_CAST, ring_slots=ring_slots),
         diagnostic_stage_name="MhcNormCast",
     )
     return post, norm_cast
@@ -430,7 +218,7 @@ def build_mega_mhc_graph(
     hidden_size: int,
     num_cube_cores: int,
     token_tile: int = DEFAULT_TOKEN_TILE,
-) -> tuple[ComputeGraph, TaskSplitValue]:
+) -> tuple[ComputeGraph, TilePartition]:
     """Build the overlapped Projection and shifted InputMix/RMSNorm token pipeline.
 
     Args:
@@ -445,12 +233,12 @@ def build_mega_mhc_graph(
             f"got {(token_count, hidden_size, num_cube_cores)}."
         )
     token_tile = resolve_token_tile(token_count, token_tile, num_cube_cores)
-    tile_count = (token_count + token_tile - 1) // token_tile
+    partition = TilePartition(token_count, token_tile)
+    tile_count = partition.count
     build_event_layout(tile_count)
     stage1_workspace_rows = 4 * num_cube_cores * _STAGE1_BS_FACTOR
     ring_slots = min(tile_count, stage1_workspace_rows // token_tile)
 
-    topology = TaskSplitValue(tp=1, ep=1, seq_size=token_count, all_expert_num=1, top_k=1)
     residual = TensorSpec("residual", [token_count, 4, hidden_size], 1)
     updated_residual = TensorSpec("updated_residual", [token_count, 4, hidden_size], 12)
     normalized = TensorSpec("normalized", [token_tile, 4, hidden_size], 17, dtype_size=4)
@@ -459,14 +247,13 @@ def build_mega_mhc_graph(
     mixed_input = TensorSpec("mixed_input", [token_count, hidden_size], 17)
     block_input = TensorSpec("block_input", [token_count, hidden_size], 16)
 
-    def task_num_fn(tsv: TaskSplitValue) -> int:
+    def task_num_fn(tsv: TilePartition) -> int:
         """Return the token tile count shared by all forward stages.
 
         Args:
-            tsv: Unused topology value required by the scheduler callback.
+            tsv: Resolved tile partition.
         """
-        del tsv
-        return tile_count
+        return tsv.count
 
     post, norm_cast = _make_post_and_norm_cast(
         residual,
@@ -485,7 +272,7 @@ def build_mega_mhc_graph(
         split_value=token_tile,
         split_spec=SplitSpec(None, task_num_fn, [0]),
         tiling_position=18,
-        fill_config=_ProjectionFillConfig(),
+        fill_config=_ForwardFill(TaskType.TASK_MHC_PROJECTION),
         diagnostic_stage_name="MhcProjection",
     )
     input_mix = OperatorNode(
@@ -497,7 +284,7 @@ def build_mega_mhc_graph(
         split_value=token_tile,
         split_spec=SplitSpec(None, task_num_fn, [0]),
         tiling_position=18,
-        fill_config=_InputMixFillConfig(),
+        fill_config=_ForwardFill(TaskType.TASK_MHC_INPUT_MIX),
         diagnostic_stage_name="MhcInputMix",
     )
     rms_norm = OperatorNode(
@@ -509,7 +296,7 @@ def build_mega_mhc_graph(
         split_value=token_tile,
         split_spec=SplitSpec(None, task_num_fn, [0]),
         tiling_position=18,
-        fill_config=_RmsNormFillConfig(2 * num_cube_cores),
+        fill_config=_ForwardFill(TaskType.TASK_RMS_NORM, wave_size=2 * num_cube_cores),
         diagnostic_stage_name="ShiftedRmsNorm",
     )
     mapping = OperatorNode(
@@ -521,10 +308,10 @@ def build_mega_mhc_graph(
         split_value=token_tile,
         split_spec=SplitSpec(None, task_num_fn, [0]),
         tiling_position=18,
-        fill_config=_MappingFillConfig(),
+        fill_config=_ForwardFill(TaskType.TASK_MHC_MAPPING),
         diagnostic_stage_name="MhcMapping/Sinkhorn",
     )
     graph = _assemble_forward_graph(
-        topology, post, norm_cast, projection_op, input_mix, rms_norm, mapping
+        partition, post, norm_cast, projection_op, input_mix, rms_norm, mapping
     )
-    return graph, topology
+    return graph, partition

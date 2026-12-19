@@ -74,14 +74,14 @@ def build_mega_mhc_grad_plan(
         Reusable backward plan bound to the requested shape and device.
     """
     token_tile = resolve_grad_token_tile(token_count, token_tile)
-    graph, topology = build_mega_mhc_grad_graph(
+    graph, partition = build_mega_mhc_grad_graph(
         token_count,
         hidden_size,
         token_tile,
         num_vector_cores=num_vector_cores,
     )
     runtime_config = build_runtime_config(
-        graph, topology, rank_id=0, num_cube_cores=num_cube_cores
+        graph, partition, rank_id=0, num_cube_cores=num_cube_cores
     )
     order_vector_tasks_by_stage(runtime_config)
     _validate_runtime_task_queues(runtime_config, runtime_config.event_capacity)

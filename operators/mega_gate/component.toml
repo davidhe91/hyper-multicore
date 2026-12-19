@@ -11,6 +11,7 @@ python = [
     "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py",
     "modules/__init__.py", "modules/_precision.py", "modules/mega_gate", "diagnostics",
     "scheduler/__init__.py", "scheduler/config.py", "scheduler/graph.py",
+    "scheduler/_core/__init__.py", "scheduler/_core/graph.py", "scheduler/_core/layout.py",
     "scheduler/runtime.py", "scheduler/worker_queues.py",
     "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/_checks.py",
 ]

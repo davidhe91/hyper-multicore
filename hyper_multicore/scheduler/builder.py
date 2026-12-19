@@ -16,18 +16,25 @@
 Standalone RuntimeConfig builder.
 
 build_runtime_config() is the generic framework entry point for converting a
-ComputeGraph + TaskSplitValue into a binary RuntimeConfigC.  It omits
+ComputeGraph and its partition into a binary RuntimeConfigC.  It omits
 graph-specific post-processing (add_terminate, revise_task_queue, etc.) — call
 build_config_for_rank() from a model's gen_runtime_data.py for full generation.
 """
 from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
 from hyper_multicore.scheduler.config import (
+    ATOMIC_ADD_VALUE_LEN,
+    EVENT_INVALID_ID,
     MIN_EVENT_CAPACITY,
+    TaskAiCoreType,
+    TaskDescC,
     RuntimeConfigC,
     TaskSplitValue,
     init_task_split_value,
 )
+from hyper_multicore.scheduler._core.graph import TilePartition
+from hyper_multicore.scheduler._core.writer import TaskSpan, compile_plan
 from hyper_multicore.scheduler.graph import ComputeGraph
+from hyper_multicore.scheduler.task_block import fill_task_block
 from hyper_multicore.scheduler.runtime import allocate_runtime_config
 
 
@@ -54,7 +61,47 @@ def allocate_graph_config(graph: ComputeGraph, tsv: TaskSplitValue,
     return config
 
 
-def build_runtime_config(graph: ComputeGraph, tsv: TaskSplitValue,
+def _write_span(cfg: RuntimeConfigC, span: TaskSpan) -> None:
+    """Lower a static batch to the existing descriptor format in one block."""
+    task = TaskDescC()
+    task.task_type = span.opcode
+    task.task_aicore_type = span.core
+    task.task_split_num = len(span.ids)
+    task.task_split_value = span.split_value
+    task.dependency_poll_interval_us = span.poll_interval_us
+    block = fill_task_block(cfg, span.ids.start, len(span.ids), task)
+    block["task_index"] = range(len(span.ids))
+    block["dependent_event"] = [EVENT_INVALID_ID if event is None else event for event in span.waits]
+    block["trigger_event"] = [EVENT_INVALID_ID if event is None else event for event in span.signals]
+
+
+def _build_tile_config(graph: ComputeGraph, cubes: int, capacity: int) -> RuntimeConfigC:
+    """Adapt component fills and preserve the single-group layout of the wire ABI."""
+    cube = TaskAiCoreType.TASK_AICORE_CUBE
+    vector = TaskAiCoreType.TASK_AICORE_VECTOR
+    plan = compile_plan(
+        graph, lambda node, writer: node.fill_config.fill(writer, node),
+        workers={cube: cubes, vector: 2 * cubes},
+        event_capacity=capacity - ATOMIC_ADD_VALUE_LEN + 1,
+    )
+    count = sum(len(span.ids) for span in plan.spans)
+    cfg = allocate_runtime_config(count + 1, capacity, 1, num_workers=2 * cubes)
+    cfg.task_validator = graph.task_validator
+    cfg.task_num = count
+    cfg.atomic_add_values[0] = 1
+    for span in plan.spans:
+        _write_span(cfg, span)
+    for event, threshold in plan.thresholds:
+        cfg.all_event_num_triggers[event] = threshold
+    queues = {cube: (0, cfg.cube_task_indices), vector: (1, cfg.vector_task_indices)}
+    for core, ids in plan.queues:
+        index, queue = queues[core]
+        cfg.task_index_num[index] = len(ids)
+        queue[:len(ids)] = ids
+    return cfg
+
+
+def build_runtime_config(graph: ComputeGraph, tsv: TaskSplitValue | TilePartition,
                          rank_id: int = 0,
                          num_cube_cores: int = DEFAULT_CORE_SPEC.num_cube_cores, *,
                          event_capacity: int = MIN_EVENT_CAPACITY) -> RuntimeConfigC:
@@ -63,7 +110,7 @@ def build_runtime_config(graph: ComputeGraph, tsv: TaskSplitValue,
 
     Args:
         graph: A fully-built ComputeGraph after propagate_splits() has been called.
-        tsv:   TaskSplitValue with TP/EP/seq topology.
+        tsv: Component tile partition or legacy distributed topology.
         rank_id: Target rank (written to tsv.rank_id before filling).
         num_cube_cores: Number of Cube workers.
         event_capacity: Resolved number of event slots for the graph.
@@ -71,6 +118,8 @@ def build_runtime_config(graph: ComputeGraph, tsv: TaskSplitValue,
     Returns:
         RuntimeConfigC ready to be serialized with serialize_runtime_config(cfg).
     """
+    if isinstance(tsv, TilePartition):
+        return _build_tile_config(graph, num_cube_cores, event_capacity)
     cfg = allocate_graph_config(graph, tsv, num_cube_cores, event_capacity=event_capacity)
     cfg.num_workers    = 2 * num_cube_cores
 

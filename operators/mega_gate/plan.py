@@ -38,6 +38,10 @@ def _project(root):
         sources = tomllib.load(stream)["sources"]
     overrides = {"__init__.py": HERE / "exports.py", "torch/ops.py": SOURCE / "torch/gate.py",
                  "torch/_checks.py": HERE / "checks.py"}
+    core = HERE.parents[1] / "sdk/src/hmc_sdk/core"
+    for name in sources["python"]:
+        if Path(name).parent == Path("scheduler/_core"):
+            overrides[name] = core / Path(name).name
     inputs = [*sources["python"], *sources["torch"], "torch/csrc/cached_op_api.h",
               "ops/runtime/aiv_pipeline_worker.h", "ops/runtime/cycle_trace_recorder.h",
               "ops/runtime/task_tensor_dump.h", "ops/runtime/runtime_config.hpp",

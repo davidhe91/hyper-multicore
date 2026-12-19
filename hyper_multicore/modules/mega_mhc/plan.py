@@ -64,7 +64,7 @@ def build_mega_mhc_plan(
         token_tile: Preferred token count per task.
     """
     token_tile = resolve_token_tile(token_count, token_tile, num_cube_cores)
-    graph, topology = build_mega_mhc_graph(
+    graph, partition = build_mega_mhc_graph(
         token_count,
         hidden_size,
         num_cube_cores,
@@ -72,7 +72,7 @@ def build_mega_mhc_plan(
     )
     runtime_config = build_runtime_config(
         graph,
-        topology,
+        partition,
         rank_id=0,
         num_cube_cores=num_cube_cores,
     )
