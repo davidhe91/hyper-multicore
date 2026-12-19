@@ -140,6 +140,41 @@ assert plan.thresholds == ((0, 3),)
 `finalize` 按同类核数和固定步长检查各队列能否推进，返回只读计划。无论检查成功或失败，该写入器都不能再次提交或修改。
 该检查适用于本地 FIFO 队列，不覆盖动态抢占、跨设备事件或通信可见性。
 
+## 仓外独立交付
+
+下列命令适用于本地计算、一个 Python 模块加载一个 C 接口共享库的组件。
+编译机需要组件的编译工具链，交付命令还需要 wheel。示例从 SDK 源目录开始，先激活 CANN。
+只执行自己信任的 `build.py`。多个组件在 plan 和 build 两步各自重复传入 `--component`。
+
+```bash
+python -m pip install '.[delivery]'
+work=$(mktemp -d)
+cp -R examples/scale "$work/my_op"
+cd "$work"
+hmc-sdk plan --component my_op --target arch35 --toolchain cann-9.2.0 --out plan.json
+hmc-sdk build --component my_op --plan plan.json --toolchain cann-9.2.0 --workdir build
+hmc-sdk package --workdir build --name acme_scale --version 1.0.0 --out dist
+hmc-sdk verify --product dist/acme_scale-*.whl --target arch35
+```
+
+- `plan` 只读清单和文件。工具链标识由调用者按实际环境填写。计划与 SDK、目标和源码摘要绑定。
+- `build` 要求新的仓外目录，重新解析清单后执行每个组件的 `build.py --target ARCH --output DIR`。
+  每个脚本作为唯一 Host 源声明，产出 `lib<组件名>.so`。每个组件声明一个顶层 Python 文件，
+  例如 `acme_scale.py` 将作为 `acme_scale/__init__.py` 部署，通过相对文件位置查找同目录库。
+- `package` 校验中间文件清单和 ELF 类型。只交付 Python 外观和共享库，构建对象、SDK 和头文件不进入包。
+  不同设备目标使用不同的发行版本或输出目录。生成的 Linux 平台标签不区分设备架构。
+- `verify` 校验设备目标、文件集合、RECORD 和摘要。它不执行组件，也不验证发布人身份。
+  模型环境需预装组件所用的框架、CANN 和驱动。在没有安装开发 SDK 的新环境中验证实际部署。
+
+```bash
+python -m pip install --no-deps dist/acme_scale-*.whl
+python -c 'from acme_scale import capacity; print(capacity())'
+```
+
+该交付路径仅适用于与 Python ABI 无关的 C 接口和本机 Linux 平台。
+带通信、独立框架扩展、额外运行资源或外部补丁的组件需要自己的提供方和适配器构建流程。
+设备数值验证仍需在目标机执行。下节也给出了直接使用组件脚本的方式。
+
 ## 仓外开发和部署 Scale
 
 [完整示例](examples/scale) 用同一份私有乘法原语实现 FP32 正向 `y = alpha * x` 和输入梯度

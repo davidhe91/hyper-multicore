@@ -18,3 +18,9 @@ testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 hmc_sdk = ["include/hmc_sdk/*.h", "include/hmc_sdk/runtime/*.h", "include/hmc_sdk/runtime/*.hpp"]
+
+[project.scripts]
+hmc-sdk = "hmc_sdk.build.cli:main"
+
+[project.optional-dependencies]
+delivery = ["wheel>=0.38"]
