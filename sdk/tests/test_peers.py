@@ -13,9 +13,12 @@
 # limitations under the License.
 # ============================================================================
 """Offline queue assignment without any device or SHMEM dependency."""
+from unittest.mock import Mock
+
 import pytest
 
 from hmc_sdk.providers.comm.peers import PeerWorkers, rank_order, validate_channel_owners
+from hmc_sdk.providers.comm.streams import PeerStreamBatch
 
 
 def test_relative_order_and_noncontiguous_workers():
@@ -47,3 +50,21 @@ def test_invalid_peer_bindings():
             PeerWorkers(0, 1, workers)
     with pytest.raises(ValueError):
         PeerWorkers(0, 1, (6,)).worker(-1, 0)
+
+
+def test_peer_streams_only_fence_active_lanes():
+    """A subsequent small transfer must not wait on unused lanes of a prior batch."""
+    pool = []
+    first = PeerStreamBatch(pool, 2, "ready", Mock)
+    assert not first.record_completion(Mock)
+    streams = [first.for_peer(peer) for peer in (3, 3, 1, 2)]
+    assert streams == [pool[0], pool[0], pool[1], pool[0]]
+    for event, lane in zip(first.record_completion(Mock), pool, strict=True):
+        lane.wait_event.assert_called_once_with("ready")
+        event.record.assert_called_once_with(lane)
+    second = PeerStreamBatch(pool, 2, "again", Mock)
+    assert second.for_peer(1) is pool[0]
+    event, = second.record_completion(Mock)
+    event.record.assert_called_once_with(pool[0])
+    assert len(pool) == 2
+    pool[1].wait_event.assert_called_once_with("ready")

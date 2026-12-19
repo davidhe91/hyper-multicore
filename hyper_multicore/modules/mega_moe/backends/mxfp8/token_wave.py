@@ -18,6 +18,7 @@ from ctypes import sizeof
 import struct
 
 from hyper_multicore.scheduler.config import RuntimeConfigC
+from hyper_multicore.scheduler.worker_queues import worker_tasks
 from hyper_multicore.tasks.gmm_mxfp8 import MX_GMM_TILES, MxGmmDescriptor
 
 from ...spec import MegaMoeSpec, token_wave_tile_capacity
@@ -74,9 +75,10 @@ def token_wave_dispatch_table(cfg, spec: MegaMoeSpec, dispatch_task: int, fragme
     words, runs = [], []
     experts = spec.local_experts
     dispatch_limit = dispatch_task + fragments * spec.num_experts
-    for queue in cfg.worker_queues[spec.num_cube_cores + 1::2]:
+    for worker in range(spec.num_cube_cores + 1, len(cfg.worker_queues), 2):
+        queue = cfg.worker_queues[worker]
         groups = [{} for _ in range(experts)]
-        indices = cfg.vector_task_indices[queue.begin:queue.end:queue.stride]
+        indices = worker_tasks(cfg, worker).tasks
         count = 0
         for tid in indices:
             if not dispatch_task <= tid < dispatch_limit:

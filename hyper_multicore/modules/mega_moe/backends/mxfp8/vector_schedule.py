@@ -20,7 +20,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from hyper_multicore.scheduler.worker_queues import (
-    MAX_READY_LOOKAHEAD, install_worker_queues, worker_queue_bounds,
+    MAX_READY_LOOKAHEAD, install_worker_queues, worker_tasks,
 )
 from ...spec import MegaMoeSpec
 from ...transport import TRANSPORT_TASKS, validate_peer_pairs, validate_transport_owners
@@ -52,12 +52,11 @@ def _worker_layout(cfg, cores):
     """Recover independent queue regions before changing local math placement."""
     cubes, vectors = [], []
     candidates, fifo = set(), set()
-    for worker, queue in enumerate(cfg.worker_queues):
-        indices = cfg.cube_task_indices if worker < cores else cfg.vector_task_indices
-        split, end = worker_queue_bounds(cfg, worker)
-        candidates.update(indices[split:end])
-        fifo.update(indices[end:queue.end])
-        (cubes if worker < cores else vectors).append(list(indices[queue.begin:queue.end:queue.stride]))
+    for worker in range(len(cfg.worker_queues)):
+        regions = worker_tasks(cfg, worker)
+        candidates.update(regions.candidates)
+        fifo.update(regions.fifo)
+        (cubes if worker < cores else vectors).append(regions.tasks)
     return cubes, vectors, candidates, fifo
 
 

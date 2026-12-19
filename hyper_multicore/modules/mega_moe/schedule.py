@@ -29,7 +29,7 @@ from hyper_multicore.experimental import (
 from hyper_multicore.scheduler.config import EVENT_INVALID_ID, EVENT_PAIR_FLAG, TaskAiCoreType, TaskType
 from hyper_multicore.scheduler.runtime import serialize_runtime_config
 from hyper_multicore.scheduler.worker_queues import (
-    EXPLICIT_QUEUE_LAYOUTS, MAX_READY_LOOKAHEAD, install_worker_queues, worker_queue_bounds,
+    EXPLICIT_QUEUE_LAYOUTS, MAX_READY_LOOKAHEAD, install_worker_queues, worker_tasks,
 )
 from .preset import BASE_PRESET
 from .spec import SharedBackwardStage, SharedForwardStage
@@ -461,17 +461,15 @@ def _describe_worker_queues(cfg, token_wave):
     for worker, queue in enumerate(cfg.worker_queues):
         if token_wave and queue.begin == queue.end and (worker < cubes or (worker - cubes) % 2 == 0):
             continue
-        indices = cfg.cube_task_indices if worker < cubes else cfg.vector_task_indices
-        tasks = [int(tid) for tid in indices[queue.begin:queue.end:queue.stride]]
+        tasks, candidates, fifo = worker_tasks(cfg, worker)
         entry = {'kind': 'aic' if worker < cubes else 'aiv',
                  'worker': worker if worker < cubes else worker - cubes,
                  'queue_ready_lookahead': queue.ready_depth, 'tasks': tasks}
-        split, fifo_begin = worker_queue_bounds(cfg, worker)
-        if split < fifo_begin:
-            entry['candidate_tasks'] = tasks[split - queue.begin:fifo_begin - queue.begin]
+        if candidates:
+            entry['candidate_tasks'] = candidates
             entry['candidate_ready_depth'] = cfg.worker_candidate_depths[worker] if cfg.worker_candidate_depths else 1
-        if fifo_begin < queue.end:
-            entry['fifo_candidate_tasks'] = tasks[fifo_begin - queue.begin:]
+        if fifo:
+            entry['fifo_candidate_tasks'] = fifo
         queues.append(entry)
     return queues
 

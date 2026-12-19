@@ -24,6 +24,7 @@ from hyper_multicore.tasks.utils import make_tensor_desc
 from ...transport import transport_queues
 from ...spec import MegaMoeSpec
 from .graph import MXFP8Runtime, build_mxfp8_runtime
+from .vector_schedule import task_ranges
 
 
 def _restore_columns(task, completion, scale):
@@ -78,12 +79,8 @@ def build_input_recompute_runtime(spec: MegaMoeSpec) -> MXFP8Runtime:
         # Reuse the unused row-scale output slot for the incoming Dispatch scale.
         slot = full.graph.get_op('quant_x').outputs[1].param_position
         scale = TensorSpec('received_scale', [spec.receive_capacity, spec.hidden_size // 64, 2], slot, dtype_size=1)
-    selected = []
-    offset = 0
-    for op in full.graph.topological_sort():
-        if op.name in ('dispatch', 'quant_x'):
-            selected.extend(full.config.all_tasks[index] for index in range(offset, offset + op.task_num))
-        offset += op.task_num
+    selected = [full.config.all_tasks[index] for name, ids in task_ranges(full.graph).items()
+                if name in ('dispatch', 'quant_x') for index in ids]
     completion = 1 + spec.num_experts + 4 * spec.local_experts
     communication, quantization = [], []
     for index, task in enumerate(selected):

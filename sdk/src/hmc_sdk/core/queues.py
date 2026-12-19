@@ -54,6 +54,24 @@ class Placement:
     fifo_begins: tuple[int, ...]
 
 
+class WorkerTasks(NamedTuple):
+    """Worker-local IDs with the original order and both priority regions."""
+
+    tasks: list[int]
+    candidates: list[int]
+    fifo: list[int]
+
+
+def read_queue(indices: Sequence[int], view: QueueView, split: int, fifo_begin: int) -> WorkerTasks:
+    """Read one queue from its shared array. Candidate bounds are absolute offsets."""
+    if not 0 <= view.begin <= split <= fifo_begin <= view.end <= len(indices) or view.stride <= 0:
+        raise ValueError("Invalid worker queue bounds")
+    if split != view.end and view.stride != 1:
+        raise ValueError("Candidate tasks require contiguous indices")
+    tasks = list(indices[view.begin:view.end:view.stride])
+    return WorkerTasks(tasks, tasks[split - view.begin:fifo_begin - view.begin], tasks[fifo_begin - view.begin:])
+
+
 def _uint32(value):
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < (1 << 32)
 

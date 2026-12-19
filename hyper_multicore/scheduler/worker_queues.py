@@ -18,8 +18,8 @@ import ctypes
 
 from hyper_multicore.scheduler._core.queues import (
     EXPLICIT_QUEUE_LAYOUT, EXPLICIT_QUEUE_LAYOUTS, FIFO_CANDIDATE_QUEUE_LAYOUT, MAX_READY_LOOKAHEAD,
-    PRIORITY_QUEUE_LAYOUT, RESCAN_WINDOW, SPLIT_QUEUE_LAYOUT, WAIT_HEAD, QueueView,
-    encode_queues, place_queues, place_vector_candidates, strided_views,
+    PRIORITY_QUEUE_LAYOUT, RESCAN_WINDOW, SPLIT_QUEUE_LAYOUT, WAIT_HEAD, QueueView, WorkerTasks,
+    encode_queues, place_queues, place_vector_candidates, read_queue, strided_views,
 )
 from hyper_multicore.scheduler._core.resources import CoreSpec
 from .config import RuntimeConfigC
@@ -28,7 +28,7 @@ __all__ = [
     "EXPLICIT_QUEUE_LAYOUT", "EXPLICIT_QUEUE_LAYOUTS", "FIFO_CANDIDATE_QUEUE_LAYOUT", "MAX_READY_LOOKAHEAD",
     "PRIORITY_QUEUE_LAYOUT", "RESCAN_WINDOW", "SPLIT_QUEUE_LAYOUT", "WAIT_HEAD", "WorkerQueueC",
     "install_strided_worker_queues", "install_worker_queues", "place_vector_candidates",
-    "serialize_worker_queues", "worker_queue_bounds",
+    "serialize_worker_queues", "worker_queue_bounds", "worker_tasks",
 ]
 
 
@@ -98,6 +98,13 @@ def worker_queue_bounds(cfg: RuntimeConfigC, worker: int) -> tuple[int, int]:
     split = cfg.worker_queue_splits[worker] if cfg.worker_queue_splits else end
     fifo_begin = cfg.worker_fifo_begins[worker] if cfg.worker_fifo_begins else end
     return split, fifo_begin
+
+
+def worker_tasks(cfg: RuntimeConfigC, worker: int) -> WorkerTasks:
+    """Decode the same task regions for queue transforms and schedule diagnostics."""
+    cubes = len(cfg.worker_queues) - cfg.num_workers
+    indices = cfg.cube_task_indices if worker < cubes else cfg.vector_task_indices
+    return read_queue(indices, cfg.worker_queues[worker], *worker_queue_bounds(cfg, worker))
 
 
 def serialize_worker_queues(cfg: RuntimeConfigC) -> bytes:

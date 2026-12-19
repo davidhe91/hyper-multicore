@@ -19,7 +19,7 @@ import pytest
 
 from hmc_sdk.core.queues import (
     EXPLICIT_QUEUE_LAYOUT, FIFO_CANDIDATE_QUEUE_LAYOUT, MAX_READY_LOOKAHEAD, SPLIT_QUEUE_LAYOUT,
-    encode_queues, place_queues, strided_views,
+    QueueView, encode_queues, place_queues, read_queue, strided_views,
 )
 from hmc_sdk.core.resources import CoreSpec
 
@@ -71,3 +71,21 @@ def test_invalid_unsigned_wire_fields_fail_before_packing(invalid):
     record, = strided_views(1, 1, 0, 5)
     with pytest.raises(ValueError, match="Invalid worker queue view"):
         encode_queues(CoreSpec(1, 1), (1, 1), (record, record._replace(**invalid)), layout=EXPLICIT_QUEUE_LAYOUT)
+
+
+def test_read_priority_regions_with_nonzero_origin():
+    """Window and FIFO positions are absolute even after another worker's tasks."""
+    view = QueueView(2, 7, 1, 1, 1, 3)
+    assert read_queue(range(10), view, 3, 5) == ([2, 3, 4, 5, 6], [3, 4], [5, 6])
+    for split, fifo in ((1, 2), (4, 3), (4, 8)):
+        with pytest.raises(ValueError, match="bounds"):
+            read_queue(range(10), view, split, fifo)
+
+
+def test_read_strided_primary_and_empty_worker():
+    """Strided owners cannot absorb a neighboring lane as a candidate."""
+    view = QueueView(1, 8, 1, 3, 1, 3)
+    assert read_queue(range(8), view, 8, 8) == ([1, 4, 7], [], [])
+    assert read_queue(range(8), view._replace(begin=8), 8, 8) == ([], [], [])
+    with pytest.raises(ValueError, match="contiguous"):
+        read_queue(range(8), view, 4, 8)

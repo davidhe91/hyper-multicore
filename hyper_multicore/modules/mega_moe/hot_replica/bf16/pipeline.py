@@ -27,6 +27,7 @@ from hyper_multicore import shmem
 from hyper_multicore.modules.mega_moe.route import _upload_route_tensor
 from hyper_multicore.scheduler.config import RuntimeConfigC
 from hyper_multicore.shmem._api import _put_sdma
+from hyper_multicore.shmem._comm.streams import PeerStreamBatch
 
 _LINE_WORDS = 16
 _LAUNCH_MAGIC = 0x4D4F4F4E45505752
@@ -210,17 +211,6 @@ class ReplicaPipeline:
         # have no weight reads or gradient producers.
         return tuple(w[:pool.local_experts + binding.placement.borrowed_capacity] for w in bank)
 
-    def _peer_transfer_stream(self, copies: dict[int, Any], peer: int, credit_ready: Any) -> Any:
-        """Reuse bounded per-bank transfer streams and wait once per lane for credits."""
-        if peer not in copies:
-            lane = len(copies) % self.pool.local_experts
-            if lane == len(self.streams):
-                self.streams.append(torch.npu.Stream(device=self.pool.device))
-            copies[peer] = self.streams[lane]
-            if len(copies) <= self.pool.local_experts:
-                copies[peer].wait_event(credit_ready)
-        return copies[peer]
-
     def _publish_weights(self, weights, binding, ready, rank_lines, backward):
         """Transfer live owner projections after the guest credits arrive."""
         pool = self.pool
@@ -238,7 +228,8 @@ class ReplicaPipeline:
         value = _words_tensor((self.epoch,), pool.device)[:4].view(torch.int32)
         credit_ready = torch.npu.Event()
         credit_ready.record(stream)
-        copies: dict[int, Any] = {}
+        copies = PeerStreamBatch(self.streams, pool.local_experts, credit_ready,
+                                 lambda: torch.npu.Stream(device=pool.device))
         order = (1, 0) if backward else (0, 1)
         bank = pool.leased_banks
         try:
@@ -248,7 +239,7 @@ class ReplicaPipeline:
                         bank[matrix][slot].copy_(weights[matrix][owner])
                         ready[matrix, slot, :1].fill_(self.epoch)
                     continue
-                copy_stream = self._peer_transfer_stream(copies, peer, credit_ready)
+                copy_stream = copies.for_peer(peer)
                 with torch.npu.stream(copy_stream):
                     value.record_stream(copy_stream)
                     for matrix in order:
@@ -257,21 +248,12 @@ class ReplicaPipeline:
                         _put_sdma(bank[matrix][slot], source, peer)
                         _put_sdma(ready[matrix, slot, :1], value, peer)
         finally:
-            binding.transfers = self._record_copy_completion(len(copies))
+            binding.transfers = copies.record_completion(torch.npu.Event)
         if backward:
             remote = sum(peer != pool.rank for peer, _, _ in owned)
             weight_bytes = sum(weight.numel() // weight.shape[0] * weight.element_size() for weight in weights)
             stats = pool.statistics
             stats["fused_backward_weight_bytes"] = stats.get("fused_backward_weight_bytes", 0) + remote * weight_bytes
-
-    def _record_copy_completion(self, peers: int) -> tuple:
-        """Record each active lane once after its last queued copy."""
-        events = []
-        for stream in self.streams[:min(peers, self.pool.local_experts)]:
-            done = torch.npu.Event()
-            done.record(stream)
-            events.append(done)
-        return tuple(events)
 
     def complete(self, binding: Any) -> None:
         """Keep local parameter lifetimes and bank reuse ordered with the peer copies."""

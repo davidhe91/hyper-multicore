@@ -21,7 +21,7 @@ from hyper_multicore.scheduler.config import TaskDescC, TaskType, event_pair
 from hyper_multicore.scheduler.graph import ComputeGraph
 from hyper_multicore.scheduler.runtime import allocate_runtime_config
 from hyper_multicore.scheduler.worker_queues import (
-    MAX_READY_LOOKAHEAD, install_worker_queues, place_vector_candidates, worker_queue_bounds,
+    MAX_READY_LOOKAHEAD, install_worker_queues, place_vector_candidates, worker_tasks,
 )
 from ...transport import validate_transport_owners
 from ...spec import MegaMoeSpec
@@ -205,15 +205,13 @@ def _schedule_replay_workers(cfg, old, spec, back_ranges, main_ids, ranges):
     shared_grad = back_ranges.get('shared_swiglu_grad_quant', range(0)) if spec.early_replay_quant_experts else range(0)
     candidate_depths = list(old.worker_candidate_depths)
     input_by_index = {cfg.all_tasks[tid].task_index: tid for tid in ranges['restore_input_dispatch']}
-    for worker, queue in enumerate(old.worker_queues):
-        indices = old.cube_task_indices if worker < spec.num_cube_cores else old.vector_task_indices
-        before = list(indices[queue.begin:queue.end:queue.stride])
+    for worker in range(len(old.worker_queues)):
+        before, window, fifo = worker_tasks(old, worker)
         tasks, replay_quant = _interleave_worker_replay(
             spec, worker, before, old, back_ranges, main_ids, ranges, input_by_index,
         )
-        split, fifo_begin = worker_queue_bounds(old, worker)
-        candidates.update(main_ids[tid] for tid in indices[split:fifo_begin])
-        for tid in indices[fifo_begin:queue.end]:
+        candidates.update(main_ids[tid] for tid in window)
+        for tid in fifo:
             if tid in shared_grad:
                 # Release shared dX before draining deferred X replay on AIV0.
                 candidates.add(main_ids[tid])
