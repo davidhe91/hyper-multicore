@@ -12,33 +12,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Component-independent contiguous/strided worker queues and ready contracts."""
-from collections import Counter
+"""Bridge device queue layouts and the product runtime image."""
 from collections.abc import Collection, Sequence
 import ctypes
-import struct
 
+from hyper_multicore.scheduler._core.queues import (
+    EXPLICIT_QUEUE_LAYOUT, EXPLICIT_QUEUE_LAYOUTS, FIFO_CANDIDATE_QUEUE_LAYOUT, MAX_READY_LOOKAHEAD,
+    PRIORITY_QUEUE_LAYOUT, RESCAN_WINDOW, SPLIT_QUEUE_LAYOUT, WAIT_HEAD, QueueView,
+    encode_queues, place_queues, place_vector_candidates, strided_views,
+)
+from hyper_multicore.scheduler._core.resources import CoreSpec
 from .config import RuntimeConfigC
 
-WAIT_HEAD = 0
-RESCAN_WINDOW = 1
-MAX_READY_LOOKAHEAD = 256
-EXPLICIT_QUEUE_LAYOUT = 2
-SPLIT_QUEUE_LAYOUT = 3
-PRIORITY_QUEUE_LAYOUT = 4
-FIFO_CANDIDATE_QUEUE_LAYOUT = 5
-EXPLICIT_QUEUE_LAYOUTS = (EXPLICIT_QUEUE_LAYOUT, SPLIT_QUEUE_LAYOUT, PRIORITY_QUEUE_LAYOUT, FIFO_CANDIDATE_QUEUE_LAYOUT)
+__all__ = [
+    "EXPLICIT_QUEUE_LAYOUT", "EXPLICIT_QUEUE_LAYOUTS", "FIFO_CANDIDATE_QUEUE_LAYOUT", "MAX_READY_LOOKAHEAD",
+    "PRIORITY_QUEUE_LAYOUT", "RESCAN_WINDOW", "SPLIT_QUEUE_LAYOUT", "WAIT_HEAD", "WorkerQueueC",
+    "install_strided_worker_queues", "install_worker_queues", "place_vector_candidates",
+    "serialize_worker_queues", "worker_queue_bounds",
+]
 
 
 class WorkerQueueC(ctypes.Structure):
     """A task-index view plus selection and waiting, independent of placement."""
-    _fields_ = [(name, ctypes.c_uint32) for name in (
-        "begin", "end", "ready_depth", "stride", "wait_mode", "poll_interval_us")]
+    _fields_ = [(name, ctypes.c_uint32) for name in QueueView._fields]
 
 
 def _attach(cfg, records, splits=(), candidate_depths=(), fifo_begins=()):
     """Attach the serialized worker-queue section to the runtime image."""
-    cfg.worker_queues = (WorkerQueueC * len(records))(*records)
+    cfg.worker_queues = (WorkerQueueC * len(records))(*(WorkerQueueC(*view) for view in records))
     cfg.worker_queue_splits = tuple(splits)
     cfg.worker_candidate_depths = tuple(candidate_depths)
     cfg.worker_fifo_begins = tuple(fifo_begins)
@@ -59,11 +60,8 @@ def install_strided_worker_queues(cfg: RuntimeConfigC, *, vector_ready_depth: in
     Cube queues remain FIFO. Selection does not implicitly enable any workers:
     this placement operation explicitly supplies the complete participant set.
     """
-    records = []
-    for count, workers, depth in ((cfg.task_index_num[0], cfg.num_workers // 2, 0),
-                                  (cfg.task_index_num[1], cfg.num_workers, vector_ready_depth)):
-        records.extend(WorkerQueueC(min(worker, count), count, depth, workers, WAIT_HEAD, 5)
-                       for worker in range(workers))
+    records = strided_views(cfg.task_index_num[0], cfg.num_workers // 2, 0, 5)
+    records += strided_views(cfg.task_index_num[1], cfg.num_workers, vector_ready_depth, 5)
     return _attach(cfg, records)
 
 
@@ -75,60 +73,23 @@ def install_worker_queues(cfg: RuntimeConfigC, cubes: list[list[int]], vectors: 
     """Place each executable task in its worker's queues while retaining templates by ID."""
     if cfg.num_workers % 2 or len(cubes) != cfg.num_workers // 2 or len(vectors) != cfg.num_workers:
         raise ValueError("Worker queues must match the runtime's AIC/AIV resources")
-    depths = [0] * len(vectors) if vector_ready_depths is None else vector_ready_depths
-    if len(depths) != len(vectors):
-        raise ValueError("One ready lookahead is required for each vector worker")
-    if candidate_depths and len(candidate_depths) != len(cubes) + len(vectors):
-        raise ValueError("One candidate depth is required for each worker")
+    original = (cfg.cube_task_indices[:cfg.task_index_num[0]], cfg.vector_task_indices[:cfg.task_index_num[1]])
+    placement = place_queues(
+        CoreSpec(len(cubes), len(vectors)), original, cubes, vectors, poll_interval_us=10,
+        cube_ready_depth=cube_ready_depth, vector_ready_depths=vector_ready_depths,
+        candidate_tasks=candidate_tasks, candidate_depths=candidate_depths,
+        fifo_candidates=fifo_candidates, template_tasks=template_tasks,
+    )
     result = type(cfg)()
     ctypes.memmove(ctypes.addressof(result), ctypes.addressof(cfg), ctypes.sizeof(cfg))
     result.__dict__.update(cfg.__dict__)
-    records, splits, fifo_begins = [], [], []
-    remaining_templates = set(template_tasks)
-    for kind, queues, indices, per_depths in (
-        (0, cubes, result.cube_task_indices, [cube_ready_depth] * len(cubes)),
-        (1, vectors, result.vector_task_indices, depths),
-    ):
-        old = indices[:cfg.task_index_num[kind]]
-        excluded = remaining_templates.intersection(old)
-        remaining_templates.difference_update(excluded)
-        flat = [task for queue in queues for task in queue]
-        if Counter(flat) != Counter(task for task in old if task not in excluded) or len(flat) != len(set(flat)):
-            raise ValueError("Worker queues must cover each non-template task exactly once")
-        result.task_index_num[kind] = len(flat)
-        begin = 0
-        for queue, depth in zip(queues, per_depths):
-            if not isinstance(depth, int) or isinstance(depth, bool) or not 0 <= depth <= MAX_READY_LOOKAHEAD:
-                raise ValueError("Worker ready lookahead must be an integer in [0, 256]")
-            if candidate_tasks or fifo_candidates:
-                primary, candidates, fifo = [], [], []
-                for task in queue:
-                    if task in candidate_tasks:
-                        candidates.append(task)
-                    elif task in fifo_candidates:
-                        fifo.append(task)
-                    else:
-                        primary.append(task)
-                split = begin + len(primary)
-                splits.append(split)
-                fifo_begins.append(split + len(candidates))
-                queue = primary + candidates + fifo
-            end = begin + len(queue)
-            for position, task in enumerate(queue, begin):
-                indices[position] = task
-            records.append(WorkerQueueC(begin, end, depth, 1, RESCAN_WINDOW, 10))
-            begin = end
-    if remaining_templates:
-        raise ValueError("Template tasks must belong to the original work")
+    for kind, (indices, tasks) in enumerate(((result.cube_task_indices, placement.cube_indices),
+                                             (result.vector_task_indices, placement.vector_indices))):
+        result.task_index_num[kind] = len(tasks)
+        indices[:len(tasks)] = tasks
     if template_tasks:
         result.template_task_ids = frozenset(template_tasks)
-    if (sum(fifo - split for split, fifo in zip(splits, fifo_begins)) != len(candidate_tasks)
-            or sum(record.end - fifo for record, fifo in zip(records, fifo_begins)) != len(fifo_candidates)):
-        raise ValueError("Worker queues must cover every candidate task exactly once")
-    priority_depths = ()
-    if candidate_tasks and (fifo_candidates or any(depth != 1 for depth in candidate_depths)):
-        priority_depths = candidate_depths or (1,) * len(records)
-    return _attach(result, records, splits, priority_depths, fifo_begins if fifo_candidates else ())
+    return _attach(result, placement.records, placement.splits, placement.candidate_depths, placement.fifo_begins)
 
 
 def worker_queue_bounds(cfg: RuntimeConfigC, worker: int) -> tuple[int, int]:
@@ -139,65 +100,15 @@ def worker_queue_bounds(cfg: RuntimeConfigC, worker: int) -> tuple[int, int]:
     return split, fifo_begin
 
 
-def place_vector_candidates(
-    vectors: list[list[int]], source: int, target: int, tasks: Sequence[int],
-    candidates: set[int], *, first: bool = False,
-) -> None:
-    """Transfer candidate IDs between Vector owners without moving their transport work."""
-    selected = set(tasks)
-    if source == target or len(selected) != len(tasks) or not selected.issubset(vectors[source]):
-        raise ValueError("Vector candidates must move exactly once from their current owner")
-    vectors[source][:] = [task for task in vectors[source] if task not in selected]
-    if first:
-        vectors[target][:0] = tasks
-    else:
-        vectors[target].extend(tasks)
-    candidates.update(selected)
-
-
-def _validate_queue_views(cfg: RuntimeConfigC, records, cubes: int) -> None:
-    """Require disjoint queue views covering all runtime task indices."""
-    for kind, group in ((0, records[:cubes]), (1, records[cubes:])):
-        count = cfg.task_index_num[kind]
-        positions = []
-        for record in group:
-            if (record.end > count or record.begin > record.end or not record.stride
-                    or record.ready_depth > MAX_READY_LOOKAHEAD or record.wait_mode not in (WAIT_HEAD, RESCAN_WINDOW)
-                    or (record.wait_mode == RESCAN_WINDOW and not record.poll_interval_us)):
-                raise ValueError("Invalid worker queue view or ready/wait policy")
-            positions.extend(range(record.begin, record.end, record.stride))
-        if len(positions) != count or set(positions) != set(range(count)):
-            raise ValueError("Worker queues must cover every original index exactly once")
-
-
 def serialize_worker_queues(cfg: RuntimeConfigC) -> bytes:
-    """Validate complete unique index coverage before serializing the queue table."""
-    records = cfg.worker_queues
+    """Revalidate the current mutable runtime image before serialization."""
     cubes = cfg.num_workers // 2
-    if cfg.num_workers % 2 or len(records) != cubes + cfg.num_workers:
+    if cfg.num_workers % 2 or len(cfg.worker_queues) != cubes + cfg.num_workers:
         raise ValueError("Worker queue count does not match runtime resources")
-    _validate_queue_views(cfg, records, cubes)
-    data = bytes(records)
-    if cfg.queue_layout >= SPLIT_QUEUE_LAYOUT:
-        splits = cfg.worker_queue_splits
-        if len(splits) != len(records):
-            raise ValueError("One queue split is required for each worker")
-        for record, split in zip(records, splits):
-            if not record.begin <= split <= record.end:
-                raise ValueError("Queue split must be within the worker queue")
-            if split < record.end and (record.stride != 1 or record.wait_mode != RESCAN_WINDOW):
-                raise ValueError("Candidate tasks require contiguous indices and periodic rescan")
-        data += struct.pack(f"<{len(splits)}I", *splits)
-    if cfg.queue_layout >= PRIORITY_QUEUE_LAYOUT:
-        depths = cfg.worker_candidate_depths
-        if len(depths) != len(records) or any(not 1 <= depth <= MAX_READY_LOOKAHEAD for depth in depths):
-            raise ValueError("One valid candidate depth is required for each worker")
-        data += struct.pack(f"<{len(depths)}I", *depths)
-    if cfg.queue_layout == FIFO_CANDIDATE_QUEUE_LAYOUT:
-        fifo_begins = cfg.worker_fifo_begins
-        if len(fifo_begins) != len(records) or any(
-            not split <= fifo <= record.end for record, split, fifo in zip(records, splits, fifo_begins)
-        ):
-            raise ValueError("Candidate FIFO must be within the candidate queue")
-        data += struct.pack(f"<{len(fifo_begins)}I", *fifo_begins)
-    return data
+    views = tuple(QueueView(record.begin, record.end, record.ready_depth, record.stride,
+                            record.wait_mode, record.poll_interval_us) for record in cfg.worker_queues)
+    return encode_queues(
+        CoreSpec(cubes, cfg.num_workers), (cfg.task_index_num[0], cfg.task_index_num[1]), views,
+        layout=cfg.queue_layout, splits=cfg.worker_queue_splits, depths=cfg.worker_candidate_depths,
+        fifo_begins=cfg.worker_fifo_begins,
+    )

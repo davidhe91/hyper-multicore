@@ -37,12 +37,21 @@ def test_exported_sdk_has_no_parent_imports_or_writes(tmp_path, scale_root):
     script = """
 import sys
 from hmc_sdk import Provider, load_component, resolve
+from hmc_sdk.build import include_dir
+from hmc_sdk.build.dispatch import bind_dispatch
 from hmc_sdk.core.graph import TilePartition
+from hmc_sdk.core.queues import strided_views
+from hmc_sdk.core.resources import CoreSpec
 from hmc_sdk.core.writer import PlanWriter
 writer = PlanWriter({2: 2}, 2, 1)
 writer.emit(2, 101, TilePartition(33, 32).count, 32, signals=0)
 assert writer.finalize().thresholds == ((0, 2),)
 scale = load_component(sys.argv[1])
+assert (include_dir() / "hmc_sdk/local_tiles.h").is_file()
+assert len(strided_views(2, CoreSpec(1, 2).num_vector_cores, 0, 5)) == 2
+table = bind_dispatch(scale, "scale", "arch35", {"plan.lower_rows": lambda t, w, n: w.emit(2, t.local_id, n, 32)})
+compiled = table.compile([(101, 2)], workers={2: 2}, task_capacity=2)
+assert "impl.ScaleRows(task)" in table.device_header(compiled)
 core = Provider("core", "1", "1" * 64, ("arch35",))
 plan = resolve([scale], ["arch35"], lock=[core])
 assert plan.host_entries == ("AcmeScale",)

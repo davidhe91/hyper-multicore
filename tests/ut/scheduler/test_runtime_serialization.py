@@ -219,14 +219,19 @@ class TestRuntimeCppReader(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="hp-runtime-reader-") as directory:
             library = Path(directory) / "runtime_reader.so"
             (Path(directory) / "kernel_operator.h").write_text("#pragma once\n", encoding="utf-8")
+            (Path(directory) / "shmem.h").write_text("#pragma once\n", encoding="utf-8")
             # CI unpacks tests separately from the installed package and its headers.
             include_root = Path(hyper_multicore.__file__).resolve().parent.parent
             subprocess.run([
                 compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
-                "-I", directory, "-I", str(include_root),
+                "-I", directory, "-I", str(include_root), "-I", str(include_root / "hyper_multicore/ops"),
                 str(Path(__file__).with_name("runtime_reader.cpp")), "-o", str(library),
             ], check=True)
             cls.reader = ctypes.CDLL(str(library))
+        cls.reader.valid_program_storage.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
+        cls.reader.valid_program_storage.restype = ctypes.c_bool
+        cls.reader.worker_publishes.argtypes = [ctypes.c_uint32]
+        cls.reader.worker_publishes.restype = ctypes.c_bool
         cls.reader.valid_runtime.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
         cls.reader.valid_runtime.restype = ctypes.c_bool
         cls.reader.valid_ready_runtime.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32]
@@ -331,6 +336,26 @@ class TestRuntimeCppReader(unittest.TestCase):
 
     @arg_mark(plat_marks=["cpu_linux", "cpu_macos"], level_mark="level0",
               card_mark="allcards", essential_mark="essential")
+    def test_program_storage_and_completion_ownership(self) -> None:
+        """Exercise production readers and the distributed completion predicate."""
+        image = serialize_runtime_config(allocate_runtime_config(17, local_experts=3))
+        runtime = ctypes.create_string_buffer(image)
+        tiling = (ctypes.c_uint64 * 11)()
+        tiling[9], tiling[10] = len(image), 4096
+        self.assertTrue(self.reader.valid_program_storage(runtime, tiling, False))
+        self.assertFalse(self.reader.valid_program_storage(runtime, tiling, True))
+        tiling[9] -= 1
+        tiling[1], tiling[2], tiling[6], tiling[7] = 2, 6, len(image), 4096
+        self.assertFalse(self.reader.valid_program_storage(runtime, tiling, False))
+        self.assertTrue(self.reader.valid_program_storage(runtime, tiling, True))
+        for slot, bad_value in ((1, 0), (2, 4), (6, len(image) - 1), (7, 4095)):
+            good = tiling[slot]
+            tiling[slot] = bad_value
+            self.assertFalse(self.reader.valid_program_storage(runtime, tiling, True))
+            tiling[slot] = good
+        for task_type in TaskType:
+            self.assertEqual(self.reader.worker_publishes(task_type), task_type != TaskType.TASK_SHMEM_PUT_MEM_SIGNAL)
+
     def test_launch_bounds_preserve_native_tiling_and_use_real_storage(self) -> None:
         """Feature: Graph-owned runtime storage validation.
 

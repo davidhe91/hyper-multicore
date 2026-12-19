@@ -20,11 +20,11 @@ from hyper_multicore.modules.mega_moe.numerics import (
     MegaMoeNumericsOptions, SiTUGLUParameters, SwiGLUParameters,
 )
 from hyper_multicore.modules.mega_moe.recompute import MegaMoeRecomputeOptions
-from hyper_multicore.diagnostics import (
-    MegaKernelDiagnostics, prepare_mega_kernel_diagnostics, validate_mega_kernel_diagnostic_contract,
-)
 
 if TYPE_CHECKING:
+    from hyper_multicore.diagnostics import (
+        MegaKernelDiagnostics, prepare_mega_kernel_diagnostics, validate_mega_kernel_diagnostic_contract,
+    )
     from hyper_multicore.modules.mega_gate.module import MegaGate
     from hyper_multicore.modules.mega_mhc.module import MegaMhc
     from hyper_multicore.modules.mega_moe.module import MegaMoeExperts
@@ -39,7 +39,11 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:  # pylint: disable=invalid-name
     """Load optional multicore modules only when their API is requested."""
-    if name == "MegaMhc":
+    if name in {"MegaKernelDiagnostics", "prepare_mega_kernel_diagnostics",
+                "validate_mega_kernel_diagnostic_contract"}:
+        from hyper_multicore import diagnostics  # pylint: disable=import-outside-toplevel
+        value = getattr(diagnostics, name)
+    elif name == "MegaMhc":
         from hyper_multicore.modules.mega_mhc.module import (  # pylint: disable=import-outside-toplevel
             MegaMhc as value,
         )

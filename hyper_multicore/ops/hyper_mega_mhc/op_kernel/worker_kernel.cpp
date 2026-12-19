@@ -10,7 +10,7 @@
 #include "mhc_post/mhc_post_arch22.h"
 #include "mhc_pre_sinkhorn/mhc_pre_sinkhorn_m_split_core.h"
 #include "rms_norm/rms_norm.h"
-#include "runtime/worker_kernel.h"
+#include "runtime/program_worker.h"
 
 // Standalone source analysis lacks CANN headers; mirror their device-side macros.
 // Keep the vendor definitions whenever present, including the CPU-debug variants.
@@ -23,8 +23,7 @@
 
 using MhcPreSinkhorn::MhcPreSinkhornStage1;
 using MhcPreSinkhorn::MhcPreSinkhornStage2;
-using MulticoreRuntime::KernelWorkerBase;
-using MulticoreRuntime::RuntimeStorageBoundsPolicy;
+using MulticoreRuntime::ProgramWorkerBase;
 using MulticoreRuntime::TaskDesc;
 using MulticoreRuntime::TaskType;
 using MulticoreRuntime::VectorWorkerPolicy;
@@ -80,7 +79,7 @@ __aicore__ inline CacheAddresses ResolveCacheAddresses(GM_ADDR *inputList) {
 }  // namespace
 
 class KernelWorker
-    : public KernelWorkerBase<KernelWorker, VectorWorkerPolicy::ALL, RuntimeStorageBoundsPolicy::GRAPH_OWNED> {
+    : public ProgramWorkerBase<KernelWorker, VectorWorkerPolicy::ALL> {
  public:
   // Custom input_list layout assembled by hyper_mega_mhc.cpp.
   static constexpr uint32_t TILING_IDX = 24;

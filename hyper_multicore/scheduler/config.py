@@ -210,7 +210,7 @@ class EventDescC(ctypes.Structure):
 EVENT_PAIR_FLAG = 1 << 31
 
 
-def event_pair(cfg, slot: int, first: int, second: int) -> int:
+def event_pair(cfg: "RuntimeConfigC", slot: int, first: int, second: int) -> int:
     """Bind two independent counter prerequisites without adding a relay task."""
     pair = cfg.all_events[slot]
     pair.first_event, pair.second_event = first, second
@@ -358,6 +358,16 @@ class TaskSplitValue:
         """Total number of events needed for the schedule."""
         e = self.single_rank_expert_num
         return 1 + self.all_expert_num + e + e + e
+
+    @property
+    def group_count(self) -> int:
+        """Return the number of group-list entries required by each worker."""
+        return self.single_rank_expert_num
+
+    def prepare_rank(self, rank_id: int) -> None:
+        """Start a rank-local fill without retaining counters from a previous rank."""
+        init_task_split_value(self)
+        self.rank_id = rank_id
 
     # ── Runtime counters (reset by init_task_split_value per rank) ────────────
     rank_id:              int = 0

@@ -14,24 +14,7 @@
 # ============================================================================
 """Core specifications and Device resource queries."""
 
-from dataclasses import dataclass
-
-
-@dataclass(frozen=True)
-class CoreSpec:
-    """Cube and Vector core counts."""
-
-    num_cube_cores: int
-    num_vector_cores: int
-
-    def __post_init__(self) -> None:
-        for name in ("num_cube_cores", "num_vector_cores"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"{name} must be an integer, got {value!r}")
-            if value <= 0:
-                raise ValueError(f"{name} must be positive, got {value!r}")
-
+from hyper_multicore.scheduler._core.resources import CoreSpec
 
 DEFAULT_CORE_SPEC = CoreSpec(num_cube_cores=24, num_vector_cores=48)
 

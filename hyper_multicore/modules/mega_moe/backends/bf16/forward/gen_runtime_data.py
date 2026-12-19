@@ -45,18 +45,17 @@ from hyper_multicore.modules.mega_moe.backends.bf16.forward.tiling_tables import
     get_up_proj_tiling_bytes,
 )
 from hyper_multicore.modules.mega_moe.spec import expert_event_layout
-from hyper_multicore.scheduler.builder import allocate_graph_config
+from hyper_multicore.scheduler.builder import build_runtime_config
 from hyper_multicore.scheduler.config import (
     RuntimeConfigC,
     TaskSplitValue,
     configure_ready_handshake,
     event_workspace_bytes,
-    init_task_split_value,
     validate_runtime_config,
 )
 from hyper_multicore.scheduler.graph import ComputeGraph
 from hyper_multicore.scheduler.runtime import serialize_runtime_config
-from hyper_multicore.scheduler.scheduler import revise_task_queue
+from hyper_multicore.modules.mega_moe.rank_queues import revise_task_queue
 from hyper_multicore.tasks.utils import add_dynamic_data, add_terminate
 
 
@@ -107,19 +106,7 @@ def build_config_for_rank(graph: ComputeGraph, tsv: TaskSplitValue, rank_id: int
         Validated runtime image including transport handshakes and profiler metadata.
     """
     event_capacity, _ = expert_event_layout(tsv.all_expert_num, tsv.ep)
-    cfg = allocate_graph_config(graph, tsv, num_cube_cores, event_capacity=event_capacity)
-    cfg.num_workers    = 2 * num_cube_cores   # A 1:2 mixed launch uses two AIVs per Cube.
-
-    init_task_split_value(tsv)
-    tsv.rank_id = rank_id   # C++ forward never sets rank_id; all ranks use default 0
-
-    # Fill tasks in topological order
-    for op in graph.topological_sort():
-        op.fill_config.fill(cfg, op, tsv)
-
-    # task_num_all = sum of all op tasks (no +1 for terminate)
-    task_num_all = sum(op.task_num for op in graph.topological_sort())
-
+    cfg = build_runtime_config(graph, tsv, rank_id, num_cube_cores, event_capacity=event_capacity)
     dispatch_op = graph.get_op("dispatch")
     activation_op = graph.get_op("activation")
     combine_op  = graph.get_op("combine")
@@ -127,8 +114,6 @@ def build_config_for_rank(graph: ComputeGraph, tsv: TaskSplitValue, rank_id: int
     revise_task_queue(cfg, tsv, dispatch_op.task_num, activation_op.task_num, combine_op.task_num)
     add_dynamic_data(cfg, tsv, dynamic_input_position=6)
 
-    cfg.task_num = task_num_all
-    cfg.atomic_add_values[0] = 1
     configure_ready_handshake(cfg, tsv)
     validate_runtime_config(cfg, tsv, num_cube_cores)
     return cfg

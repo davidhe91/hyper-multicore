@@ -10,6 +10,11 @@ struct InvocationProtocol {
   static constexpr uint32_t CUBE_DEPENDENCY_POLL_INTERVAL_US = 10;
   static constexpr uint32_t VECTOR_DEPENDENCY_POLL_INTERVAL_US = 30;
 
+  // PUT publishes its own remote credit. A second local trigger would double count it.
+  __aicore__ static inline bool WorkerPublishes(MulticoreRuntime::TaskType task) {
+    return task != MulticoreRuntime::TaskType::TASK_SHMEM_PUT_MEM_SIGNAL;
+  }
+
 #if !defined(__DAV_CUBE__) && !defined(__DAV_C220_CUBE__)
   // A failed local preflight must join the same generation without an expert graph.
   __aicore__ static inline int32_t Handshake(__gm__ int32_t *ready, int64_t ep, int64_t rank) {

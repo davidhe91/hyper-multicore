@@ -20,6 +20,8 @@ ComputeGraph and its partition into a binary RuntimeConfigC.  It omits
 graph-specific post-processing (add_terminate, revise_task_queue, etc.) — call
 build_config_for_rank() from a model's gen_runtime_data.py for full generation.
 """
+from typing import Protocol
+
 from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
 from hyper_multicore.scheduler.config import (
     ATOMIC_ADD_VALUE_LEN,
@@ -28,8 +30,6 @@ from hyper_multicore.scheduler.config import (
     TaskAiCoreType,
     TaskDescC,
     RuntimeConfigC,
-    TaskSplitValue,
-    init_task_split_value,
 )
 from hyper_multicore.scheduler._core.graph import TilePartition
 from hyper_multicore.scheduler._core.writer import TaskSpan, compile_plan
@@ -38,7 +38,18 @@ from hyper_multicore.scheduler.task_block import fill_task_block
 from hyper_multicore.scheduler.runtime import allocate_runtime_config
 
 
-def allocate_graph_config(graph: ComputeGraph, tsv: TaskSplitValue,
+class RankPartition(Protocol):
+    """Component-owned fill state for graphs using a per-rank task builder."""
+
+    @property
+    def group_count(self) -> int:
+        """Number of group-list entries reserved per worker."""
+
+    def prepare_rank(self, rank_id: int) -> None:
+        """Initialize all counters for the target rank."""
+
+
+def allocate_graph_config(graph: ComputeGraph, tsv: RankPartition,
                           num_cube_cores: int = DEFAULT_CORE_SPEC.num_cube_cores, *,
                           event_capacity: int = MIN_EVENT_CAPACITY) -> RuntimeConfigC:
     """Allocate graph tasks plus the terminal before any fill operation.
@@ -54,7 +65,7 @@ def allocate_graph_config(graph: ComputeGraph, tsv: TaskSplitValue,
     """
     required = 1 + sum(op.task_num for op in graph.topological_sort())
     config = allocate_runtime_config(
-        required, event_capacity, tsv.single_rank_expert_num,
+        required, event_capacity, tsv.group_count,
         num_workers=2 * num_cube_cores,
     )
     config.task_validator = graph.task_validator
@@ -101,7 +112,7 @@ def _build_tile_config(graph: ComputeGraph, cubes: int, capacity: int) -> Runtim
     return cfg
 
 
-def build_runtime_config(graph: ComputeGraph, tsv: TaskSplitValue | TilePartition,
+def build_runtime_config(graph: ComputeGraph, tsv: RankPartition | TilePartition,
                          rank_id: int = 0,
                          num_cube_cores: int = DEFAULT_CORE_SPEC.num_cube_cores, *,
                          event_capacity: int = MIN_EVENT_CAPACITY) -> RuntimeConfigC:
@@ -121,14 +132,11 @@ def build_runtime_config(graph: ComputeGraph, tsv: TaskSplitValue | TilePartitio
     if isinstance(tsv, TilePartition):
         return _build_tile_config(graph, num_cube_cores, event_capacity)
     cfg = allocate_graph_config(graph, tsv, num_cube_cores, event_capacity=event_capacity)
-    cfg.num_workers    = 2 * num_cube_cores
-
-    init_task_split_value(tsv)
-    tsv.rank_id = rank_id
-
-    for op in graph.topological_sort():
+    tsv.prepare_rank(rank_id)
+    nodes = graph.topological_sort()
+    for op in nodes:
         op.fill_config.fill(cfg, op, tsv)
 
-    cfg.task_num = sum(op.task_num for op in graph.topological_sort())
+    cfg.task_num = sum(op.task_num for op in nodes)
     cfg.atomic_add_values[0] = 1
     return cfg

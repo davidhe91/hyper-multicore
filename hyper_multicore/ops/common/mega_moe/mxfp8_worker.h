@@ -6,8 +6,9 @@
 #include "common/mega_moe/contracts/mx_gmm_descriptor.h"
 #include "common/mega_moe/contracts/mx_launch_descriptor.h"
 #include "common/mega_moe/contracts/mx_byte_tensor_list.h"
-#include "runtime/worker_kernel.h"
+#include "runtime/program_worker.h"
 #include "common/mega_moe/invocation_protocol.h"
+#include "common/mega_moe/runtime_reader.h"
 #include "common/mega_moe/transport_task.h"
 #ifdef __DAV_CUBE__
 #include "common/mega_moe/adapters/arch35/gmm/mxfp8_worker.h"
@@ -29,8 +30,8 @@
 #include "common/mega_moe/mx_token_wave_state.h"
 
 namespace MulticoreRuntime {
-class MxTaskWorker : public KernelWorkerBase<MxTaskWorker, VectorWorkerPolicy::ALL,
-                                           RuntimeStorageBoundsPolicy::NATIVE_TILING,
+class MxTaskWorker : public ProgramWorkerBase<MxTaskWorker, VectorWorkerPolicy::ALL,
+                                           MulticoreMoE::RuntimeReader,
                                            MulticoreMoE::InvocationProtocol> {
  public:
   static constexpr uint32_t EVENT_IDX = MulticoreMx::MX_BUFFER_LIMIT + 1;

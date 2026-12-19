@@ -19,8 +19,9 @@
 #include "common/mega_moe/activation.h"
 #include "grouped_matmul/grouped_matmul.cpp"
 #include "put_mem_signal/put_mem_signal_kernel.cpp"
-#include "runtime/worker_kernel.h"
+#include "runtime/program_worker.h"
 #include "common/mega_moe/invocation_protocol.h"
+#include "common/mega_moe/runtime_reader.h"
 #include "common/mega_moe/transport.h"
 #include "common/mega_moe/transport_task.h"
 #if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510 && defined(__DAV_CUBE__)
@@ -34,8 +35,8 @@ using namespace AscendC;
 
 namespace MulticoreRuntime {
 
-class KernelWorker : public KernelWorkerBase<KernelWorker, VectorWorkerPolicy::LEGACY_ODD,
-                                              RuntimeStorageBoundsPolicy::NATIVE_TILING,
+class KernelWorker : public ProgramWorkerBase<KernelWorker, VectorWorkerPolicy::LEGACY_ODD,
+                                              MulticoreMoE::RuntimeReader,
                                               MulticoreMoE::InvocationProtocol> {
  public:
   // input_list layout for hyper_mega_moe (forward):

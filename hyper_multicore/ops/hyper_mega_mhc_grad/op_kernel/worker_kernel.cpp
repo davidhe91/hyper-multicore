@@ -11,7 +11,7 @@
 #define ZERO HP_RMS_NORM_GRAD_ZERO
 #include "rms_norm_grad/rms_norm_grad_split_n_high_precision.h"
 #undef ZERO
-#include "runtime/worker_kernel.h"
+#include "runtime/program_worker.h"
 
 // Standalone source analysis lacks CANN headers; mirror their device-side macros.
 // Keep the vendor definitions whenever present, including the CPU-debug variants.
@@ -22,9 +22,8 @@
 #define ASCEND_IS_AIC constexpr(g_coreType == AscendC::AIC)
 #endif
 
-using MulticoreRuntime::KernelWorkerBase;
+using MulticoreRuntime::ProgramWorkerBase;
 using MulticoreRuntime::RuntimeLaunchTiling;
-using MulticoreRuntime::RuntimeStorageBoundsPolicy;
 using MulticoreRuntime::TaskDesc;
 using MulticoreRuntime::TaskType;
 using MulticoreRuntime::VectorWorkerPolicy;
@@ -142,7 +141,7 @@ __aicore__ inline MhcPostBackwardTilingDataArch22 MakePostGradTiling(
 }  // namespace
 
 class KernelWorker
-    : public KernelWorkerBase<KernelWorker, VectorWorkerPolicy::ALL, RuntimeStorageBoundsPolicy::GRAPH_OWNED> {
+    : public ProgramWorkerBase<KernelWorker, VectorWorkerPolicy::ALL> {
  public:
   static constexpr uint32_t TILING_IDX = 34;
   static constexpr uint32_t EVENT_IDX = 22;

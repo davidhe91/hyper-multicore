@@ -13,3 +13,9 @@
 # limitations under the License.
 # ============================================================================
 """Offline build planning without device or framework initialization."""
+from pathlib import Path
+
+
+def include_dir() -> Path:
+    """Return the installed SDK's device include root for a component build."""
+    return Path(__file__).resolve().parents[1] / "include"

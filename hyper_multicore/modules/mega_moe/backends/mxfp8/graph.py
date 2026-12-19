@@ -20,11 +20,11 @@ from typing import Any
 
 from hyper_multicore.modules.mega_moe.numerics import validate_mxfp8_activation
 from hyper_multicore.scheduler.config import (ATOMIC_ADD_VALUE_LEN, EVENT_INVALID_ID, TaskAiCoreType,
-    TaskDescC, TaskSplitValue, TaskType,
-    event_pair, init_task_split_value, configure_ready_handshake, validate_runtime_config)
+    RuntimeConfigC, TaskDescC, TaskSplitValue, TaskType,
+    event_pair, configure_ready_handshake, validate_runtime_config)
 from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType, TensorSpec, SplitSpec, TensorEffect
 from hyper_multicore.scheduler.runtime import allocate_runtime_config
-from hyper_multicore.scheduler.scheduler import revise_task_queue
+from hyper_multicore.modules.mega_moe.rank_queues import revise_task_queue
 from hyper_multicore.tasks.alltoall import AllToAllFillConfig, AllToAllType, ShmemTransferEngine, ShmemTransferOptions
 from hyper_multicore.tasks.gmm_mxfp8 import Mxfp8GmmFillConfig, serialize_mx_gmm_descriptors
 from hyper_multicore.tasks.quantization_mxfp8 import (MX_QUANT_TASK, MX_SWIGLU_TASK, MX_SWIGLU_GRAD_TASK,
@@ -87,7 +87,7 @@ def backward_replay_events(spec: MegaMoeSpec) -> tuple[int, int]:
     return dispatch_base, dispatch_base + spec.num_experts + spec.local_experts
 
 
-def bind_source_rows(spec, cfg, event, plan: MxRowPlan, tiles=0):
+def bind_source_rows(spec: MegaMoeSpec, cfg: RuntimeConfigC, event: int, plan: MxRowPlan, tiles: int = 0) -> None:
     """A dedicated Ready leader does not contribute to the source row events."""
     leader = (spec.dispatch_mode == 'push' or plan.route_event) and spec.ep_size > 1 and spec.num_cube_cores > 1
     workers = spec.num_cube_cores * (2 if plan.shared_x_event else 1) - int(leader)
@@ -96,7 +96,8 @@ def bind_source_rows(spec, cfg, event, plan: MxRowPlan, tiles=0):
         cfg.all_event_num_triggers[plan.shared_x_event + offset] = workers
 
 
-def replay_row_plan(spec, cfg, slot, ready):
+def replay_row_plan(spec: MegaMoeSpec, cfg: RuntimeConfigC, slot: int, ready: int) -> MxRowPlan:
+    """Reserve source packing credits for replay when the row data is not ready."""
     # Full shared replay already produced local row data. Only remote Pull still needs packing.
     if spec.recompute.shared == "full" and (spec.dispatch_mode == 'push' or spec.ep_size == 1):
         ready = 0
@@ -121,7 +122,8 @@ def _wave_replay_specs(spec, slot):
             for index, (name, shape, size) in enumerate(layout[:replay_operands(spec)], slot)}
 
 
-def declare_received_scale(dispatch, scale, mode):
+def declare_received_scale(dispatch: OperatorNode, scale: TensorSpec, mode: str) -> None:
+    """Describe whether the receive scale is written by the local or remote worker."""
     received = ('received_scale',)
     effect = TensorEffect(scale, writes=received if mode == 'pull' else (),
                           remote_writes=received if mode == 'push' else (),
@@ -178,9 +180,20 @@ def _set_dynamic_mx_buffers(result, spec, forward):
     result[payload].is_dynamic, result[payload].tensor_type = True, 1
 
 
+def _set_rank_metadata(result: dict[int, TensorSpec], spec: MegaMoeSpec, forward: bool) -> None:
+    """Size global routing metadata and the group lists owned by this rank."""
+    metadata = ([1, 3, 13, 14] if forward else [1, 3, 14, 15])
+    sizes = [4, 15] if forward else [4, 16]
+    for index in metadata + sizes:
+        result[index].shape = [spec.num_experts]
+        result[index].dtype_size = 4 if index in sizes else 8
+    for index in ([6, 10] if forward else [19]):
+        result[index].shape, result[index].dtype_size = [spec.local_experts], 8
+
+
 def _buffer_specs(spec: MegaMoeSpec, forward: bool) -> dict[int, TensorSpec]:
     """Define logical buffer positions for the selected MX graph direction."""
-    h, width, rows, experts = spec.hidden_size, spec.intermediate_size, spec.routed_slots, spec.local_experts
+    h, width, rows = spec.hidden_size, spec.intermediate_size, spec.routed_slots
     count = (27 if forward else 33) + (2 if spec.apply_probs_before_fc2 else 0)
     result = {index: TensorSpec(f'buffer_{index}', [rows, h], index, dtype_size=1) for index in range(count)}
     ordinary = ({0: h, 2: h, 7: 2 * width, 11: h, 12: h} if forward
@@ -190,13 +203,7 @@ def _buffer_specs(spec: MegaMoeSpec, forward: bool) -> dict[int, TensorSpec]:
     if not forward and spec.partial_weight_grad_dtype == "float32":
         for index in (6, 18):
             result[index].dtype_size = 4
-    metadata = ([1, 3, 13, 14] if forward else [1, 3, 14, 15])
-    sizes = [4, 15] if forward else [4, 16]
-    for index in metadata + sizes:
-        result[index].shape = [spec.num_experts]
-        result[index].dtype_size = 4 if index in sizes else 8
-    for index in ([6, 10] if forward else [19]):
-        result[index].shape, result[index].dtype_size = [experts], 8
+    _set_rank_metadata(result, spec, forward)
     _set_dynamic_mx_buffers(result, spec, forward)
     if spec.apply_probs_before_fc2:
         position, origin = probability_positions(forward)
@@ -640,8 +647,7 @@ def _allocate_mx_graph(graph, spec, values, routed_names, predecessors, restore_
         shared_events=len(shared_ops) + 1 + row_events if shared_tiles else 0,
     )
     cfg = allocate_runtime_config(task_count + 1, event_capacity, spec.local_experts, num_workers=2 * cubes)
-    init_task_split_value(values)
-    values.rank_id = spec.rank_id
+    values.prepare_rank(spec.rank_id)
     return (cfg, routed_ops, shared_ops, combine_path, weight_stages, cube_path, shared_tiles,
             shared_event_start, task_count, tile_rows, row_events)
 
@@ -718,6 +724,13 @@ def _restore_worker_count(spec, epilogue, overlap_weights):
     return spec.num_cube_cores * (2 if parallel else 1)
 
 
+def _routed_overlap(spec: MegaMoeSpec, forward: bool, wave_rows: int | None) -> tuple[bool, bool]:
+    """Choose weight-gradient overlap and activation replay before building the routed graph."""
+    overlap_weights = not forward and wave_rows is None and spec.prioritize_routed
+    independent_activation = not forward and spec.recompute.activation and (overlap_weights or wave_rows is not None)
+    return overlap_weights, independent_activation
+
+
 def build_mxfp8_runtime(
     spec: MegaMoeSpec, *, forward: bool, shared_tilings: SharedMatmulTilings | None = None,
     include_shared: bool = True, retain_backward: bool = True,
@@ -730,8 +743,7 @@ def build_mxfp8_runtime(
         _configure_routed_execution(spec, forward, wave_rows, retain_backward)
     )
     has_shared_expert = include_shared and spec.shared_intermediate_size is not None
-    overlap_weights = not forward and wave_rows is None and spec.prioritize_routed
-    independent_activation = not forward and spec.recompute.activation and (overlap_weights or wave_rows is not None)
+    overlap_weights, independent_activation = _routed_overlap(spec, forward, wave_rows)
     head_only = (spec.ready_depth or 0) <= 1
     # Keep routed descriptors before shared descriptors when both branches are ready.
     graph = ComputeGraph(prefer_insertion_order=has_shared_expert or wave_replay)

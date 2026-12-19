@@ -214,7 +214,7 @@ X 列量化仍需等待输入就绪，dW1 仍需等待列量化完成。
 
 BF16 离线生成路径还使用 RATR（Rank-Aware Tile Reordering），按目标 rank 交错排列 dispatch/combine
 传输任务，并按本地 rank 错开目标顺序。它调整队列索引，不改变数学计算，用于缓解多源并发写入同一 peer 造成的拥塞；当前实现见
-[revise_task_queue](../../hyper_multicore/scheduler/scheduler.py)。
+[revise_task_queue](../../hyper_multicore/modules/mega_moe/rank_queues.py)。
 
 MoE 跨 rank 的 source-ready/read-complete 协议由
 [组件调用协议](../../hyper_multicore/ops/common/mega_moe/invocation_protocol.h)持有；

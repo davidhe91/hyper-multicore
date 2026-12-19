@@ -1,7 +1,7 @@
 # HyperMulticore SDK 离线构建计划
 
 开发包提供组件清单解析、Program 接口校验和构建依赖选择。Python 3.11 及以上使用标准库，Python 3.10 额外依赖 tomli。
-生成计划不需要主仓源码、Torch、CANN、设备或网络。当前没有接管主仓编译入口，也不编译和加载算子。
+生成计划不需要主仓源码、Torch、CANN、设备或网络。设备编译和加载由组件的构建脚本与运行环境负责。
 
 ## 读取组件
 
@@ -78,6 +78,48 @@ assert plan.thresholds == ((0, 3),)
 `None` 表示该任务没有等待或发布事件。`reorder` 仅接受同一核类型下的完整排列。
 `finalize` 按同类核数和固定步长检查各队列能否推进，返回只读计划。无论检查成功或失败，该写入器都不能再次提交或修改。
 该检查适用于本地 FIFO 队列，不覆盖动态抢占、跨设备事件或通信可见性。
+
+## 仓外开发和部署 Scale
+
+[完整示例](examples/scale) 用同一份私有乘法原语实现 FP32 正向 `y = alpha * x` 和输入梯度
+`dx = alpha * dy`。系数是常量，不求系数梯度。两个 Program 都使用局部任务号 101。
+各自的清单定义端口、实现和完成方。`bind_dispatch` 显式绑定 Host 函数，
+`compile` 按入口创建独立计划，`device_header` 校验计划身份并生成静态分发。
+`labels.json` 保留每个入口的版本摘要和任务名称，供离线解码。
+
+使用带 CANN 编译器的开发环境，在 SDK 目录执行以下命令。
+`CANN_ROOT` 指包含 `set_env.sh` 的安装目录。按设备选择 `arch35` 或 `arch22`，分别构建。
+
+```bash
+source "$CANN_ROOT/set_env.sh"
+python -m pip install .
+work=$(mktemp -d)
+cp -R examples/scale "$work/scale"
+cd "$work/scale"
+python build.py --target arch35 --output "$work/out"
+mkdir "$work/deploy"
+cp "$work/out/libscale.so" acme_scale.py verify.py "$work/deploy/"
+```
+
+将 deploy 目录复制到目标机。使用已配置 CANN、驱动、torch 和 torch_npu 的运行环境，
+在该目录执行 `python verify.py`，验证空输入、整块、尾块、跨流、反向梯度和非法输入。
+运行时无需安装 SDK 或 HyperMulticore。默认最多处理 2051 个元素，每块 256 个。
+在构建命令中传入 `--elements N` 可以改变容量。输入超过容量时会在启动前报错。
+
+```python
+import torch
+from acme_scale import scale
+
+x = torch.randn(4, 128, device="npu", requires_grad=True)
+y = scale(x, 2.0)
+y.sum().backward()
+torch.testing.assert_close(x.grad, torch.full_like(x, 2.0))
+```
+
+`hmc_sdk.build.include_dir()` 提供已安装的设备头文件路径。
+`HmcSdk::RunLocalTiles` 按调用方给出的 worker 编号和数量遍历独立块，只接受由本地 worker 完成的任务。
+带依赖事件、远端完成通知或有序流水的算子应使用自己的执行协议。
+示例动态库提供 C 入口，PyTorch 绑定和一阶自动求导由组件自己的 `acme_scale.py` 提供。
 
 ## 验证
 
