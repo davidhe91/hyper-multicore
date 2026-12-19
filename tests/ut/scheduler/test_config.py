@@ -19,6 +19,7 @@ import sys
 import unittest
 from pathlib import Path
 
+import hyper_multicore
 from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
 from hyper_multicore.modules.mega_moe.rank_plan import (
     configure_ready_handshake,
@@ -50,8 +51,8 @@ validate_runtime_queues(cfg)
 assert not any(name.startswith('hyper_multicore.modules.') for name in sys.modules)
 assert 'torch' not in sys.modules
 """
-        subprocess.run([sys.executable, "-B", "-S", "-c", script], check=True,
-                       cwd=Path(__file__).resolve().parents[3], timeout=30)
+        subprocess.run([sys.executable, "-B", "-E", "-S", "-c", script], check=True,
+                       cwd=Path(hyper_multicore.__file__).resolve().parent.parent, timeout=30)
 
     def test_validate_terminal_and_paired_events(self) -> None:
         """Check queued terminal descriptors even when excluded from the graph count."""

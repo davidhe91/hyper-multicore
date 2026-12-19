@@ -351,3 +351,26 @@ export HP_MEGA_MOE_EVIDENCE_DIR="$PWD/logs/moe-results"
 每组 CPU 从源码根目录运行完整 `tests/ut`；NPU 按上文复制完整 `tests/` 到源码外，使用安装态制品串行运行完整 `tests/torch`。
 测试结果包括实际收集数量、退出码、JUnit 和 worker 日志。
 默认单分支 wheel 另在实际构建环境完整回归，确认默认入口和功能保持可用。
+
+### 预约测试设备与回放历史节点
+
+在已分配的单机设备范围内，按空闲卡数启动一条命令。例如在仓外安装态测试目录执行以下命令，`SRC` 指向仓库根目录。
+
+```bash
+python "$SRC/tests/common/npu_run.py" -n 2 -- python -m pytest tests/torch/shmem -k test_binding_put_get -v
+```
+
+工具每 2 秒查询一次 `npu-smi info`，最多等待 300 秒。只选择健康且明确没有进程的卡，遵守已有的
+`ASCEND_RT_VISIBLE_DEVICES` 物理卡号范围。锁定后再次确认，向子进程传入选中的卡号并保留命令退出码。
+同一用户的工具实例使用本地文件锁，仍须遵守集群分配。等待超时返回 124，查询始终失败返回 125。
+仅当日志明确显示命令未启动时才能按预约失败处理。超时限制只覆盖设备预约。
+
+使用相同测试源码和筛选条件，对每个节点只保留一份最终 JUnit 记录。基线也可使用含 `node` 和 `status`
+字段的制表符分隔文件。节点写成 pytest 路径，状态使用 `passed`、`failure`、`error` 或 `skipped`。
+
+```bash
+python "$SRC/tests/common/compare_outcomes.py" --baseline before.xml --candidate shard1.xml shard2.xml --out diff.tsv
+```
+
+缺失、状态变化和新增未通过项返回非零。重复或空集合拒绝比较。`review` 表示两端同为非通过状态，
+需要继续核对日志、错误位置和原因。相同状态不保证数值或性能一致。仅收集节点或未启动的任务不能充当执行结果。
