@@ -52,6 +52,41 @@ lock 中每个名称只有一份锁定记录，sha256 为 64 位小写十六进�
   任务映射相同不代表源码相同。源码变化后重新加载组件，再比较完整计划的 fingerprint。
   调用方必须提供真实的 toolchain 标识和适配器选择，才能将计划用于对应环境的比较。
 
+## 运行时边界和 C++ 接入
+
+`hmc_sdk.core.abi` 声明字节布局、事件和设备核类型。`hmc_sdk.core.runtime` 分配、校验与序列化运行时，
+`hmc_sdk.core.worker_queues` 将调度结果安装为稠密或显式队列。业务任务号、动态操作号和私有 tiling 由程序定义。
+下面的空表可在无设备环境中检查部署双方约定的版本和容量。
+
+```python
+from hmc_sdk.core.abi import RUNTIME_PROTOCOL_VERSION
+from hmc_sdk.core.runtime import allocate_runtime_config, serialize_runtime_config
+
+cfg = allocate_runtime_config(16, group_count=0, num_workers=2)
+cfg.protocol_version = RUNTIME_PROTOCOL_VERSION
+image = serialize_runtime_config(cfg)
+```
+
+队列中的任务由组件填写。提交前调用 `validate_runtime_queues(cfg)` 校验索引和事件范围。
+使用固定流水时包含 `hmc_sdk/runtime/aiv_pipeline_worker.h`；图调度使用 `hmc_sdk/runtime/program_worker.h`。
+程序提供 tiling、事件、诊断缓冲区位置和 `ExecuteComputeKernel`。默认协议只处理本地事件。
+若传输提供方已负责发布完成，组件需要提供自己的完成策略，防止重复发布。
+设备头文件需要配套的编译器和 CANN 头文件。两个 CMake 目标都只导出头文件，没有常驻动态库。
+
+从独立 SDK 源目录构建并安装 C++ 头文件。
+
+```bash
+cmake -S . -B /tmp/hmc-build -DCMAKE_INSTALL_PREFIX=/tmp/hmc-install
+cmake --build /tmp/hmc-build
+ctest --test-dir /tmp/hmc-build --output-on-failure
+cmake --install /tmp/hmc-build
+```
+
+消费项目在配置时传入 `-DCMAKE_PREFIX_PATH=/tmp/hmc-install`。
+使用 `find_package(HmcSdk 0.1 CONFIG REQUIRED)` 后，可通过 `target_link_libraries(my_host PRIVATE HmcSdk::core)`
+获得 Host 边界检查头文件。设备目标可使用 `HmcSdk::device`。目标不引入框架或通信库。
+Python 的运行时随 SDK wheel 安装，CMake 安装只提供 C++ 部分。
+
 ## 通信队列与运行时租约
 
 `hmc_sdk.providers.comm` 提供主机端机制。导入模块和编排队列无需加载通信后端。

@@ -17,4 +17,4 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-hmc_sdk = ["include/hmc_sdk/*.h"]
+hmc_sdk = ["include/hmc_sdk/*.h", "include/hmc_sdk/runtime/*.h", "include/hmc_sdk/runtime/*.hpp"]

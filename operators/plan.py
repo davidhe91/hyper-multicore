@@ -82,6 +82,12 @@ def _inputs(root, name, sources):
     else:
         inputs.add("ops/runtime")
     core = HERE.parent / "sdk/src/hmc_sdk/core"
+    headers = core.parent / "include/hmc_sdk/runtime"
+    if name == "mega_gate":
+        for header in sorted(path for path in inputs if path.startswith("ops/runtime/")):
+            _copy(root, "ops/runtime/core/" + Path(header).name, headers / Path(header).name)
+    else:
+        _copy(root, "ops/runtime/core", headers)
     if name == "mega_moe":
         inputs.add("torch/csrc/mxfp8_byte_tensor_list.h")
     for path in sorted(inputs):

@@ -374,6 +374,7 @@ def _compose_hyper_multicore_ops(
 ) -> None:
     """Compose HP operator code with selected adapted upstream kernel sources."""
     shutil.copytree(_MULTICORE_OPS / "runtime", source_root / "runtime")
+    shutil.copytree(_REPO_ROOT / "sdk/src/hmc_sdk/include/hmc_sdk/runtime", source_root / "runtime/core")
     ignore = None if "mega_gate" in components else shutil.ignore_patterns("mega_gate")
     shutil.copytree(_MULTICORE_OPS / "common", source_root / "common", ignore=ignore)
     shutil.copy2(transformer_copy / _PERMUTE_GRAD,
@@ -390,19 +391,19 @@ def _compose_hyper_multicore_ops(
         operator_root = source_root / operator_name
         shutil.copytree(_MULTICORE_OPS / operator_name, operator_root)
         if operator_name == "hyper_mega_gate":
-            shutil.copytree(_MULTICORE_OPS / "runtime", operator_root / "op_kernel" / "runtime")
+            shutil.copytree(source_root / "runtime", operator_root / "op_kernel" / "runtime")
             continue
         if operator_name in ("hyper_mega_moe_mxfp8", "hyper_mega_moe_mxfp8_grad"):
             # Share host ABI; MX device code is registered only for arch35.
             continue
         if operator_name == "hyper_mega_gate_grad":
-            shutil.copytree(_MULTICORE_OPS / "runtime", operator_root / "op_kernel" / "runtime")
+            shutil.copytree(source_root / "runtime", operator_root / "op_kernel" / "runtime")
             shutil.copytree(
                 ops_nn_copy / "index" / "linear_index" / "op_host" / "op_api",
                 operator_root / "op_host" / "op_api" / "linear_index",
             )
             continue
-        shutil.copytree(_MULTICORE_OPS / "runtime", operator_root / "op_kernel" / "runtime")
+        shutil.copytree(source_root / "runtime", operator_root / "op_kernel" / "runtime")
         shutil.copytree(_MULTICORE_OPS / "common", operator_root / "op_kernel" / "common", ignore=ignore)
         shutil.copytree(
             ops_nn_copy / "activation" / "swi_glu" / "op_kernel",
@@ -442,7 +443,7 @@ def compose_mhc_providers(source_root: Path, ops_nn_copy: Path, transformer_mhc_
         source_root / "ops_transformer_common",
     )
     mhc_root = source_root / "hyper_mega_mhc"
-    shutil.copytree(_MULTICORE_OPS / "runtime", mhc_root / "op_kernel" / "runtime")
+    shutil.copytree(source_root / "runtime", mhc_root / "op_kernel" / "runtime")
     shutil.copytree(
         ops_nn_copy / "norm" / "rms_norm" / "op_kernel",
         mhc_root / "op_kernel" / "rms_norm",
@@ -461,7 +462,7 @@ def compose_mhc_providers(source_root: Path, ops_nn_copy: Path, transformer_mhc_
     )
 
     mhc_grad_root = source_root / "hyper_mega_mhc_grad"
-    shutil.copytree(_MULTICORE_OPS / "runtime", mhc_grad_root / "op_kernel" / "runtime")
+    shutil.copytree(source_root / "runtime", mhc_grad_root / "op_kernel" / "runtime")
     shutil.copytree(
         ops_nn_copy / "norm" / "rms_norm_grad" / "op_kernel",
         mhc_grad_root / "op_kernel" / "rms_norm_grad",

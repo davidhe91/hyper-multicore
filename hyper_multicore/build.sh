@@ -393,7 +393,7 @@ function calculate_vendor_fingerprint() {
             while IFS= read -r -d '' source_file; do
                 sha256sum "${source_file}"
             done < <(
-                find hyper_multicore/ops hyper_multicore/cmake/vendor \
+                find hyper_multicore/ops sdk/src/hmc_sdk/include hyper_multicore/cmake/vendor \
                     hyper_multicore/shmem/cmake/shmem_wrapper \
                     -type f -print0 | sort -z
             )

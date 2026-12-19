@@ -105,6 +105,9 @@ def vendor_inputs(root: Path, sdk: Path, device_arch: str, environment: dict) ->
     sources = {name: sha256(component / name) for name in SCRIPTS}
     for name in SOURCE_TREES:
         sources[name] = development_files(component / name)
+    headers = root / "sdk/src/hmc_sdk/include"
+    if headers.is_dir():
+        sources["sdk/include"] = development_files(headers)
     sdk_files = {name: development_files(sdk / name) for name in ("include", "src/device", "lib")}
     if any(not files for files in sdk_files.values()):
         raise ValueError("SDK vendor inputs unavailable")

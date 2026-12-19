@@ -75,6 +75,8 @@ class BuildPy(build_py):
                 shutil.rmtree(package_build)
         if not SELECTED:
             super().run()
+            runtime = Path(self.build_lib) / "hyper_multicore/ops/runtime/core"
+            shutil.copytree(ROOT / "sdk/src/hmc_sdk/include/hmc_sdk/runtime", runtime, dirs_exist_ok=True)
         if info is not None:
             shutil.copytree(payload, Path(self.build_lib) / "hyper_multicore", dirs_exist_ok=True)
 
