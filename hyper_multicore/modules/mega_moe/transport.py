@@ -16,14 +16,14 @@
 
 from __future__ import annotations
 
-import os
+from collections.abc import Iterator
 from dataclasses import replace
 from functools import lru_cache
-from typing import Any
 
-from hyper_multicore import shmem
 from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskType
 from hyper_multicore.scheduler.worker_queues import EXPLICIT_QUEUE_LAYOUT
+from hyper_multicore.shmem._comm.peers import PeerWorkers, validate_channel_owners
+from hyper_multicore.shmem._transport import requested_transport, runtime_transport
 from hyper_multicore.tasks.alltoall import ShmemTransferEngine, ShmemTransferOptions, set_transfer_engine
 from .spec import MegaMoeSpec
 
@@ -49,39 +49,14 @@ def require_queue_backend(minimum_layout: int = EXPLICIT_QUEUE_LAYOUT) -> None:
         )
 
 
-def requested_transport() -> str | None:
-    """Read an explicit override or defer to the active SHMEM engine."""
-    engine = os.environ.get("HYPER_MULTICORE_SHMEM_DATA_ENGINE")
-    if engine is None:
-        return None
-    if engine not in ("mte", "mte_udma"):
-        raise ValueError("SHMEM data engine must be mte or mte_udma")
-    return "udma" if engine == "mte_udma" else "mte"
-
-
 def can_reserve_indexed_dispatch() -> bool:
-    """Size a prospective workspace before acquiring its SHMEM Runtime."""
-    config = shmem.debug_state()["config"]
-    if config is None:
-        return requested_transport() != "mte"
-    return config["data_engine"] == "mte_udma"
-
-
-def _runtime_transport(engine: str | None) -> tuple[str | None, int]:
-    """Return the bound data engine and queue count after acquiring SHMEM."""
-    config = None if engine == "mte" else shmem.debug_state()["config"]
-    if config is not None:
-        active_engine = "udma" if config["data_engine"] == "mte_udma" else "mte"
-        if engine == "udma" and active_engine != "udma":
-            raise ValueError("UDMA tasks require SHMEM initialized with mte_udma")
-        engine = active_engine
-    qps = config["udma_qp_count"] if engine == "udma" and config is not None else 0
-    return engine, qps
+    """Before binding, unknown runtime capabilities require the larger reservation."""
+    return (runtime_transport().engine or requested_transport()) != "mte"
 
 
 def bind_runtime_transport(spec: MegaMoeSpec, *, dual_qp: bool | None, paired_put: bool | None) -> MegaMoeSpec:
     """Resolve the transport and its dependent features from the acquired Runtime."""
-    engine, qps = _runtime_transport(spec.transport_engine)
+    engine, qps = runtime_transport(spec.transport_engine)
     use_indices = engine == "udma"
     if not use_indices and spec.fuse_token_permute and spec.route_mode == "bounded_device":
         raise ValueError("Bounded indexed Dispatch requires the UDMA runtime")
@@ -104,7 +79,7 @@ def bind_runtime_transport(spec: MegaMoeSpec, *, dual_qp: bool | None, paired_pu
 
 
 def _transport_worker(
-    task: Any, spec: Any, peer_owners: dict[int, int], self_workers: list[int], read_lanes: int,
+    task: TaskDescC, spec: MegaMoeSpec, workers: PeerWorkers,
 ) -> int:
     """Assign one transport task to its owning odd AIV worker."""
     width = task.task_split_num // spec.ep_size
@@ -113,13 +88,9 @@ def _transport_worker(
         raise ValueError("Invalid MoE transport partition")
     peer, local_slot = divmod(task.task_index, width)
     expert, tile = divmod(local_slot, tiles)
-    if peer == spec.rank_id:
-        return self_workers[(expert + tile) % len(self_workers)]
-    if read_lanes > 1 and spec.transport_engine == "mte" and task.task_type == TaskType.TASK_SHMEM_GET_MEM:
-        stripe = (expert + tile) % read_lanes
-        position = (peer - spec.rank_id) % spec.ep_size + stripe * spec.ep_size
-        return 2 * position + 1
-    return peer_owners[peer]
+    independent = spec.transport_engine == "mte" and task.task_type == TaskType.TASK_SHMEM_GET_MEM
+    return workers.worker(peer, expert + tile, independent_read=independent)
+
 
 def _validate_transport_spec(spec: MegaMoeSpec) -> None:
     if spec.pair_peer_puts and not spec.udma_dual_qp:
@@ -147,11 +118,7 @@ def transport_queues(cfg: RuntimeConfigC, spec: MegaMoeSpec, task_ids: list[int]
     lanes = spec.num_cube_cores
     vectors = [[] for _ in range(2 * lanes)]
     # Indexed Dispatch iterates this rank-relative ownership during its one-time prefetch.
-    peer_owners = {peer: 2 * (((peer - spec.rank_id) % spec.ep_size) % lanes) + 1
-                   for peer in range(spec.ep_size) if peer != spec.rank_id}
-    idle = [worker for worker in range(1, 2 * lanes, 2) if worker not in peer_owners.values()]
-    self_workers = idle or list(range(1, 2 * lanes, 2))
-    read_lanes = max(1, lanes // spec.ep_size)
+    workers = PeerWorkers(spec.rank_id, spec.ep_size, tuple(range(1, 2 * lanes, 2)))
     for tid in task_ids:
         task = cfg.all_tasks[tid]
         if task.task_type == TaskType.TASK_TERMINATE:
@@ -159,7 +126,7 @@ def transport_queues(cfg: RuntimeConfigC, spec: MegaMoeSpec, task_ids: list[int]
             continue
         if task.task_type not in TRANSPORT_TASKS:
             raise ValueError("Transport queue contains a math task")
-        worker = _transport_worker(task, spec, peer_owners, self_workers, read_lanes)
+        worker = _transport_worker(task, spec, workers)
         _configure_transport_task(task, spec)
         vectors[worker].append(tid)
     if spec.pair_peer_puts:
@@ -171,7 +138,13 @@ def transport_queues(cfg: RuntimeConfigC, spec: MegaMoeSpec, task_ids: list[int]
 
 def validate_transport_owners(cfg: RuntimeConfigC, spec: MegaMoeSpec, vectors: list[list[int]]) -> None:
     """Qualify all tasks, including empty fragments, against physical QP ownership."""
-    owners = {}
+    validate_channel_owners(_channel_assignments(cfg, spec, vectors))
+
+
+def _channel_assignments(
+    cfg: RuntimeConfigC, spec: MegaMoeSpec, vectors: list[list[int]],
+) -> Iterator[tuple[int, int, int]]:
+    """MTE writes retain one ordered lane. Dual transfers own both physical queues."""
     for worker, queue in enumerate(vectors):
         for tid in queue:
             task = cfg.all_tasks[tid]
@@ -182,8 +155,9 @@ def validate_transport_owners(cfg: RuntimeConfigC, spec: MegaMoeSpec, vectors: l
             peer = task.task_index // (task.task_split_num // spec.ep_size)
             if peer == spec.rank_id:
                 continue
-            if owners.setdefault(peer, worker) != worker:
-                raise ValueError(f"Multiple AIV owners of peer {peer}/QP")
+            yield peer, 0, worker
+            if task.extra_value_1 & ShmemTransferOptions.DUAL_QP:
+                yield peer, 1, worker
 
 
 def _pair_key(task, ep):

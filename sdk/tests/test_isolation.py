@@ -43,11 +43,29 @@ from hmc_sdk.core.graph import TilePartition
 from hmc_sdk.core.queues import strided_views
 from hmc_sdk.core.resources import CoreSpec
 from hmc_sdk.core.writer import PlanWriter
+from hmc_sdk.providers.comm.lease import RuntimeLease
+from hmc_sdk.providers.comm.peers import PeerWorkers
 writer = PlanWriter({2: 2}, 2, 1)
 writer.emit(2, 101, TilePartition(33, 32).count, 32, signals=0)
 assert writer.finalize().thresholds == ((0, 2),)
 scale = load_component(sys.argv[1])
 assert (include_dir() / "hmc_sdk/local_tiles.h").is_file()
+assert PeerWorkers(1, 4, (4, 7)).worker(2, 0) == 7
+class Runtime:
+    users = 0
+    def root_members(self, group):
+        return tuple(group)
+    def acquire(self, root_group, *, heap_size_bytes):
+        assert heap_size_bytes == 64
+        self.users += 1
+    def release(self):
+        self.users -= 1
+runtime = Runtime()
+lease = RuntimeLease(runtime, (0, 1), 0)
+assert lease.acquire(64) and not lease.acquire(64) and runtime.users == 1
+lease.release()
+lease.release()
+assert runtime.users == 0
 assert len(strided_views(2, CoreSpec(1, 2).num_vector_cores, 0, 5)) == 2
 table = bind_dispatch(scale, "scale", "arch35", {"plan.lower_rows": lambda t, w, n: w.emit(2, t.local_id, n, 32)})
 compiled = table.compile([(101, 2)], workers={2: 2}, task_capacity=2)

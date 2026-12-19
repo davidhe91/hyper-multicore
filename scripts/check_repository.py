@@ -38,6 +38,8 @@ def _check_imports(path: Path, node: ast.AST, failures: list[str]) -> None:
             # Match the private package_dir used to build the wheel.
             if module.startswith("hyper_multicore.scheduler._core."):
                 candidate = ROOT.joinpath("sdk/src/hmc_sdk/core", *module.split(".")[3:])
+            elif module.startswith("hyper_multicore.shmem._comm."):
+                candidate = ROOT.joinpath("sdk/src/hmc_sdk/providers/comm", *module.split(".")[3:])
             if not candidate.is_dir() and not candidate.with_suffix(".py").is_file():
                 failures.append(f"Missing local import: {path}:{node.lineno}: {module}")
 

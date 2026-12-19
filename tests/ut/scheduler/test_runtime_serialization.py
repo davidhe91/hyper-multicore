@@ -218,7 +218,6 @@ class TestRuntimeCppReader(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="hp-runtime-reader-") as directory:
             library = Path(directory) / "runtime_reader.so"
             (Path(directory) / "kernel_operator.h").write_text("#pragma once\n", encoding="utf-8")
-            (Path(directory) / "shmem.h").write_text("#pragma once\n", encoding="utf-8")
             # CI unpacks tests separately from the installed package and its headers.
             include_root = Path(hyper_multicore.__file__).resolve().parent.parent
             subprocess.run([

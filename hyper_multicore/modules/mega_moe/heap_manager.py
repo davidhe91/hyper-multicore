@@ -29,6 +29,7 @@ import torch
 
 from hyper_multicore import _collective, shmem
 from hyper_multicore.shmem import _lifecycle
+from hyper_multicore.shmem._comm.lease import RuntimeLease
 
 from .spec import (
     _DEFAULT_CAPACITY_FACTOR,
@@ -166,9 +167,7 @@ class _HeapManager:
 
     def __init__(self, group: Any, tensor: torch.Tensor) -> None:
         """Freeze one Root and tensor binding without acquiring the Runtime."""
-        self.root_group = group
-        self.members = _lifecycle.root_members(group)
-        self.device = tensor.device
+        self.runtime = RuntimeLease(shmem, group, tensor.device)
         self.dtype = tensor.dtype
         self.element_size = tensor.element_size()
         self.entries: list[_HeapEntry] = []
@@ -178,7 +177,6 @@ class _HeapManager:
         self.heap_limit: int | None = None
         self.heap_bytes = 0
         self._configured = False
-        self._runtime_attached = False
         self._lock = threading.RLock()
 
     @property
@@ -187,9 +185,19 @@ class _HeapManager:
         return [entry.workspace for entry in self.entries if entry.workspace is not None]
 
     @property
+    def root_group(self) -> Any:
+        """Collective domain of all reservations."""
+        return self.runtime.root_group
+
+    @property
+    def device(self) -> torch.device:
+        """Device on which this heap was reserved."""
+        return self.runtime.device
+
+    @property
     def runtime_attached(self) -> bool:
         """Return whether this manager owns the process Runtime reference."""
-        return self._runtime_attached
+        return self.runtime.attached
 
     @contextmanager
     def access(self) -> Iterator[None]:
@@ -222,7 +230,7 @@ class _HeapManager:
                 layouts = [entry.layout for entry in self.entries]
                 growth = None
                 if workspace_growth is not None:
-                    if not self._runtime_attached:
+                    if not self.runtime.attached:
                         raise RuntimeError("Workspace growth requires an attached SHMEM Runtime")
                     workspace, tokens, received = workspace_growth
                     growth = self._token_growth_layouts(
@@ -249,7 +257,7 @@ class _HeapManager:
                         heap_bytes = self._budget(required)
                         if self.workspaces and not allow_resize:
                             raise RuntimeError("Cannot grow SHMEM while a static Pull workspace is bound")
-                        if self._runtime_attached:
+                        if self.runtime.attached:
                             self._restart(layouts, heap_bytes)
                         else:
                             self.heap_bytes = heap_bytes
@@ -313,23 +321,20 @@ class _HeapManager:
     def attach_runtime(self) -> bool:
         """Acquire the manager's sole Runtime reference if it is not already attached."""
         with self._lock:
-            if self._runtime_attached:
+            if self.runtime.attached:
                 return False
             if not self._configured or self.heap_bytes <= 0:
                 raise RuntimeError("SHMEM Heap must reserve a valid layout before attaching the Runtime")
-            shmem.acquire(self.root_group, heap_size_bytes=self.heap_bytes)
-            self._runtime_attached = True
-            return True
+            return self.runtime.acquire(self.heap_bytes)
 
     def detach_runtime(self) -> None:
         """Release the sole Runtime reference after all workspaces are gone."""
         with self._lock:
-            if not self._runtime_attached:
+            if not self.runtime.attached:
                 return
             if self.workspaces:
                 raise RuntimeError("cannot detach SHMEM Runtime while MegaMoe workspaces remain bound")
-            shmem.release()
-            self._runtime_attached = False
+            self.runtime.release()
 
     def bind(
         self,
@@ -675,8 +680,7 @@ def _get_heap_manager(group: Any, tensor: torch.Tensor) -> _HeapManager:
             or not _HEAP_MANAGER.workspaces and not _HEAP_MANAGER.runtime_attached):
         _HEAP_MANAGER = _HeapManager(group, tensor)
         return _HEAP_MANAGER
-    if _HEAP_MANAGER.members != _lifecycle.root_members(group) or _HEAP_MANAGER.device != tensor.device:
-        raise RuntimeError("SHMEM Heap requires one device and ordered Root per process")
+    _HEAP_MANAGER.runtime.check_binding(group, tensor.device)
     if _HEAP_MANAGER.dtype != tensor.dtype or _HEAP_MANAGER.element_size != tensor.element_size():
         raise ValueError("SHMEM Heap owners must use the same dtype and element size")
     return _HEAP_MANAGER

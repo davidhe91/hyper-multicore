@@ -23,6 +23,7 @@ from __future__ import annotations
 from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
 from hyper_multicore.scheduler.config import RuntimeConfigC
+from hyper_multicore.shmem._comm.peers import rank_order
 
 
 def revise_task_queue(cfg: RuntimeConfigC, tsv: TaskSplitValue,
@@ -38,7 +39,7 @@ def revise_task_queue(cfg: RuntimeConfigC, tsv: TaskSplitValue,
         combine_task_num: Number of combine tasks, possibly using a different split.
     """
     temp = list(cfg.vector_task_indices)
-    ep_rank = [(peer + tsv.rank_id) % tsv.ep for peer in range(tsv.ep)]
+    ep_rank = rank_order(tsv.rank_id, tsv.ep)
     if combine_task_num is None:
         combine_task_num = dispatch_task_num
     segments = ((0, dispatch_task_num), (dispatch_task_num + swiglu_task_num, combine_task_num))

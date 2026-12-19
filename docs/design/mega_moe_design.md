@@ -21,8 +21,8 @@ MegaMoE 将专家分发、计算和结果恢复结合起来，使不同专家或
 [调用准备](../../hyper_multicore/modules/mega_moe/invocation.py)和
 [共享资源管理](../../hyper_multicore/modules/mega_moe/resources.py)沿调用链阅读。
 
-绑定实际 SHMEM runtime 后，[传输策略](../../hyper_multicore/modules/mega_moe/transport.py) 确定引擎、
-索引传输和双队列选项。绑定前的 workspace 容量估算只用于预留。精确与有界路由共用真实计数和容量验证，
+[SHMEM](../../hyper_multicore/shmem/_transport.py) 提供实际引擎和每个对端可用的 UDMA 队列数。
+[MegaMoE 传输策略](../../hyper_multicore/modules/mega_moe/transport.py) 据此确定索引传输和双队列选项。绑定前的 workspace 容量估算只用于预留。精确与有界路由共用真实计数和容量验证，
 索引描述在本轮路由及资源准备完成后发布。
 
 ## 分布式计算与数据流
@@ -40,6 +40,11 @@ Push 由源 rank 发起 PUT，Pull 由 owner 发起 GET；两者的 combine 都�
 
 AIV 执行传输及激活任务，AIC 执行 grouped matmul。不同专家或数据块在依赖允许时可以重叠执行，
 从而减少串行 kernel 发射和计算、通信相互等待的边界。
+
+[对端队列分配](../../sdk/src/hmc_sdk/providers/comm/peers.py) 按组内相对 rank 分配传输任务。
+MegaMoE 传入可用的奇数 AIV，独立的 MTE 读取可以分散到多个工作核。
+同一对端的 UDMA 队列由固定工作核提交和等待，双队列任务同时占用两条队列。
+本地复制优先使用没有远端任务的工作核。
 
 ### BF16 反向
 
@@ -419,7 +424,10 @@ Pull 先生成本地记录，若 X 使用 MXFP8，还需等待源行量化完成
 未开启共享全量重算时，保留的激活仍按调用独立分配。
 
 通信存储中的依赖事件计数与跨调用握手状态具有不同生命周期。每次 kernel 执行前清理依赖计数不能破坏仍用于
-跨 rank 协调的 generation；源存储复用还要等待远端读取完成。
+跨 rank 协调的 generation。[SHMEM 代次同步](../../hyper_multicore/shmem/ccsrc/data_plane/generation.h)
+使用独立的信号区推进各轮握手。由 [MegaMoE 协议](../../hyper_multicore/ops/common/mega_moe/invocation_protocol.h)
+选择 Ready 和读完成两个区域。Push 在传输完成后发布远端信用，Pull 还需等待本轮所有读者完成，再允许源存储复用。
+握手本身不会排空传输队列。
 租约由 workspace 协调：`claim()` 取得逻辑占用，`release()` 在执行流（stream）上记录 stream event 后归还占用。
 同一 stream 的后续使用依靠顺序关系，其他 stream 使用前等待该 stream event；归还租约不表示设备已经完成，也不释放存储。
 关闭时资源管理检查活跃调用与仍需存储的反向图，并完成设备同步、跨 rank 协调和物理回收。
@@ -449,8 +457,9 @@ workspace，其余可回收的孤儿 workspace 当场释放。此协调不在已
 ### 通信 runtime 的持有与重建
 
 SHMEM Python 层通过进程级引用计数管理通信 runtime 的生命周期。MegaMoE 通过进程内的 Heap Manager
-持有一份 `shmem.acquire()` 引用，各执行资源组只提交 workspace 预留，不分别增减 runtime 引用。
-单个资源组关闭时释放自己的 workspace，资源池完成全部集体清理后再调用一次 `shmem.release()`。
+持有一份 [RuntimeLease](../../sdk/src/hmc_sdk/providers/comm/lease.py)，由它配对调用 `shmem.acquire()` 和 `shmem.release()`。
+各执行资源组只提交 workspace 预留，不分别增减 runtime 引用。
+单个资源组关闭时释放自己的 workspace，资源池完成全部集体清理后再归还租约。
 
 因此，替换不同配置的孤儿 workspace 不会触发通信 runtime 反复关闭和初始化。
 更大模型首次绑定时，Heap Manager 先核对布局能否满足显式堆上限，再在需要时使用独占引用重启 runtime。

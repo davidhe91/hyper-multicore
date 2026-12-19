@@ -4,7 +4,7 @@
 
 #include "contracts/mx_launch_descriptor.h"
 #include "data_plane/rma.h"
-#include "invocation_protocol.h"
+#include "data_plane/generation.h"
 #include "route_metadata.h"
 #include "indexed_route_record.h"
 #include "adapters/arch35/expert_order.h"
@@ -261,17 +261,9 @@ struct CountExchange {
 
   __aicore__ inline void CheckStorage(uint64_t bytes, uint32_t counters) const {
     // Ready and completion each have ep + 1 lines, followed by ep arrival signals.
-    const uint64_t control = ep == 1 ? 0 : (3ULL * ep + 2) * kLine;
+    const uint64_t control = ep == 1 ? 0 : 2 * transport::generation_words(ep) + ep * kLine;
     const uint64_t words = counters + control + static_cast<uint64_t>(ep) * pitch;
     if (bytes != words * sizeof(int32_t)) AscendC::Trap();
-  }
-
-  __aicore__ inline int Generation(Global ready) const {
-    AscendC::GlobalTensor<int32_t> generation;
-    generation.SetGlobalBuffer(ready + ep * kLine, kLine);
-    AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
-                                    AscendC::DcciDst::CACHELINE_OUT>(generation[0]);
-    return generation.GetValue(0);
   }
 
   __aicore__ inline void Publish(GM_ADDR header, int lane, int lanes, int generation, bool defer = false) const {
@@ -345,7 +337,7 @@ __aicore__ inline void Reject(const __gm__ MxLaunchDescriptor *launch, GM_ADDR e
   // An abort descriptor carries the counter prefix length in the event slot.
   exchange.CheckStorage(launch->event_bytes, launch->route_event);
   auto ready = reinterpret_cast<Global>(events) + launch->route_event;
-  const int generation = MulticoreMoE::InvocationProtocol::Handshake(ready, exchange.ep, exchange.rank);
+  const int generation = transport::advance_generation(ready, exchange.ep, exchange.rank);
   exchange.Publish(header, 0, 1, generation);
   exchange.Wait(0, 1, generation);
   AscendC::Trap();

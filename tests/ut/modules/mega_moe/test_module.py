@@ -29,7 +29,7 @@ from unittest.mock import Mock, PropertyMock, patch
 
 import torch
 
-from hyper_multicore import MegaMoeNumericsOptions, _automatic, _collective, SwiGLUParameters
+from hyper_multicore import MegaMoeNumericsOptions, _automatic, _collective, shmem, SwiGLUParameters
 from hyper_multicore.experimental import MegaMoeTuningOptions
 from hyper_multicore.modules.mega_moe import module as mega_moe_module
 from hyper_multicore.modules.mega_moe import resources as common_resources
@@ -370,7 +370,7 @@ class TestMegaMoeExperts(unittest.TestCase):
                 patch.object(common_resources, "_workspace_layout") as layout,
                 patch.object(common_resources, "_get_heap_manager", return_value=manager) as acquire,
                 patch.object(common_resources._collective, "collective_call", side_effect=lambda call, **_: call()),
-                patch.object(common_transport.shmem, "debug_state",
+                patch.object(shmem, "debug_state",
                              return_value={"config": {"data_engine": "mte_udma", "udma_qp_count": 2}}),
                 patch.object(common_transport, "require_queue_backend"),
                 patch.object(common_resources._MegaMoeExecutionResources, "_initial_plan", autospec=True) as plan,
@@ -1133,7 +1133,7 @@ class TestMegaMoeExperts(unittest.TestCase):
                 with (
                     patch.object(common_resources, "bind_mega_moe_spec", return_value=bound),
                     patch.object(common_resources, "_get_heap_manager", return_value=manager),
-                    patch.object(common_transport.shmem, "debug_state", return_value=state),
+                    patch.object(shmem, "debug_state", return_value=state),
                     patch.object(common_transport, "require_queue_backend") as require_queue,
                     patch.object(bf16_resources, "build_mega_moe_plan") as build_plan,
                 ):
@@ -1160,7 +1160,7 @@ class TestMegaMoeExperts(unittest.TestCase):
                 with (
                     patch.object(common_resources, "bind_mega_moe_spec", return_value=replace(spec, **{option: True})),
                     patch.object(common_resources, "_get_heap_manager", return_value=manager),
-                    patch.object(common_transport.shmem, "debug_state",
+                    patch.object(shmem, "debug_state",
                                  return_value={"config": {"data_engine": "mte"}}),
                     patch.object(common_resources._MegaMoeExecutionResources, "_initial_plan") as build_plan,
                     self.assertRaisesRegex(RuntimeError, "MXFP8 Dispatch requires the UDMA runtime"),

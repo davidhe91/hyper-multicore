@@ -28,6 +28,7 @@ import torch
 import torch.distributed as dist
 
 from hyper_multicore import shmem
+from hyper_multicore.shmem._transport import requested_transport
 from hyper_multicore.modules.mega_moe.numerics import (
     MegaMoeNumericsOptions, SiTUGLUParameters, SwiGLUParameters, validate_mxfp8_activation,
 )
@@ -51,7 +52,6 @@ from .spec import (
 )
 from .preset import DEFAULT_PRESET, apply_tuning_defaults, resolve_preset
 from .recompute import MegaMoeRecomputeOptions
-from .transport import requested_transport
 from .schedule import TOKEN_WAVE, resolve_compute_split, resolve_shared_stage_endpoints, validate_schedule_options
 
 

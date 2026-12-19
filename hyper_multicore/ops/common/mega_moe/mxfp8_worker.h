@@ -175,7 +175,8 @@ class MxTaskWorker : public ProgramWorkerBase<MxTaskWorker, VectorWorkerPolicy::
     JoinRoute(event + 1);
     if (profile) recorder.Record(0x10015, PROFILE_TASK_INVALID_ID, 0, PROFILE_DESC_INVALID_ID, start, recorder.Now());
     start = profile ? recorder.Now() : 0;
-    const int generation = exchange.ep == 1 ? 0 : exchange.Generation(ready);
+    const int generation = exchange.ep == 1 ? 0 :
+      hyper_multicore::shmem::data_plane::current_generation(ready, exchange.ep);
     // Use the same rank-relative QP owner as transport_queues, even though
     // the histogram's logical lanes exclude the Ready leader.
     const int owner = worker_id_ / VECTOR_WORKER_STRIDE;
@@ -1267,7 +1268,8 @@ class MxTaskWorker : public ProgramWorkerBase<MxTaskWorker, VectorWorkerPolicy::
     const auto launch = Launch();
     if (!MulticoreMx::IsIndexedPush(launch->version)) return nullptr;
     // Invocation generations precede the per-call receive counters in symmetric storage.
-    const uint64_t generations = launch->ep > 1 ? 2 * (launch->ep + 1) * DATA_CACHE_LINE_SIZE : 0;
+    const uint64_t generations = launch->ep > 1 ?
+      2 * hyper_multicore::shmem::data_plane::generation_words(launch->ep) * sizeof(int32_t) : 0;
     const uint64_t offset = runtime_event_capacity * sizeof(int32_t) + generations;
     if (offset + state.plan.tile_capacity * sizeof(int32_t) > launch->event_bytes) AscendC::Trap();
     return reinterpret_cast<__gm__ int32_t *>(input_list[EVENT_IDX] + offset);

@@ -52,6 +52,28 @@ lock 中每个名称只有一份锁定记录，sha256 为 64 位小写十六进�
   任务映射相同不代表源码相同。源码变化后重新加载组件，再比较完整计划的 fingerprint。
   调用方必须提供真实的 toolchain 标识和适配器选择，才能将计划用于对应环境的比较。
 
+## 通信队列与运行时租约
+
+`hmc_sdk.providers.comm` 提供主机端机制。导入模块和编排队列无需加载通信后端。
+算子决定参与者、可用工作核及允许并行读的任务。下面的工作核编号仅作示例。
+
+```python
+from hmc_sdk.providers.comm.peers import PeerWorkers, validate_channel_owners
+
+workers = PeerWorkers(rank=1, size=4, workers=(2, 6))
+owner = workers.worker(peer=2, fragment=0)
+validate_channel_owners([(2, 0, owner), (2, 1, owner)])
+```
+
+将完整计划中所有独占队列的 `(peer, channel, worker)` 交给同一次校验。
+仅独立读取可指定 `independent_read=True`。提交和等待同一物理队列的操作须归属于同一工作核。
+
+`hmc_sdk.providers.comm.lease.RuntimeLease(runtime, group, device)` 接收实现
+`root_members`、`acquire` 和 `release` 的后端。资源所有者串行管理租约，重用前调用
+`check_binding(group, device)` 校验成员顺序和设备。`acquire(heap_bytes)` 仅在新增引用时返回 True。
+确认读者完成并回收分配后调用 `release()`。释放失败时保留引用。
+设备传输、远端可见性和对称分配仍由实际通信后端负责，SDK 离线包不包含 SHMEM 二进制。
+
 ## 编排本地静态任务
 
 组件选择执行顺序和分片规则。使用 DAG 时，先调用 `graph.propagate_splits(partition)`，
