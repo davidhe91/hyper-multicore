@@ -55,7 +55,7 @@ def get_install_requires() -> list[str]:
         for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    if SELECTED:
+    if SELECTED and not info["providers"]["comm"]:
         return [item for item in requirements if not item.lower().startswith("pyyaml")]
     return requirements
 

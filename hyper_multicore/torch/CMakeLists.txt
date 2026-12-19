@@ -60,6 +60,8 @@ endforeach()
 set(CANN_ROOT "$ENV{ASCEND_HOME_PATH}")
 if(HP_SELECTED_SOURCES)
     include("${HP_SELECTED_SOURCES}")
+endif()
+if(HP_SELECTED_SOURCES AND NOT HP_WITH_COMM)
     set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch")
     add_library(hyper_multicore_torch SHARED ${HP_TORCH_SOURCES})
 else()
@@ -108,20 +110,24 @@ else()
         list(APPEND UTILITY_OBJECTS "${utility_object}")
     endforeach()
 
-    add_library(hyper_multicore_torch SHARED
-        csrc/mega_moe_utilities.cpp
-        ${UTILITY_OBJECTS}
-        csrc/registration.cpp
-        csrc/registration_mhc.cpp
-        csrc/mega_mhc.cpp
-        csrc/mega_moe.cpp
-        csrc/mega_moe_grad.cpp
-        csrc/moe_token_permute_grad.cpp
-        csrc/moe_token_permute_out.cpp
-        csrc/mega_moe_unpermute.cpp
-        csrc/mega_gate_registration.cpp
-        csrc/mega_gate.cpp
-        csrc/mega_moe_mxfp8.cpp)
+    if(NOT HP_SELECTED_SOURCES)
+        set(HP_TORCH_SOURCES
+            csrc/mega_moe_utilities.cpp
+            csrc/registration.cpp
+            csrc/registration_mhc.cpp
+            csrc/mega_mhc.cpp
+            csrc/mega_moe.cpp
+            csrc/mega_moe_grad.cpp
+            csrc/moe_token_permute_grad.cpp
+            csrc/moe_token_permute_out.cpp
+            csrc/mega_moe_unpermute.cpp
+            csrc/mega_gate_registration.cpp
+            csrc/mega_gate.cpp
+            csrc/mega_moe_mxfp8.cpp)
+    else()
+        set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch" "${HP_COMPONENT_DIR}/ops")
+    endif()
+    add_library(hyper_multicore_torch SHARED ${HP_TORCH_SOURCES} ${UTILITY_OBJECTS})
     foreach(utility_arch IN LISTS HP_MULTICORE_NPU_ARCHS)
         target_compile_definitions(hyper_multicore_torch PRIVATE "HMC_UTILITY_ARCH${utility_arch}=1")
     endforeach()

@@ -28,7 +28,7 @@ from .build_workspace import framework_slot
 from .soc_selection import ARCHITECTURES
 
 
-def _prepare_plan(args, run, directory, identities, env):
+def prepare_plan(args, run, directory, identities, env):
     """Run the repository SDK in a build-only process, with no application imports."""
     locks = prepare_dependencies.load_dependency_locks()
     revision = prepare_dependencies.dependency_revisions(locks["ops_nn"])["common"]
@@ -39,6 +39,13 @@ def _prepare_plan(args, run, directory, identities, env):
         patches = [item for item in revision["patches"] if Path(item["path"]).name.startswith("rms_norm")]
         pins["rms_norm"] = {**revision, "patches": patches}
         pins["sinkhorn"] = prepare_dependencies.dependency_revisions(locks["ops_transformer"])["mhc"]
+    if args.product.communication:
+        nn = prepare_dependencies.dependency_revisions(locks["ops_nn"])
+        transformer = prepare_dependencies.dependency_revisions(locks["ops_transformer"])
+        pins.update(shmem=locks["shmem"], gmm=transformer["gmm"], swiglu=revision, situ=nn["situ"])
+        if "arch35" in args.architectures:
+            pins.update(blaze=locks["ops_tensor"], mx_quant=nn["mxfp8"], mx_grad=nn["mxfp8_swiglu_grad"],
+                        token_permute=transformer["token_permute"])
     variants = [{"name": framework_slot(record), "torch_release": record["torch_release"],
                  "pta_release": record["pta_release"], "torch_cxx11_abi": record["torch_cxx11_abi"]}
                 for record in identities]
@@ -52,10 +59,14 @@ def _prepare_plan(args, run, directory, identities, env):
     plan = json.loads((directory / "plan.json").read_text(encoding="utf-8"))
     components = plan["components"]
     requires = {name for component in components for name in component["requires"]}
+    requires.update(name for item in components for program in item["programs"] for name in program["requires"])
     if tuple(c["name"] for c in components) != args.product.components or requires != set(pins):
         raise ValueError("Plan disagrees with selected component or provider inventory")
     entries = {program["device_entry"] for item in components for program in item["programs"]}
-    if entries != set(args.product.kernels):
+    expected = set(args.product.kernels)
+    if args.product.communication and "arch35" in args.architectures:
+        expected.update(("hyper_mega_moe_mxfp8", "hyper_mega_moe_mxfp8_grad"))
+    if entries != expected:
         raise ValueError("Plan disagrees with selected kernel inventory")
     return plan, pins
 
@@ -112,7 +123,7 @@ def check_adapter(python: Path, run: BuildContext, common: Path, payload: Path, 
 
 def build_selected(args: Namespace, run: BuildContext, directory: Path, identities: list[dict], env: dict) -> Path:
     """Build the communication-free product and merge all requested architectures."""
-    plan, pins = _prepare_plan(args, run, directory, identities, env)
+    plan, pins = prepare_plan(args, run, directory, identities, env)
     if "linear_index" in pins:
         _assemble_gate(run, directory, pins["linear_index"])
     if "sinkhorn" in pins:
@@ -129,8 +140,13 @@ def build_selected(args: Namespace, run: BuildContext, directory: Path, identiti
     for library in vendor.rglob("*.so"):
         validate_elf(library, identities[0]["host_arch"], run.commands, env)
     shutil.copyfile(run.root / "hyper_multicore/set_env.bash", common / "lib/set_env.bash")
+    stage_python(plan, directory, common)
+    return common
+
+
+def stage_python(plan, directory, common):
+    """Ship only Python runtime modules and operator presets in the selected plan."""
     for name in sorted({path for item in plan["components"] for path, _ in item["file_hashes"]}):
-        if name.endswith(".py"):
+        if name.endswith((".py", ".yaml")):
             (common / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(directory / "component" / name, common / name)
-    return common

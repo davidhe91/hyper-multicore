@@ -131,7 +131,15 @@ def main() -> int:
         (ops_nn_source, ops_transformer_source, *((ops_tensor_source,) if ops_tensor_source else ())),
     )
 
+    components = set(os.environ.get("HP_PRODUCT_COMPONENTS", "mega_gate,mega_mhc,mega_moe").split(","))
+    paths = list(_OPS_NN_PATHS)
     nn_common = nn_revisions["common"]
+    if "mega_gate" not in components:
+        paths = [name for name in paths if not name.startswith("index/")]
+    if "mega_mhc" not in components:
+        paths = [name for name in paths if not name.startswith("norm/")]
+        nn_common = {**nn_common, "patches": [entry for entry in nn_common["patches"]
+                                              if not Path(entry["path"]).name.startswith("rms_norm")]}
     verify_git_dependency(nn_common, ops_nn_source, dependency_name="ops_nn.common")
     verify_git_dependency(nn_revisions["situ"], ops_nn_source, dependency_name="ops_nn.situ")
     verify_git_dependency(
@@ -139,11 +147,12 @@ def main() -> int:
         ops_transformer_source,
         dependency_name="ops_transformer.gmm",
     )
-    verify_git_dependency(
-        transformer_revisions["mhc"],
-        ops_transformer_source,
-        dependency_name="ops_transformer.mhc",
-    )
+    if "mega_mhc" in components:
+        verify_git_dependency(
+            transformer_revisions["mhc"],
+            ops_transformer_source,
+            dependency_name="ops_transformer.mhc",
+        )
     if ops_tensor_source is not None:
         verify_git_dependency(lock["ops_tensor"], ops_tensor_source, dependency_name="ops_tensor")
 
@@ -155,7 +164,7 @@ def main() -> int:
         ops_nn_source,
         ops_nn_copy,
         nn_common["commit"],
-        _OPS_NN_PATHS + ((_KERNEL_INCLUDES,) if ops_tensor_source else ()),
+        tuple(paths) + ((_KERNEL_INCLUDES,) if ops_tensor_source else ()),
     )
     _export_git_tree(
         ops_transformer_source,
@@ -163,18 +172,20 @@ def main() -> int:
         transformer_revisions["gmm"]["commit"],
         _OPS_TRANSFORMER_PATHS,
     )
-    _export_git_tree(
-        ops_transformer_source,
-        transformer_mhc_copy,
-        transformer_revisions["mhc"]["commit"],
-        _OPS_TRANSFORMER_MHC_PATHS,
-    )
+    if "mega_mhc" in components:
+        _export_git_tree(
+            ops_transformer_source,
+            transformer_mhc_copy,
+            transformer_revisions["mhc"]["commit"],
+            _OPS_TRANSFORMER_MHC_PATHS,
+        )
     situ_paths = ("activation/situ_glu/op_kernel", "activation/situ_glu_grad/op_kernel")
     _export_git_tree(ops_nn_source, situ_copy, nn_revisions["situ"]["commit"], situ_paths)
     _apply_locked_adapters(situ_copy, nn_revisions["situ"], architecture=args.architecture)
     _apply_locked_adapters(ops_nn_copy, nn_common, architecture=args.architecture)
     _apply_locked_adapters(transformer_copy, transformer_revisions["gmm"], architecture=args.architecture)
-    _apply_locked_adapters(transformer_mhc_copy, transformer_revisions["mhc"])
+    if "mega_mhc" in components:
+        _apply_locked_adapters(transformer_mhc_copy, transformer_revisions["mhc"])
 
     source_root = work_dir / "source"
     _compose_hyper_multicore_ops(
@@ -182,6 +193,7 @@ def main() -> int:
         ops_nn_copy,
         transformer_copy,
         transformer_mhc_copy,
+        components,
     )
     for operator in ("hyper_mega_moe", "hyper_mega_moe_grad"):
         kernel = source_root / operator / "op_kernel"
@@ -205,7 +217,7 @@ def main() -> int:
             "ops_nn": nn_common, "ops_nn_mxfp8": nn_mxfp8, "ops_nn_swiglu_grad": swiglu_grad,
             "ops_tensor": lock["ops_tensor"], "token_unpermute": token_permute,
         })
-    _require_assembled_files(source_root)
+    _require_assembled_files(source_root, components)
     print(json.dumps({"source_root": str(source_root)}, sort_keys=True))
     return 0
 
@@ -358,10 +370,12 @@ def _compose_hyper_multicore_ops(
     ops_nn_copy: Path,
     transformer_copy: Path,
     transformer_mhc_copy: Path,
+    components: set[str] | frozenset[str] = frozenset(("mega_moe", "mega_gate", "mega_mhc")),
 ) -> None:
     """Compose HP operator code with selected adapted upstream kernel sources."""
     shutil.copytree(_MULTICORE_OPS / "runtime", source_root / "runtime")
-    shutil.copytree(_MULTICORE_OPS / "common", source_root / "common")
+    ignore = None if "mega_gate" in components else shutil.ignore_patterns("mega_gate")
+    shutil.copytree(_MULTICORE_OPS / "common", source_root / "common", ignore=ignore)
     shutil.copy2(transformer_copy / _PERMUTE_GRAD,
                  source_root / "common" / "mega_moe" / "adapters" / "arch35" / "moe_token_permute_grad.h")
     shmem_root = source_root / "shmem"
@@ -371,6 +385,8 @@ def _compose_hyper_multicore_ops(
     shutil.copy2(_SHMEM_CCSRC / "cann" / "signal.h", shmem_root / "cann" / "signal.h")
     shutil.copytree(_SHMEM_CCSRC / "data_plane", shmem_root / "data_plane")
     for operator_name in _HYPER_OPERATORS:
+        if operator_name.startswith("hyper_mega_gate") and "mega_gate" not in components:
+            continue
         operator_root = source_root / operator_name
         shutil.copytree(_MULTICORE_OPS / operator_name, operator_root)
         if operator_name == "hyper_mega_gate":
@@ -387,7 +403,7 @@ def _compose_hyper_multicore_ops(
             )
             continue
         shutil.copytree(_MULTICORE_OPS / "runtime", operator_root / "op_kernel" / "runtime")
-        shutil.copytree(_MULTICORE_OPS / "common", operator_root / "op_kernel" / "common")
+        shutil.copytree(_MULTICORE_OPS / "common", operator_root / "op_kernel" / "common", ignore=ignore)
         shutil.copytree(
             ops_nn_copy / "activation" / "swi_glu" / "op_kernel",
             operator_root / "op_kernel" / "swi_glu",
@@ -400,6 +416,8 @@ def _compose_hyper_multicore_ops(
         ops_nn_copy / "activation" / "swi_glu_grad" / "op_kernel",
         source_root / "hyper_mega_moe_grad" / "op_kernel" / "swi_glu_grad",
     )
+    if "mega_mhc" not in components:
+        return
     for name in ("hyper_mega_mhc", "hyper_mega_mhc_grad"):
         shutil.copytree(_MULTICORE_OPS / name, source_root / name)
     compose_mhc_providers(source_root, ops_nn_copy, transformer_mhc_copy)
@@ -462,7 +480,7 @@ def compose_mhc_providers(source_root: Path, ops_nn_copy: Path, transformer_mhc_
     )
 
 
-def _require_assembled_files(source_root: Path) -> None:
+def _require_assembled_files(source_root: Path, components: set[str]) -> None:
     """Reject incomplete source closures before invoking the CANN toolchain."""
     required_paths = (
         source_root / "hyper_mega_moe" / "op_host" / "hyper_mega_moe_def.cpp",
@@ -507,7 +525,13 @@ def _require_assembled_files(source_root: Path) -> None:
         / "arch22"
         / "mhc_pre_grad_kernel.h",
     )
-    missing = [str(path) for path in required_paths if not path.is_file()]
+    missing = []
+    for path in required_paths:
+        directory = path.relative_to(source_root).parts[0]
+        if directory.startswith("hyper_mega_") and not any(directory.startswith("hyper_" + c) for c in components):
+            continue
+        if not path.is_file():
+            missing.append(str(path))
     if missing:
         raise ValueError(f"Incomplete Multicore operator source closure: {missing}")
 

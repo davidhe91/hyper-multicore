@@ -116,11 +116,11 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
     payload.mkdir()
     env = adapter_environment(python, isolated=run.isolated)
     definitions = [f"-DHP_MULTICORE_VENDOR_ROOT={common / 'lib/vendors/hyper_multicore_nn'}"]
-    if getattr(args, "product", FULL) == FULL:
+    if getattr(args, "product", FULL).communication:
         architectures = sorted({str(sdk["npu_arch"]) for sdk in sdks.values()})
         definitions.extend([f"-DHP_ROUTE_SORT_HEADERS={common.parent / 'route-sort-headers'}",
                             f"-DHP_MULTICORE_NPU_ARCHS={';'.join(architectures)}"])
-    else:
+    if getattr(args, "product", FULL) != FULL:
         definitions.append(f"-DHP_SELECTED_SOURCES={common.parent / 'selected.cmake'}")
     compile_adapter(python, directory / "torch", payload, "torch", definitions, args, run, env, identifier)
     validate_elf(payload / "libhyper_multicore_torch.so", identity["host_arch"], run.commands, env)
@@ -390,8 +390,14 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
     WORKSPACE.reset_workspace(directory, ROOT)
     common = directory / "payload"
     env = FRAMEWORK.cann_tool_environment(python, isolated=False)
-    if getattr(args, "product", FULL) != FULL:
+    product = getattr(args, "product", FULL)
+    if not product.communication:
         return load_module("selected").build_selected(args, run, directory, identities, env), {}
+    env.update(HP_PRODUCT_COMPONENTS=",".join(product.components), HP_SELECTED_SOURCES="", HP_PRODUCT_PLAN="")
+    if product != FULL:
+        selected = load_module("selected")
+        plan, _ = selected.prepare_plan(args, run, directory, identities, env)
+        env.update(HP_SELECTED_SOURCES=str(directory / "selected.cmake"), HP_PRODUCT_PLAN=plan["fingerprint"])
     message(f"Common CANN tools: Python {python}; using caller environment")
     env.update(PYTHON_BIN=str(python), HP_NATIVE_STAGE="common", HP_COMPONENT_ROOT=str(common),
                HP_NATIVE_WORK_ROOT=str(directory / "work"), HP_SHMEM_WORK_ROOT=str(NATIVE / "sdk" / platform.machine()),
@@ -448,6 +454,8 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
                       "--output-dir", str(replica_output)],
                      label=f"compile-hot_replica-device-{backend}", env=replica_env)
         validate_elf(replica_output / "libhmc_hot_replica_kernels.so", platform.machine(), run.commands, replica_env)
+    if product != FULL:
+        selected.stage_python(plan, directory, common)
     run.events.append({"stage": "common", "compiled": True, "socs": args.soc_list})
     return common, sdks
 
@@ -624,7 +632,7 @@ def _adapter_manifest(args, identity, records, backends):
     if getattr(args, "product", FULL) != FULL:
         manifest.pop("architectures")
         manifest.update(schema_version=3, components=list(args.product.components), targets=args.architectures,
-                        providers={"comm": {}})
+                        providers={"comm": backends})
     return manifest
 
 
@@ -720,7 +728,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all", action="store_true",
                         help="Build every configured framework target; adapter concurrency follows --jobs")
-    parser.add_argument("--component", type=selection, choices=tuple(STANDALONE),
+    parser.add_argument("--component", type=selection, metavar="NAME[,NAME...]",
                         help="Comma-separated training components")
     parser.add_argument("--soc-list", default=DEFAULT_SOC_LIST)
     parser.add_argument("--jobs", type=int, default=os.cpu_count(),
@@ -731,7 +739,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--native-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     args.product = STANDALONE.get(args.component, FULL)
-    if args.component and args.native_only:
+    if args.product != FULL and args.native_only:
         parser.error("--component requires the matching Python wheel and cannot be combined with --native-only")
     args.tests = args.all if args.tests is None else args.tests == "on"
     if args.jobs < 1:

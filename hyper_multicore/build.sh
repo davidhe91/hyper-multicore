@@ -184,18 +184,28 @@ function validate_multicore_vendor() {
     local -a libraries=()
     local -a artifacts=()
     local -a validation_socs=()
-    local -a required_symbols=(
-        aclnnHyperMegaMoe
-        aclnnHyperMegaMoeGetWorkspaceSize
-        aclnnHyperMegaMoeGrad
-        aclnnHyperMegaMoeGradGetWorkspaceSize
-        aclnnHyperMegaMhc
-        aclnnHyperMegaMhcGetWorkspaceSize
-        aclnnHyperMegaGateRoute
-        aclnnHyperMegaGateRouteGetWorkspaceSize
-        aclnnHyperMegaGateRouteGrad
-        aclnnHyperMegaGateRouteGradGetWorkspaceSize
-    )
+    local -a required_symbols=()
+    local -a required_kernels=()
+    local -a components=()
+    local name
+    IFS=',' read -ra components <<< "${HP_PRODUCT_COMPONENTS:-mega_moe,mega_mhc,mega_gate}"
+    for name in "${components[@]}"; do
+        case "$name" in
+            mega_moe)
+                required_symbols+=(aclnnHyperMegaMoe aclnnHyperMegaMoeGetWorkspaceSize
+                    aclnnHyperMegaMoeGrad aclnnHyperMegaMoeGradGetWorkspaceSize)
+                required_kernels+=(hyper_mega_moe hyper_mega_moe_grad) ;;
+            mega_mhc)
+                required_symbols+=(aclnnHyperMegaMhc aclnnHyperMegaMhcGetWorkspaceSize
+                    aclnnHyperMegaMhcGrad aclnnHyperMegaMhcGradGetWorkspaceSize)
+                required_kernels+=(hyper_mega_mhc hyper_mega_mhc_grad) ;;
+            mega_gate)
+                required_symbols+=(aclnnHyperMegaGateRoute aclnnHyperMegaGateRouteGetWorkspaceSize
+                    aclnnHyperMegaGateRouteGrad aclnnHyperMegaGateRouteGradGetWorkspaceSize)
+                required_kernels+=(hyper_mega_gate_route hyper_mega_gate_route_grad) ;;
+            *) fail "CANN_VENDOR_BUILD_FAILED" "Unexpected product component: ${name}" 12 ;;
+        esac
+    done
 
     if [[ -n "${build_log}" ]]; then
         validate_multicore_build_log "${build_log}"
@@ -232,8 +242,7 @@ function validate_multicore_vendor() {
         if [[ "${kernel_layout}" == "architecture" ]]; then
             read -r kernel_id _ <<< "$("${PYTHON_BIN}" "${PROJECT_ROOT}/hyper_multicore/_build/soc_selection.py" --groups "${soc}")"
         fi
-        for op_name in hyper_mega_moe hyper_mega_moe_grad hyper_mega_mhc hyper_mega_mhc_grad \
-                hyper_mega_gate_route hyper_mega_gate_route_grad; do
+        for op_name in "${required_kernels[@]}"; do
             mapfile -t artifacts < <(
                 find "${vendor_root}/op_impl/ai_core/tbe/kernel/${kernel_id}/${op_name}" \
                     -maxdepth 1 -type f -name '*.o' -print 2>/dev/null
@@ -263,8 +272,7 @@ function validate_multicore_vendor() {
         require_nonempty_artifact \
             "${vendor_root}/op_impl/ai_core/tbe/kernel/config/${soc}/binary_info_config.json" \
             "${soc} binary index"
-        for op_name in hyper_mega_moe hyper_mega_moe_grad hyper_mega_mhc hyper_mega_mhc_grad \
-                hyper_mega_gate_route hyper_mega_gate_route_grad; do
+        for op_name in "${required_kernels[@]}"; do
             require_nonempty_artifact \
                 "${vendor_root}/op_impl/ai_core/tbe/kernel/config/${soc}/${op_name}.json" \
                 "${soc} ${op_name} binary config"
@@ -554,6 +562,7 @@ PYCONTEXT
                     -DASCEND_COMPUTE_UNIT="${cann_soc}" \
                     -DHP_MULTICORE_REGISTERED_SOCS="${registered_socs//,/;}" \
                     -DASCEND_PYTHON_EXECUTABLE="${PYTHON_BIN}" \
+                    -DHP_SELECTED_SOURCES="${HP_SELECTED_SOURCES:-}" \
                     -DHP_MULTICORE_SOURCE_ROOT="${SOURCE_ROOT}" \
                     -DHP_SHMEM_SDK_ROOT="${SHMEM_INSTALL_ROOT}/shmem" \
                     -DHP_VENDOR_STAGE_ROOT="${VENDOR_STAGE_ROOT}"

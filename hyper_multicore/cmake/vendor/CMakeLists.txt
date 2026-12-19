@@ -45,7 +45,7 @@ elseif(NOT HP_MULTICORE_SOURCE_ROOT
         OR NOT EXISTS "${HP_MULTICORE_SOURCE_ROOT}/hyper_mega_gate_grad/op_host/hyper_mega_gate_route_grad_def.cpp")
     message(FATAL_ERROR "HP_MULTICORE_SOURCE_ROOT must identify an assembled Multicore source tree")
 endif()
-if(NOT HP_SELECTED_SOURCES AND (NOT HP_SHMEM_SDK_ROOT OR NOT EXISTS "${HP_SHMEM_SDK_ROOT}/include/shmem.h"))
+if((NOT HP_SELECTED_SOURCES OR HP_WITH_COMM) AND (NOT HP_SHMEM_SDK_ROOT OR NOT EXISTS "${HP_SHMEM_SDK_ROOT}/include/shmem.h"))
     message(FATAL_ERROR "HP_SHMEM_SDK_ROOT must identify an installed SHMEM SDK")
 endif()
 

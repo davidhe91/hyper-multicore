@@ -48,14 +48,14 @@ FULL = Product(tuple(_KERNELS), communication=True)
 STANDALONE = {
     ",".join(names): Product(names, communication="mega_moe" in names,
                              wheel_label=".".join(name.removeprefix("mega_") for name in names))
-    for size in (1, 2) for names in combinations(sorted(("mega_gate", "mega_mhc")), size)
+    for size in (1, 2) for names in combinations(sorted(_KERNELS), size)
 }
 
 
 def selection(value: str) -> str:
     """Canonicalize a set of components without silently collapsing duplicate names."""
     key = ",".join(sorted(value.split(",")))
-    if key not in STANDALONE:
+    if key not in STANDALONE and key != ",".join(sorted(FULL.components)):
         raise ValueError(f"Unsupported component selection: {value}")
     return key
 

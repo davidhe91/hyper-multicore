@@ -122,7 +122,7 @@ hp_generate_op_definitions()
 
 foreach(hp_soc IN LISTS HP_MULTICORE_REGISTERED_SOCS)
     set(hp_ops_ini "${ASCEND_AUTOGEN_PATH}/aic-${hp_soc}-ops-info.ini")
-    if(NOT HP_SELECTED_SOURCES AND (hp_soc STREQUAL "ascend910b" OR hp_soc STREQUAL "ascend910_93"))
+    if((NOT HP_SELECTED_SOURCES OR HP_WITH_COMM) AND (hp_soc STREQUAL "ascend910b" OR hp_soc STREQUAL "ascend910_93"))
         # CANN generates default device entries even for schemas without an AddConfig for this SoC.
         execute_process(
             COMMAND "${ASCEND_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/filter_mxfp8_ops_info.py" "${hp_ops_ini}"

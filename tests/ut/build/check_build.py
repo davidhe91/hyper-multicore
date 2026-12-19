@@ -194,6 +194,44 @@ class BuildChecks(unittest.TestCase):
             with self.subTest(value=value), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 BUILD.parse_arguments(["--component", value])
 
+    def test_selected_provider_and_device_closure(self) -> None:
+        """Resolve all distributions without running an adapter compiler or importing Torch."""
+        selected = BOOTSTRAP.load_module("selected")
+
+        def invoke(command, *, label, env):
+            self.assertEqual(label, "component-plan")
+            subprocess.run(command, env=env, cwd=self.root, check=True)
+
+        run = SimpleNamespace(root=ROOT, directory=self.root, commands=invoke)
+        identity = dict(python_abi="cp311", host_arch="aarch64", torch_version="2.12.0+cpu",
+                        torch_release="2.12.0", pta_release="2.12.0", pta_version="2.12.0.post3",
+                        torch_cxx11_abi=True, cann_version="test")
+        all_names = ",".join(sorted(BUILD.FULL.components))
+        self.assertEqual(BUILD.parse_arguments(["--component", all_names]).product, BUILD.FULL)
+        self.assertEqual(len(BUILD.STANDALONE), 6)
+        for name, product in BUILD.STANDALONE.items():
+            with self.subTest(name=name):
+                work = self.root / name
+                work.mkdir()
+                args = BUILD.parse_arguments(["--component", name])
+                plan, pins = selected.prepare_plan(args, run, work, [identity], os.environ.copy())
+                self.assertEqual("shmem" in pins, product.communication)
+                self.assertEqual("sinkhorn" in pins, "mega_mhc" in product.components)
+                self.assertEqual("linear_index" in pins, "mega_gate" in product.components)
+                for target in plan["targets"]:
+                    devices = {Path(source).stem for _, source in target["device_sources"]}
+                    expected = set(product.kernels)
+                    if product.communication and target["target"] == "arch35":
+                        expected.update(("hyper_mega_moe_mxfp8", "hyper_mega_moe_mxfp8_grad"))
+                    self.assertEqual(devices, expected)
+                selected.stage_python(plan, work, work / "payload")
+                payload = work / "payload"
+                self.assertEqual((payload / "shmem").exists(), product.communication)
+                self.assertEqual((payload / "modules/mega_moe/presets/aiv_bound.yaml").exists(), product.communication)
+                for component in BUILD.FULL.components:
+                    self.assertEqual((payload / "modules" / component).exists(), component in product.components)
+                self.assertFalse(any((payload / "scheduler/_core").rglob("*.pyc")))
+
     def test_component_selection_is_explicit_and_requires_matching_python(self) -> None:
         """A selected adapter must not end up behind the full source-tree loader."""
         full = BUILD.parse_arguments([]).product

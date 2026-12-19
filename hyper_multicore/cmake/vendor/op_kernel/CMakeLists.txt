@@ -23,7 +23,7 @@ npu_op_kernel_library(ascendc_kernels
     TILING_LIBRARY cust_optiling
 )
 
-if(NOT HP_SELECTED_SOURCES)
+if(NOT HP_SELECTED_SOURCES OR HP_WITH_COMM)
     set(HP_PROVIDER_INCLUDES
         -I${HP_MULTICORE_SOURCE_ROOT}/arch35/include
         -I${HP_MULTICORE_SOURCE_ROOT}/arch35
@@ -47,6 +47,9 @@ npu_op_kernel_options(ascendc_kernels ALL OPTIONS
 
 if(HP_SELECTED_SOURCES)
     foreach(kernel IN LISTS HP_KERNEL_TYPES)
+        if(HP_ARCH35_${kernel} AND NOT EXISTS "${HP_MULTICORE_SOURCE_ROOT}/arch35/sources.json")
+            continue()
+        endif()
         npu_op_kernel_sources(ascendc_kernels
             OP_TYPE ${kernel}
             KERNEL_DIR ./${HP_KERNEL_DIR_${kernel}}

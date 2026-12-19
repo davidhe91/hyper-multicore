@@ -196,7 +196,7 @@ def validate_architectures(root: Path, backends: dict) -> None:
         raise ValueError("Duplicate SHMEM backend architecture or SoC")
 
 
-def _local_targets(root: Path, manifest: dict) -> None:
+def _selected_targets(root: Path, manifest: dict) -> None:
     """Check local kernels independently of communication provider availability."""
     targets = manifest.get("targets")
     components = manifest.get("components")
@@ -204,9 +204,17 @@ def _local_targets(root: Path, manifest: dict) -> None:
             or not all(isinstance(name, str) and name.isidentifier() for name in components)
             or sorted(set(components)) != components):
         raise ValueError("Expected unique, sorted product components")
-    if ("architectures" in manifest
-            or manifest.get("providers") != {"comm": {}} or not isinstance(targets, dict) or not targets):
+    providers = manifest.get("providers")
+    if ("architectures" in manifest or not isinstance(providers, dict) or set(providers) != {"comm"}
+            or not isinstance(targets, dict) or not targets or not isinstance(providers["comm"], dict)):
         raise ValueError("Invalid standalone adapter manifest")
+    backends = providers["comm"]
+    if bool(backends) != ("mega_moe" in components):
+        raise ValueError("Communication providers disagree with selected components")
+    if backends:
+        validate_architectures(root, backends)
+        if {arch: backend["soc_list"] for arch, backend in backends.items()} != targets:
+            raise ValueError("Communication providers disagree with device targets")
     kernel = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel"
     _check_kernel_indexes(kernel, targets)
 
@@ -229,7 +237,7 @@ def read_manifest(root: Path) -> dict:
     """Read and validate framework and backend resources before loading any SO."""
     manifest = json.loads((root / "adapters/manifest.json").read_text(encoding="utf-8"))
     if manifest.get("schema_version") == 3:
-        _local_targets(root, manifest)
+        _selected_targets(root, manifest)
         backends = manifest["providers"]["comm"]
     elif manifest.get("schema_version") == 2 and "components" not in manifest:
         backends = manifest.get("architectures")
@@ -268,7 +276,7 @@ def select_variant(manifest: dict, actual: dict) -> dict:
 
 def select_shmem_backend(manifest: dict, npu_arch: int) -> tuple[str, dict]:
     """Match a device architecture to exactly one packaged SHMEM backend."""
-    backends = manifest.get("architectures", {})
+    backends = manifest.get("providers", {}).get("comm", manifest.get("architectures", {}))
     matches = [(name, entry) for name, entry in backends.items()
                if entry["npu_arch"] == npu_arch]
     if len(matches) != 1:
@@ -296,7 +304,7 @@ def validate_build_records(info: dict, manifest: dict) -> list[dict]:
 
 def validate_backend_provenance(info: dict, manifest: dict) -> None:
     """Match the selected SoCs and SDK identities to the runtime index."""
-    backends = manifest.get("architectures", {})
+    backends = manifest.get("providers", {}).get("comm", manifest.get("architectures", {}))
     built = info.get("architectures", {})
     if set(built) != set(backends) or any(
             any(built[name].get(key) != value for key, value in entry.items()) for name, entry in backends.items()):
@@ -331,7 +339,8 @@ def payload_members(root: Path, info: dict) -> tuple[dict[str, str], set[str]]:
     actual = {p.relative_to(root).as_posix() for prefix in NATIVE_PAYLOAD_DIRS
               for p in (root / prefix).rglob("*") if p.is_file()}
     if info.get("components"):
-        actual.update(p.relative_to(root).as_posix() for p in root.rglob("*.py") if p.is_file())
+        actual.update(p.relative_to(root).as_posix() for p in root.rglob("*")
+                      if p.is_file() and p.suffix in {".py", ".yaml"})
     if actual != set(recorded):
         raise ValueError(f"Payload file set mismatch: missing={sorted(set(recorded)-actual)}, "
                          f"unrecorded={sorted(actual-set(recorded))}")

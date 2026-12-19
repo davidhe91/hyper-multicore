@@ -105,7 +105,8 @@ payload 的 `set_env.bash` 配置 native 库和 vendor 搜索路径，须在启�
 
 ### 按组件构建 wheel
 
-需要在模型中单独使用 MegaGate、MegaMhc 或两者时，按[默认构建](#默认构建)准备环境并安装构建依赖，然后从仓库根目录构建 wheel。
+通过 `--component` 指定一个或多个组件。可选值为 `mega_gate`、`mega_mhc`、`mega_moe`。
+省略该参数或显式选中全部三个组件时使用完整版。按[默认构建](#默认构建)准备环境后，在仓库根目录执行。
 默认包含所有支持的 SoC。以下示例只选择 Ascend950。
 
 ```bash
@@ -117,7 +118,7 @@ python -c 'from hyper_multicore import MegaGate; print(MegaGate.__name__)'
 ```
 
 单选包和完整版都使用 `hyper_multicore` 导入路径，请在不同的 Python 环境中安装。示例假定运行环境已装好
-NumPy、Torch 和配套的 TorchNpu，并已激活 CANN。运行时无需开发 SDK、源码目录或 SHMEM。
+NumPy、Torch 和配套的 TorchNpu，并已激活 CANN。运行时无需开发 SDK 或源码目录。只选择 MegaGate 或 MegaMhc 时无需 SHMEM。
 单选包包含 Route 和 RouteGrad，以及 MegaGate 使用的诊断接口，无法导入 MegaMhc 或 MegaMoeExperts。
 请在源码仓外验证，避免本地同名目录遮蔽已安装的包。
 
@@ -131,6 +132,18 @@ python -m pip install --no-deps dist/*gate.mhc-*.whl
 cd /path/to/model
 source "$(command -v hyper_multicore_set_env.bash)"
 python -c 'from hyper_multicore import MegaGate, MegaMhc'
+```
+
+选择 `mega_moe` 时，包内包含 SHMEM、专家预设和对应的框架适配器，需要 PyYAML。
+通信与资源初始化要求沿用完整版。仅支持 BF16 的目标不会生成 MXFP8 设备内核。
+例如，仅选编专家算子时可使用以下命令。
+
+```bash
+bash build.sh --component mega_moe --jobs 24
+python -m pip install --no-deps dist/*moe-*.whl
+cd /path/to/model
+source "$(command -v hyper_multicore_set_env.bash)"
+python -c 'from hyper_multicore import MegaMoeExperts'
 ```
 
 选编沿用默认构建对 `dist/` 和正式 payload 的清理规则。需要保留上次产物时请先归档。

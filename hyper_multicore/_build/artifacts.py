@@ -281,19 +281,26 @@ def _validate_product(root: Path, info: dict) -> None:
     product = from_metadata(info)
     operators = product.kernels
     _validate_vendor_resources(root, info.get("soc_list"), info.get("host_arch"), operators)
-    if not product.communication:
-        if (root / "shmem").exists() or (root / "host").exists() or not (root / "__init__.py").is_file():
+    if product != FULL:
+        if not (root / "__init__.py").is_file():
             raise RuntimeError("Invalid standalone package layout")
+        if not product.communication and ((root / "shmem").exists() or (root / "host").exists()):
+            raise RuntimeError("Invalid standalone package layout")
+        if product.communication and not (root / "modules/mega_moe/presets/aiv_bound.yaml").is_file():
+            raise RuntimeError("Missing selected training preset")
         expected = {}
         for soc in info["soc_list"]:
             expected.setdefault(SOC_ARCHITECTURES[soc], []).append(soc)
             config = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel/config" / soc
             actual = {p.stem for p in config.glob("*.json")} - {"binary_info_config"}
-            if actual != set(operators):
+            required = set(operators)
+            if product.communication and SOC_ARCHITECTURES[soc] == "arch35":
+                required.update(("hyper_mega_moe_mxfp8", "hyper_mega_moe_mxfp8_grad"))
+            if actual != required:
                 raise RuntimeError(f"Unexpected selected operator indexes: {soc}/{sorted(actual)}")
         if info.get("targets") != expected:
             raise RuntimeError("Invalid standalone package layout")
-    elif "ascend950" in info["soc_list"]:
+    if product.communication and "ascend950" in info["soc_list"]:
         tiler = root / TYPED_MXFP8_TILER_LIBRARY
         if not tiler.is_file() or not tiler.stat().st_size:
             raise RuntimeError(f"Missing native payload file: {TYPED_MXFP8_TILER_LIBRARY}")
