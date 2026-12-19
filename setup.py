@@ -45,6 +45,9 @@ info = (
 )
 
 
+SELECTED = bool(info and info.get("components"))
+
+
 def get_install_requires() -> list[str]:
     """Read runtime requirements without constraining framework distribution versions."""
     requirements = [
@@ -52,6 +55,8 @@ def get_install_requires() -> list[str]:
         for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
+    if SELECTED:
+        return [item for item in requirements if not item.lower().startswith("pyyaml")]
     return requirements
 
 
@@ -68,7 +73,8 @@ class BuildPy(build_py):
             package_build = Path(self.build_lib) / "hyper_multicore"
             if package_build.exists():
                 shutil.rmtree(package_build)
-        super().run()
+        if not SELECTED:
+            super().run()
         if info is not None:
             shutil.copytree(payload, Path(self.build_lib) / "hyper_multicore", dirs_exist_ok=True)
 
@@ -91,11 +97,11 @@ setup(
     license="Apache-2.0",
     license_files=["LICENSE", "Third_Party_Open_Source_Software_Notice"],
     python_requires=BUILD_HELPERS.PYTHON_REQUIRES,
-    packages=find_packages(include=["hyper_multicore", "hyper_multicore.*"]),
+    packages=["hyper_multicore"] if SELECTED else find_packages(include=["hyper_multicore", "hyper_multicore.*"]),
     install_requires=get_install_requires(),
     scripts=["scripts/hyper_multicore_set_env.bash", "scripts/hyper_multicore_build_info"],
     include_package_data=False,
-    package_data={"hyper_multicore": ["modules/mega_moe/presets/*.yaml",
+    package_data={} if SELECTED else {"hyper_multicore": ["modules/mega_moe/presets/*.yaml",
                                       "ops/runtime/*.h", "ops/runtime/*.hpp",
                                       "ops/common/*.h", "ops/common/mega_moe/*.h"]},
     cmdclass={"build_py": BuildPy},

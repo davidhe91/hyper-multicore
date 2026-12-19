@@ -27,10 +27,13 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from collections.abc import Iterator
+from types import ModuleType
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from packaging.utils import canonicalize_name
 from ._bootstrap import load_module
+from .products import FULL, from_metadata
 from .build_utils import version_label
 from .soc_selection import DEFAULT_SOC_LIST, SOC_ARCHITECTURES, SUPPORTED_SOCS
 
@@ -40,14 +43,6 @@ _MANIFEST = load_module("native_manifest")
 TYPED_MXFP8_TILER_LIBRARY = "lib/libhyper_multicore_qbmm_tiling.so"
 REQUIRED_LIBRARIES = (
     "lib/vendors/hyper_multicore_nn/op_api/lib/libcust_opapi.so",
-)
-_VENDOR_OPERATORS = (
-    "hyper_mega_moe",
-    "hyper_mega_moe_grad",
-    "hyper_mega_mhc",
-    "hyper_mega_mhc_grad",
-    "hyper_mega_gate_route",
-    "hyper_mega_gate_route_grad",
 )
 
 
@@ -95,13 +90,13 @@ def _shmem_cpp_test_sources(root: Path) -> list[Path]:
 def _source_identity(root: Path) -> dict:
     """Hash build inputs and record the checkout commit."""
     inputs = {}
-    for directory in ("hyper_multicore", "scripts"):
+    for directory in ("hyper_multicore", "scripts", "operators", "sdk/src"):
         for path in sorted((root / directory).rglob("*")):
             if path.is_file() and (
                 path.name == "hyper_multicore_build_info"
                 or path.suffix
                 in {".py", ".asc", ".cpp", ".cc", ".h", ".hpp", ".sh", ".bash",
-                    ".patch", ".json", ".ini", ".cmake", ".txt"}
+                    ".toml", ".patch", ".json", ".ini", ".cmake", ".txt"}
             ):
                 if any(part in {"lib", "__pycache__"} for part in path.relative_to(root).parts):
                     continue
@@ -122,7 +117,7 @@ def _source_identity(root: Path) -> dict:
 
 
 @contextmanager
-def identity_phase(timings, name):
+def identity_phase(timings: dict, name: str) -> Iterator[None]:
     """Diagnostic timings never enter artifact fingerprints."""
     started = time.monotonic()
     try:
@@ -146,7 +141,8 @@ def validate_build_python() -> None:
         raise ValueError(f"Native builds require Python {PYTHON_REQUIRES}; found {version}")
 
 
-def build_identity(root: Path, soc_list: str, *, source=None, timings=None, expected_versions=None) -> dict:
+def build_identity(root: Path, soc_list: str, *, source: dict | None = None, timings: dict | None = None,
+                   expected_versions: dict | None = None) -> dict:
     """Record the installed framework and actual build inputs without cache certification."""
     timings = {} if timings is None else timings
     validate_build_python()
@@ -177,7 +173,9 @@ def cann_identity(cann_root: Path) -> dict:
     }
 
 
-def identity_metadata(root, soc_list, torch, torch_version, pta_version, source):
+def identity_metadata(root: Path, soc_list: str, torch: ModuleType, torch_version: str,
+                      pta_version: str, source: dict) -> dict:
+    """Describe the caller's framework, CANN and selected SoCs without probing devices."""
     return {
         "schema_version": 1,
         "component_version": COMPONENT_VERSION,
@@ -242,7 +240,8 @@ def _kernel_index_resources(kernel_root: Path, index: Path, device_arch: str) ->
     return required
 
 
-def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str) -> None:
+def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str,
+                               operators=FULL.kernels) -> None:
     """Apply the vendor build's required runtime-resource checks at packaging time."""
     if (
         not isinstance(soc_list, list)
@@ -261,7 +260,7 @@ def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str) 
     for soc in soc_list:
         indexes = [vendor / f"kernel/config/{soc}/binary_info_config.json"]
         required = [*host_libraries, vendor / f"config/{soc}/aic-{soc}-ops-info.json", *indexes]
-        for operator in _VENDOR_OPERATORS:
+        for operator in operators:
             index = vendor / f"kernel/config/{soc}/{operator}.json"
             required.append(index)
             indexes.append(index)
@@ -275,6 +274,29 @@ def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str) 
         for path in required:
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError(f"Missing or empty native payload resource: {path.relative_to(root)}")
+
+
+def _validate_product(root: Path, info: dict) -> None:
+    """Keep full product requirements independent of the standalone kernel inventory."""
+    product = from_metadata(info)
+    operators = product.kernels
+    _validate_vendor_resources(root, info.get("soc_list"), info.get("host_arch"), operators)
+    if not product.communication:
+        if (root / "shmem").exists() or (root / "host").exists() or not (root / "__init__.py").is_file():
+            raise RuntimeError("Invalid standalone package layout")
+        expected = {}
+        for soc in info["soc_list"]:
+            expected.setdefault(SOC_ARCHITECTURES[soc], []).append(soc)
+            config = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel/config" / soc
+            actual = {p.stem for p in config.glob("*.json")} - {"binary_info_config"}
+            if actual != set(operators):
+                raise RuntimeError(f"Unexpected selected operator indexes: {soc}/{sorted(actual)}")
+        if info.get("targets") != expected:
+            raise RuntimeError("Invalid standalone package layout")
+    elif "ascend950" in info["soc_list"]:
+        tiler = root / TYPED_MXFP8_TILER_LIBRARY
+        if not tiler.is_file() or not tiler.stat().st_size:
+            raise RuntimeError(f"Missing native payload file: {TYPED_MXFP8_TILER_LIBRARY}")
 
 
 def validate_payload(root: Path, info: dict) -> None:
@@ -293,11 +315,7 @@ def validate_payload(root: Path, info: dict) -> None:
             raise RuntimeError(f"Missing native payload file: {relative}")
     if (root / "lib/framework").exists() or (root / "shmem/lib/framework").exists():
         raise RuntimeError("Expected only the shared Torch adapter in each variant; stale framework layout")
-    _validate_vendor_resources(root, info.get("soc_list"), info.get("host_arch"))
-    if "ascend950" in info["soc_list"]:
-        tiler = root / TYPED_MXFP8_TILER_LIBRARY
-        if not tiler.is_file() or not tiler.stat().st_size:
-            raise RuntimeError(f"Missing native payload file: {TYPED_MXFP8_TILER_LIBRARY}")
+    _validate_product(root, info)
     try:
         manifest = _MANIFEST.read_manifest(root)
         _MANIFEST.check_integrity(root, info, manifest)
@@ -306,6 +324,7 @@ def validate_payload(root: Path, info: dict) -> None:
     expected_version = (
         COMPONENT_VERSION if info.get("build_mode") == "all" else artifact_version(info["variants"][0]["pta_version"])
     )
+    expected_version = from_metadata(info).version(expected_version)
     if info["artifact_version"] != expected_version:
         raise RuntimeError("Payload version does not match its framework matrix")
     if info.get("build_mode") not in ("current", "all"):
@@ -355,7 +374,7 @@ def main() -> None:
         validate_payload(args.output, json.loads((args.output / "build_info.json").read_text(encoding="utf-8")))
 
 
-def installed_packages():
+def installed_packages() -> list[dict[str, str]]:
     """Observe actual distributions for provenance, without enforcing a dependency lock."""
     return sorted([{"name": canonicalize_name(d.metadata["Name"]), "version": d.version}
                    for d in metadata.distributions() if d.metadata["Name"]], key=lambda p: (p["name"], p["version"]))

@@ -47,13 +47,8 @@ __all__ = [
 
 import torch
 
-from hyper_multicore._loader import (
-    NativeComponentUnavailableError,
-    load_torch_npu,
-    get_multicore_paths,
-    preload_vendor_library,
-    native_loading, native_context, native_ready,
-)
+from hyper_multicore.torch._registration import _load_native
+from hyper_multicore.torch.gate import _mega_gate_route, _mega_gate_route_grad  # pylint: disable=unused-import
 from hyper_multicore.diagnostics import MegaKernelDiagnostics
 
 
@@ -66,35 +61,6 @@ def _launch_diagnostic_out(
     with diagnostics.launch(parameters, direction=direction, event_counters=event_counters) as call:
         return operator(*inputs, call.runtime_config_tensor, call.event_counters, call.diagnostic_buffer,
                         *outputs, *attributes)
-
-
-def _load_native() -> None:
-    """Register the ABI-specific native adapter once on first operation."""
-    if native_ready("torch"):
-        return
-    load_torch_npu()
-    vendor_root, adapter_path = get_multicore_paths()
-    with native_loading("torch") as needed:
-        if not needed:
-            return
-        preload_vendor_library(vendor_root)
-        try:
-            torch.ops.load_library(str(adapter_path))
-            if torch.ops.hyper_multicore.mega_moe_transport_version() != 2:
-                raise RuntimeError("adapter transport ABI mismatch; rebuild the Torch adapter")
-            # Torch exposes operator alias metadata through this private schema attribute.
-            schema = torch.ops.hyper_multicore.mega_moe_grad.default._schema  # pylint: disable=protected-access
-            dispatch_alias = schema.arguments[0].alias_info.before_set
-            input_grad_alias = schema.arguments[12].alias_info.before_set
-            if not dispatch_alias or dispatch_alias != input_grad_alias:
-                raise RuntimeError("adapter does not declare backward dispatch storage reuse; "
-                                   "rebuild the Torch adapter")
-        except (AttributeError, OSError, RuntimeError) as error:
-            raise NativeComponentUnavailableError(
-                "[HP-NATIVE-FRAMEWORK-ADAPTER-LOAD-FAILED] component=multicore framework=torch "
-                f"library={adapter_path} error={error}; {native_context()}. "
-                "Check the Python/Torch/torch_npu/CANN version combination and rebuild the Torch adapter."
-            ) from error
 
 
 # ---------------------------------------------------------------------------
@@ -948,99 +914,6 @@ def moe_token_permute_grad(
     _load_native()
     return torch.ops.hyper_multicore.moe_token_permute_grad(
         grad_permuted_tokens, sorted_indices, num_tokens, top_k
-    )
-
-
-def _mega_gate_route(
-    logits: torch.Tensor,
-    text_bias: torch.Tensor,
-    vision_bias: torch.Tensor,
-    image_mask: torch.Tensor,
-    runtime_config: torch.Tensor,
-    diagnostic_buffer: torch.Tensor,
-    *,
-    top_k: int,
-    routed_scaling_factor: float,
-    use_vision_bias: bool,
-    diagnostics: MegaKernelDiagnostics | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Run HyperMegaGateRoute with text-only or per-token vision bias.
-
-    Args:
-        logits: Borrowed contiguous FP32 ``[tokens, expert_count]`` tensor.
-        text_bias: Borrowed contiguous FP32 ``[expert_count]`` text selection bias.
-        vision_bias: Borrowed contiguous FP32 ``[expert_count]`` vision selection bias.
-        image_mask: Borrowed contiguous BOOL token mask, or the shared ``[1]`` placeholder.
-        runtime_config: Internal UINT8 AIV pipeline descriptors.
-        diagnostic_buffer: Internal UINT8 cycle-record buffer or disabled placeholder.
-        top_k: Number of selected experts in ``[1, expert_count]``.
-        routed_scaling_factor: Finite factor applied to routed weights.
-        use_vision_bias: Whether ``image_mask`` selects between text and vision bias.
-
-    Returns:
-        FP32 routing weights, route scores, selected scores and normalization
-        denominator, plus INT64 expert indices. The final three FP32 tensors
-        are internal forward state consumed by MegaGate backward.
-        Completion follows current-stream order.
-    """
-    _load_native()
-    if diagnostics is not None:
-        tokens, experts = logits.shape
-        outputs = (
-            torch.empty((tokens, top_k), dtype=logits.dtype, device=logits.device),
-            torch.empty((tokens, top_k), dtype=torch.int64, device=logits.device),
-            torch.empty((tokens, experts), dtype=logits.dtype, device=logits.device),
-            torch.empty((tokens, top_k), dtype=logits.dtype, device=logits.device),
-            torch.empty((tokens, 1), dtype=logits.dtype, device=logits.device),
-        )
-        parameters = (logits, text_bias, vision_bias, image_mask, runtime_config, diagnostic_buffer, *outputs)
-        with diagnostics.launch(parameters, direction="forward") as call:
-            return torch.ops.hyper_multicore.mega_gate_route_out(
-                logits, text_bias, vision_bias, image_mask, call.runtime_config_tensor, call.diagnostic_buffer,
-                *outputs, top_k, routed_scaling_factor, use_vision_bias,
-            )
-    return torch.ops.hyper_multicore.mega_gate_route(
-        logits,
-        text_bias,
-        vision_bias,
-        image_mask,
-        runtime_config,
-        diagnostic_buffer,
-        top_k,
-        routed_scaling_factor,
-        use_vision_bias,
-    )
-
-
-def _mega_gate_route_grad(
-    logits: torch.Tensor,
-    route_scores: torch.Tensor,
-    selected_scores: torch.Tensor,
-    normalization_denominator: torch.Tensor,
-    expert_indices: torch.Tensor,
-    grad_routing_weights: torch.Tensor,
-    runtime_config: torch.Tensor,
-    diagnostic_buffer: torch.Tensor,
-    *,
-    top_k: int,
-    routed_scaling_factor: float,
-) -> torch.Tensor:
-    """Differentiate the sqrt-softplus Route with RouteGrad and CANN post kernels.
-
-    All tensors are borrowed, contiguous, and complete in current-stream order.
-    """
-    _load_native()
-    return torch.ops.hyper_multicore.mega_gate_route_grad(
-        logits,
-        route_scores,
-        selected_scores,
-        normalization_denominator,
-        expert_indices,
-        grad_routing_weights,
-        runtime_config,
-        diagnostic_buffer,
-        top_k,
-        routed_scaling_factor,
     )
 
 

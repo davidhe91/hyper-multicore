@@ -23,73 +23,87 @@ npu_op_kernel_library(ascendc_kernels
     TILING_LIBRARY cust_optiling
 )
 
+if(NOT HP_SELECTED_SOURCES)
+    set(HP_PROVIDER_INCLUDES
+        -I${HP_MULTICORE_SOURCE_ROOT}/arch35/include
+        -I${HP_MULTICORE_SOURCE_ROOT}/arch35
+        -I${HP_SHMEM_SDK_ROOT}/src
+        -I${HP_SHMEM_SDK_ROOT}/include
+        -I${HP_SHMEM_SDK_ROOT}/src/device
+        -I${HP_MULTICORE_SOURCE_ROOT}/shmem
+    )
+endif()
+
 npu_op_kernel_options(ascendc_kernels ALL OPTIONS
     -I${HP_MULTICORE_SOURCE_ROOT}
-    -I${HP_MULTICORE_SOURCE_ROOT}/arch35/include
-    -I${HP_MULTICORE_SOURCE_ROOT}/arch35
     -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc/include
     -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc
     -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc/include/utils
     -I${CANN_OP_COMMON_INCLUDE}
-    -I${HP_SHMEM_SDK_ROOT}/src
-    -I${HP_SHMEM_SDK_ROOT}/include
-    -I${HP_SHMEM_SDK_ROOT}/src/device
-    -I${HP_MULTICORE_SOURCE_ROOT}/shmem
+    ${HP_PROVIDER_INCLUDES}
     -Wno-macro-redefined
     -Wno-ignored-attributes
 )
 
-npu_op_kernel_sources(ascendc_kernels
-    OP_TYPE HyperMegaMoe
-    KERNEL_DIR ./hyper_mega_moe/op_kernel
-    KERNEL_FILE hyper_mega_moe.cpp
-    SOC_SERIES ${ASCEND_COMPUTE_UNIT}
-)
-npu_op_kernel_sources(ascendc_kernels
-    OP_TYPE HyperMegaMhc
-    KERNEL_DIR ./hyper_mega_mhc/op_kernel
-    KERNEL_FILE hyper_mega_mhc.cpp
-    SOC_SERIES ${ASCEND_COMPUTE_UNIT}
-)
-npu_op_kernel_sources(ascendc_kernels
-    OP_TYPE HyperMegaMoeGrad
-    KERNEL_DIR ./hyper_mega_moe_grad/op_kernel
-    KERNEL_FILE hyper_mega_moe_grad.cpp
-    SOC_SERIES ${ASCEND_COMPUTE_UNIT}
-)
-npu_op_kernel_sources(ascendc_kernels
-    OP_TYPE HyperMegaMhcGrad
-    KERNEL_DIR ./hyper_mega_mhc_grad/op_kernel
-    KERNEL_FILE hyper_mega_mhc_grad.cpp
-    SOC_SERIES ${ASCEND_COMPUTE_UNIT}
-)
-npu_op_kernel_sources(ascendc_kernels
-    OP_TYPE HyperMegaGateRoute
-    KERNEL_DIR ./hyper_mega_gate/op_kernel
-    KERNEL_FILE hyper_mega_gate_route.cpp
-    SOC_SERIES ${ASCEND_COMPUTE_UNIT}
-)
-npu_op_kernel_sources(ascendc_kernels
-    OP_TYPE HyperMegaGateRouteGrad
-    KERNEL_DIR ./hyper_mega_gate_grad/op_kernel
-    KERNEL_FILE hyper_mega_gate_route_grad.cpp
-    SOC_SERIES ${ASCEND_COMPUTE_UNIT}
-)
-
-
-if(EXISTS "${HP_MULTICORE_SOURCE_ROOT}/arch35/sources.json")
+if(HP_SELECTED_SOURCES)
+    foreach(kernel IN LISTS HP_KERNEL_TYPES)
+        npu_op_kernel_sources(ascendc_kernels
+            OP_TYPE ${kernel}
+            KERNEL_DIR ./${HP_KERNEL_DIR_${kernel}}
+            KERNEL_FILE ${HP_KERNEL_FILE_${kernel}}
+            SOC_SERIES ${ASCEND_COMPUTE_UNIT})
+    endforeach()
+else()
     npu_op_kernel_sources(ascendc_kernels
-        OP_TYPE HyperMegaMoeMxfp8
-        KERNEL_DIR ./hyper_mega_moe_mxfp8/op_kernel
-        KERNEL_FILE hyper_mega_moe_mxfp8.cpp
-        SOC_SERIES ${ASCEND_COMPUTE_UNIT})
+        OP_TYPE HyperMegaMoe
+        KERNEL_DIR ./hyper_mega_moe/op_kernel
+        KERNEL_FILE hyper_mega_moe.cpp
+        SOC_SERIES ${ASCEND_COMPUTE_UNIT}
+    )
     npu_op_kernel_sources(ascendc_kernels
-        OP_TYPE HyperMegaMoeMxfp8Grad
-        KERNEL_DIR ./hyper_mega_moe_mxfp8_grad/op_kernel
-        KERNEL_FILE hyper_mega_moe_mxfp8_grad.cpp
-        SOC_SERIES ${ASCEND_COMPUTE_UNIT})
+        OP_TYPE HyperMegaMhc
+        KERNEL_DIR ./hyper_mega_mhc/op_kernel
+        KERNEL_FILE hyper_mega_mhc.cpp
+        SOC_SERIES ${ASCEND_COMPUTE_UNIT}
+    )
+    npu_op_kernel_sources(ascendc_kernels
+        OP_TYPE HyperMegaMoeGrad
+        KERNEL_DIR ./hyper_mega_moe_grad/op_kernel
+        KERNEL_FILE hyper_mega_moe_grad.cpp
+        SOC_SERIES ${ASCEND_COMPUTE_UNIT}
+    )
+    npu_op_kernel_sources(ascendc_kernels
+        OP_TYPE HyperMegaMhcGrad
+        KERNEL_DIR ./hyper_mega_mhc_grad/op_kernel
+        KERNEL_FILE hyper_mega_mhc_grad.cpp
+        SOC_SERIES ${ASCEND_COMPUTE_UNIT}
+    )
+    npu_op_kernel_sources(ascendc_kernels
+        OP_TYPE HyperMegaGateRoute
+        KERNEL_DIR ./hyper_mega_gate/op_kernel
+        KERNEL_FILE hyper_mega_gate_route.cpp
+        SOC_SERIES ${ASCEND_COMPUTE_UNIT}
+    )
+    npu_op_kernel_sources(ascendc_kernels
+        OP_TYPE HyperMegaGateRouteGrad
+        KERNEL_DIR ./hyper_mega_gate_grad/op_kernel
+        KERNEL_FILE hyper_mega_gate_route_grad.cpp
+        SOC_SERIES ${ASCEND_COMPUTE_UNIT}
+    )
+
+    if(EXISTS "${HP_MULTICORE_SOURCE_ROOT}/arch35/sources.json")
+        npu_op_kernel_sources(ascendc_kernels
+            OP_TYPE HyperMegaMoeMxfp8
+            KERNEL_DIR ./hyper_mega_moe_mxfp8/op_kernel
+            KERNEL_FILE hyper_mega_moe_mxfp8.cpp
+            SOC_SERIES ${ASCEND_COMPUTE_UNIT})
+        npu_op_kernel_sources(ascendc_kernels
+            OP_TYPE HyperMegaMoeMxfp8Grad
+            KERNEL_DIR ./hyper_mega_moe_mxfp8_grad/op_kernel
+            KERNEL_FILE hyper_mega_moe_mxfp8_grad.cpp
+            SOC_SERIES ${ASCEND_COMPUTE_UNIT})
+    endif()
 endif()
-
 npu_op_package_add(${package_name}
     LIBRARY ascendc_kernels
 )

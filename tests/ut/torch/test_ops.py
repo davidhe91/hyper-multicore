@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 from hyper_multicore._loader import NativeComponentUnavailableError
 from hyper_multicore import _loader
-from hyper_multicore.torch import ops
+from hyper_multicore.torch import _registration, ops
 from tests.common.mark_utils import arg_mark
 
 
@@ -39,7 +39,7 @@ class TestTorchOps(unittest.TestCase):
         """Isolate backend registration from the native adapter schema checks."""
         _loader._loaded_kinds.clear()
         _loader._native_failure = None
-        patcher = patch.object(ops, "load_torch_npu")
+        patcher = patch.object(_registration, "load_torch_npu")
         self.backend = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -65,8 +65,8 @@ class TestTorchOps(unittest.TestCase):
         Expectation: Preserve the failed library and original ABI error.
         """
         with (
-            patch.object(ops, "get_multicore_paths", return_value=(Path("vendor"), Path("bad.so"))),
-            patch.object(ops, "preload_vendor_library"),
+            patch.object(_registration, "get_multicore_paths", return_value=(Path("vendor"), Path("bad.so"))),
+            patch.object(_registration, "preload_vendor_library"),
             patch.object(ops.torch.ops, "load_library", side_effect=OSError("bad ABI")),
             self.assertRaisesRegex(NativeComponentUnavailableError, "ADAPTER-LOAD-FAILED.*bad ABI"),
         ):
@@ -80,8 +80,8 @@ class TestTorchOps(unittest.TestCase):
         Expectation: Register once per cache lifetime and retain transport and alias validation.
         """
         with (
-            patch.object(ops, "get_multicore_paths", return_value=(Path("vendor"), Path("good.so"))),
-            patch.object(ops, "preload_vendor_library") as preload,
+            patch.object(_registration, "get_multicore_paths", return_value=(Path("vendor"), Path("good.so"))),
+            patch.object(_registration, "preload_vendor_library") as preload,
             patch.object(ops.torch.ops, "load_library") as load,
             patch.object(ops.torch.ops.hyper_multicore, "mega_moe_transport_version",
                          return_value=2, create=True) as version,

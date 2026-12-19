@@ -34,6 +34,7 @@ from . import artifacts as HELPERS, framework_environments as FRAMEWORK
 from . import vendor_cache as VENDOR
 from . import command_runner as CONSOLE, build_workspace as WORKSPACE
 from ._bootstrap import load_module
+from .products import FULL, STANDALONE
 from .command_runner import message
 from .build_utils import atomic_json as write_json, measured, version_label
 from .build_state import BuildContext, BuildResult, PreparedFramework
@@ -114,14 +115,17 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
     payload = directory / "payload"
     payload.mkdir()
     env = adapter_environment(python, isolated=run.isolated)
-    architectures = sorted({str(sdk["npu_arch"]) for sdk in sdks.values()})
-    definitions = [
-        f"-DHP_ROUTE_SORT_HEADERS={common.parent / 'route-sort-headers'}",
-        f"-DHP_MULTICORE_VENDOR_ROOT={common / 'lib/vendors/hyper_multicore_nn'}",
-        f"-DHP_MULTICORE_NPU_ARCHS={';'.join(architectures)}",
-    ]
+    definitions = [f"-DHP_MULTICORE_VENDOR_ROOT={common / 'lib/vendors/hyper_multicore_nn'}"]
+    if getattr(args, "product", FULL) == FULL:
+        architectures = sorted({str(sdk["npu_arch"]) for sdk in sdks.values()})
+        definitions.extend([f"-DHP_ROUTE_SORT_HEADERS={common.parent / 'route-sort-headers'}",
+                            f"-DHP_MULTICORE_NPU_ARCHS={';'.join(architectures)}"])
+    else:
+        definitions.append(f"-DHP_SELECTED_SOURCES={common.parent / 'selected.cmake'}")
     compile_adapter(python, directory / "torch", payload, "torch", definitions, args, run, env, identifier)
     validate_elf(payload / "libhyper_multicore_torch.so", identity["host_arch"], run.commands, env)
+    if getattr(args, "product", FULL) != FULL:
+        load_module("selected").check_adapter(python, run, common, payload, env, identifier)
     for backend, sdk in sdks.items():
         selected_env = shmem_environment(env, common, sdk)
         output = payload / "shmem" / backend
@@ -156,7 +160,7 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
               "native_build_identity": {k: identity[k] for k in ("build_commit", "source_sha256", "build_fingerprint")}}
     write_json(directory / "identity.json", record)
     run.commands.add_event({"stage": "adapter", "pta_version": identity["pta_version"],
-                           "architectures": list(sdks), "compiled": True, "compiler_jobs": args.jobs})
+                           "architectures": list(args.architectures), "compiled": True, "compiler_jobs": args.jobs})
     return payload, record
 
 
@@ -250,7 +254,7 @@ def _build(args, run: BuildContext, transaction: SourceGuard) -> BuildResult:
     with measured(run.events, "framework-preparation"):
         _, pythons, identities = prepare_frameworks(args, run)
     with measured(run.events, "common-compilation"):
-        common, sdk = build_common(args, run, Path(sys.executable).absolute())
+        common, sdk = build_common(args, run, Path(sys.executable).absolute(), identities)
     transaction.check_source()
     with measured(run.events, "adapter-phase"):
         outputs, records = build_adapters(args, run, pythons, identities, common, sdk, transaction)
@@ -379,12 +383,15 @@ def build_progress_summary(args: argparse.Namespace, run: BuildContext, framewor
     message(f"Build log: {run.directory / 'build.log'}")
 
 
-def build_common(args: argparse.Namespace, run: BuildContext, python: Path) -> tuple[Path, dict[str, dict]]:
+def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
+                 identities: list[dict] | None = None) -> tuple[Path, dict[str, dict]]:
     """Use caller CANN tools for SDK/ops and cached vendor resources in either mode."""
     directory = NATIVE / "common" / WORKSPACE.safe_component(platform.machine())
     WORKSPACE.reset_workspace(directory, ROOT)
     common = directory / "payload"
     env = FRAMEWORK.cann_tool_environment(python, isolated=False)
+    if getattr(args, "product", FULL) != FULL:
+        return load_module("selected").build_selected(args, run, directory, identities, env), {}
     message(f"Common CANN tools: Python {python}; using caller environment")
     env.update(PYTHON_BIN=str(python), HP_NATIVE_STAGE="common", HP_COMPONENT_ROOT=str(common),
                HP_NATIVE_WORK_ROOT=str(directory / "work"), HP_SHMEM_WORK_ROOT=str(NATIVE / "sdk" / platform.machine()),
@@ -449,7 +456,7 @@ def build_shared_host_planner(
     python: Path, host_arch: str, args: argparse.Namespace, run: BuildContext, common: Path,
 ) -> None:
     """Build the Python ABI extension once for the entire wheel."""
-    if "ascend910_93" not in args.soc_list.split(","):
+    if not getattr(args, "product", FULL).communication or "ascend910_93" not in args.soc_list.split(","):
         return
     planner = common / MANIFEST.HOT_REPLICA_HOST_PLANNER
     env = adapter_environment(python, isolated=run.isolated)
@@ -598,6 +605,29 @@ def build_adapters(
     return list(outputs), list(records)
 
 
+def _adapter_manifest(args, identity, records, backends):
+    """Keep the legacy communication inventory intact for the full product."""
+    manifest = {
+        "schema_version": 2,
+        "architectures": backends,
+        "python_abi": identity["python_abi"],
+        "host_arch": identity["host_arch"],
+        "variants": [
+            {k: record[k] for k in
+             ("id", "torch_release", "pta_release", "torch_cxx11_abi", "torch_so", "shmem_so",
+              *(key for _, key in MANIFEST.HOT_REPLICA_BF16_TARGETS.values())) if k in record}
+            for record in records
+        ],
+        "validated_runtime_pairs": [],
+        "known_runtime_issues": [],
+    }
+    if getattr(args, "product", FULL) != FULL:
+        manifest.pop("architectures")
+        manifest.update(schema_version=3, components=list(args.product.components), targets=args.architectures,
+                        providers={"comm": {}})
+    return manifest
+
+
 def assemble_payload(
     args: argparse.Namespace, run_id: str, identities: list[dict], outputs: list[Path],
     records: list[dict], common: Path, architectures: dict[str, dict],
@@ -614,20 +644,7 @@ def assemble_payload(
     }
     if "ascend910_93" in backends.get("arch22", {}).get("soc_list", ()):
         backends["arch22"]["capabilities"] = {"bf16_replica_partials": True, "bf16_pull_runtime_rows": True}
-    manifest = {
-        "schema_version": 2,
-        "architectures": backends,
-        "python_abi": identities[0]["python_abi"],
-        "host_arch": identities[0]["host_arch"],
-        "variants": [
-            {k: record[k] for k in
-             ("id", "torch_release", "pta_release", "torch_cxx11_abi", "torch_so", "shmem_so",
-              *(key for _, key in MANIFEST.HOT_REPLICA_BF16_TARGETS.values())) if k in record}
-            for record in records
-        ],
-        "validated_runtime_pairs": [],
-        "known_runtime_issues": [],
-    }
+    manifest = _adapter_manifest(args, identities[0], records, backends)
     write_json(payload / "adapters/manifest.json", manifest)
     info = {
         **identities[0],
@@ -645,6 +662,10 @@ def assemble_payload(
             MANIFEST.file_sha256(ROOT / "hyper_multicore/_build/frameworks.lock.json") if args.all else None
         ),
     }
+    if "components" in manifest:
+        info.update({k: manifest[k] for k in ("components", "targets", "providers")})
+        info["plan_fingerprint"] = json.loads((common.parent / "plan.json").read_text(encoding="utf-8"))["fingerprint"]
+        info["artifact_version"] = args.product.version(info["artifact_version"])
     info["native_sha256"] = {p.relative_to(payload).as_posix(): MANIFEST.file_sha256(p) for p in payload.rglob("*.so")}
     info["payload_sha256"] = _payload_hashes(payload)
     HELPERS.validate_payload(payload, info)
@@ -699,6 +720,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all", action="store_true",
                         help="Build every configured framework target; adapter concurrency follows --jobs")
+    parser.add_argument("--component", choices=tuple(STANDALONE), help="Build one training component")
     parser.add_argument("--soc-list", default=DEFAULT_SOC_LIST)
     parser.add_argument("--jobs", type=int, default=os.cpu_count(),
                         help="Compiler job budget, shared by concurrent adapters")
@@ -707,6 +729,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Run lightweight build source checks (default: on with --all, otherwise off)")
     parser.add_argument("--native-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    args.product = STANDALONE.get(args.component, FULL)
+    if args.component and args.native_only:
+        parser.error("--component requires the matching Python wheel and cannot be combined with --native-only")
     args.tests = args.all if args.tests is None else args.tests == "on"
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -786,7 +811,9 @@ def framework_failure(identity: dict, args: argparse.Namespace, python: Path, er
               f"; Python={python}; compiler={compiler}\n{error}")
     if re.search(r"C\+\+20.*(?:required|support)|cxx_std_20|(?:gnu|c)\+\+20.*(?:invalid|unrecognized)",
                  str(error), re.IGNORECASE):
+        component = getattr(args, "component", None)
         command = ["bash", "build.sh", *(["--all"] if args.all else []),
+                   *(["--component", component] if component else []),
                    "--soc-list", args.soc_list, "--jobs", str(args.jobs),
                    "--tests", "on" if args.tests else "off"]
         detail += (

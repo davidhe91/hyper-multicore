@@ -26,9 +26,12 @@ import sys
 root = Path(sys.argv[1]).resolve()
 try:
     manifest = json.loads((root / "adapters/manifest.json").read_text())
-    if manifest["schema_version"] != 2 or not manifest["architectures"]:
+    if manifest["schema_version"] == 3:
+        import runpy
+        runpy.run_path(str(root / "_native_manifest.py"))["read_manifest"](root)
+    elif manifest["schema_version"] != 2 or not manifest["architectures"]:
         raise ValueError("Unsupported or empty SHMEM manifest")
-    for name, backend in manifest["architectures"].items():
+    for name, backend in manifest.get("architectures", {}).items():
         if backend["shmem_root"] != f"shmem/lib/{name}" or Path(name).name != name:
             raise ValueError(f"Invalid SHMEM backend: {name}")
         for library in ("libhyper_multicore_shmem_ops.so", "shmem/libhyper_multicore_shmem.so"):

@@ -150,6 +150,8 @@ def validate_wheel_payload(archive: zipfile.ZipFile, names: list[str], payload: 
         for n in names
         if any(n.startswith("hyper_multicore/" + prefix + "/") for prefix in MANIFEST.NATIVE_PAYLOAD_DIRS)
     }
+    if info.get("components"):
+        actual = {n for n in names if n.startswith("hyper_multicore/") and n != "hyper_multicore/build_info.json"}
     if actual != expected:
         raise ValueError("Wheel native payload membership mismatch")
     for name, checksum in info["payload_sha256"].items():
@@ -171,7 +173,7 @@ class SourceGuard:
     def observe(self) -> tuple[dict, dict[str, tuple[int, int, int, int]]]:
         """Record content and file generations, including edit-and-restore changes."""
         paths = []
-        for name in ("hyper_multicore", "scripts"):
+        for name in ("hyper_multicore", "scripts", "operators", "sdk/src"):
             paths.extend(p for p in (self.root / name).rglob("*")
                          if p.is_file() and not {"lib", "__pycache__"}.intersection(p.relative_to(self.root).parts))
         paths.extend(self.root / name for name in

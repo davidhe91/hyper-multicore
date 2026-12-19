@@ -196,15 +196,46 @@ def validate_architectures(root: Path, backends: dict) -> None:
         raise ValueError("Duplicate SHMEM backend architecture or SoC")
 
 
+def _local_targets(root: Path, manifest: dict) -> None:
+    """Check local kernels independently of communication provider availability."""
+    targets = manifest.get("targets")
+    components = manifest.get("components")
+    if not isinstance(components, list) or len(components) != 1 or not isinstance(components[0], str):
+        raise ValueError("Expected one standalone component")
+    if (not components[0].isidentifier() or "architectures" in manifest
+            or manifest.get("providers") != {"comm": {}} or not isinstance(targets, dict) or not targets):
+        raise ValueError("Invalid standalone adapter manifest")
+    kernel = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel"
+    _check_kernel_indexes(kernel, targets)
+
+
+def _check_kernel_indexes(kernel: Path, targets: dict) -> None:
+    """Check the local architecture and SoC indexes before adapter selection."""
+    selected = set()
+    for arch, socs in targets.items():
+        if (not re.fullmatch(r"arch[0-9]+", arch) or not (kernel / arch).is_dir()
+                or not isinstance(socs, list) or not socs):
+            raise ValueError(f"Invalid local kernel target: {arch}")
+        for soc in socs:
+            if (not isinstance(soc, str) or not re.fullmatch(r"[a-z0-9_]+", soc) or soc in selected
+                    or not (kernel / "config" / soc / "binary_info_config.json").is_file()):
+                raise ValueError(f"Invalid local kernel SoC: {soc}")
+            selected.add(soc)
+
+
 def read_manifest(root: Path) -> dict:
     """Read and validate framework and backend resources before loading any SO."""
     manifest = json.loads((root / "adapters/manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("schema_version") != 2:
+    if manifest.get("schema_version") == 3:
+        _local_targets(root, manifest)
+        backends = manifest["providers"]["comm"]
+    elif manifest.get("schema_version") == 2 and "components" not in manifest:
+        backends = manifest.get("architectures")
+        validate_architectures(root, backends)
+    else:
         raise ValueError("Unsupported native adapter manifest schema")
     if not manifest.get("python_abi") or not manifest.get("host_arch"):
         raise ValueError("Missing manifest Python ABI or host architecture")
-    backends = manifest.get("architectures")
-    validate_architectures(root, backends)
     variants = manifest.get("variants")
     if not isinstance(variants, list) or not variants:
         raise ValueError("Adapter manifest must contain at least one variant")
@@ -235,11 +266,12 @@ def select_variant(manifest: dict, actual: dict) -> dict:
 
 def select_shmem_backend(manifest: dict, npu_arch: int) -> tuple[str, dict]:
     """Match a device architecture to exactly one packaged SHMEM backend."""
-    matches = [(name, entry) for name, entry in manifest["architectures"].items()
+    backends = manifest.get("architectures", {})
+    matches = [(name, entry) for name, entry in backends.items()
                if entry["npu_arch"] == npu_arch]
     if len(matches) != 1:
         raise ValueError(f"No packaged SHMEM backend for npu_arch={npu_arch}; "
-                         f"available={list(manifest['architectures'])}")
+                         f"available={list(backends)}")
     return matches[0]
 
 
@@ -262,12 +294,18 @@ def validate_build_records(info: dict, manifest: dict) -> list[dict]:
 
 def validate_backend_provenance(info: dict, manifest: dict) -> None:
     """Match the selected SoCs and SDK identities to the runtime index."""
-    backends = manifest["architectures"]
+    backends = manifest.get("architectures", {})
     built = info.get("architectures", {})
     if set(built) != set(backends) or any(
             any(built[name].get(key) != value for key, value in entry.items()) for name, entry in backends.items()):
         raise ValueError("Build identity and SHMEM backends disagree")
     socs = [soc for entry in backends.values() for soc in entry["soc_list"]]
+    if manifest.get("components") != info.get("components"):
+        raise ValueError("Build identity and selected components disagree")
+    if manifest.get("schema_version") == 3:
+        if manifest["targets"] != info.get("targets") or manifest["providers"] != info.get("providers"):
+            raise ValueError("Build identity and local targets or providers disagree")
+        socs = [soc for group in manifest["targets"].values() for soc in group]
     if sorted(socs) != sorted(info.get("soc_list", [])):
         raise ValueError("Build identity and backend SoCs disagree")
 
@@ -290,6 +328,8 @@ def payload_members(root: Path, info: dict) -> tuple[dict[str, str], set[str]]:
         raise ValueError("Missing complete payload checksum manifest: payload_sha256")
     actual = {p.relative_to(root).as_posix() for prefix in NATIVE_PAYLOAD_DIRS
               for p in (root / prefix).rglob("*") if p.is_file()}
+    if info.get("components"):
+        actual.update(p.relative_to(root).as_posix() for p in root.rglob("*.py") if p.is_file())
     if actual != set(recorded):
         raise ValueError(f"Payload file set mismatch: missing={sorted(set(recorded)-actual)}, "
                          f"unrecorded={sorted(actual-set(recorded))}")

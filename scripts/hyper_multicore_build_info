@@ -50,7 +50,7 @@ def format_text(result: dict) -> str:
                 ("CANN actual", info.get("cann_version", "unknown")),
                 ("CANN reference", info.get("reference_cann") or "not specified"),
                 ("SoC", ", ".join(info["soc_list"])),
-                ("Device architectures", ", ".join(info["architectures"])),
+                ("Device architectures", ", ".join(info.get("targets", info["architectures"]))),
             ]
         ),
         "",
@@ -91,9 +91,6 @@ def main() -> None:
         distribution = metadata.distribution("hyper-multicore")
         root = Path(distribution.locate_file("hyper_multicore")).resolve()
         info = json.loads((root / "build_info.json").read_text())
-        manifest = json.loads((root / "adapters/manifest.json").read_text())
-        if info.get("schema_version") != 3 or manifest.get("schema_version") != 2:
-            raise ValueError("Unsupported build identity or adapter schema")
         helpers = runpy.run_path(str(root / "_native_manifest.py"))
         manifest = helpers["read_manifest"](root)
         helpers["check_integrity"](root, info, manifest)

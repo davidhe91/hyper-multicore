@@ -157,6 +157,46 @@ class BuildChecks(unittest.TestCase):
                 self.assertEqual(set(DEPENDENCIES.dependency_revisions(ops_nn, architectures=frozenset(architectures))),
                                  expected)
 
+    def test_gate_plan_resolves_only_local_programs_and_required_sources(self) -> None:
+        """Generate a real component plan without downloads, frameworks or compilers."""
+        revision = DEPENDENCIES.dependency_revisions(DEPENDENCIES.load_dependency_locks()["ops_nn"])["common"]
+        request = {"targets": ["arch22", "arch35"], "pin": revision, "toolchain": "test",
+                   "variants": [{"name": "fixture", "torch_release": "2.12.0", "pta_release": "2.12.0",
+                                 "torch_cxx11_abi": True}]}
+        subprocess.run([sys.executable, str(ROOT / "operators/mega_gate/plan.py"), str(self.root), json.dumps(request)],
+                       env={**os.environ, "PYTHONPATH": str(ROOT / "sdk/src")}, cwd=self.root, check=True)
+        plan = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(plan["host_entries"]), {"HyperMegaGateRoute", "HyperMegaGateRouteGrad"})
+        self.assertEqual({target["target"] for target in plan["targets"]}, set(request["targets"]))
+        for target in plan["targets"]:
+            self.assertEqual([(pin["name"], pin["version"]) for pin in target["providers"]],
+                             [("linear_index", revision["commit"])])
+        component, = plan["components"]
+        inputs = dict(component["file_hashes"])
+        self.assertFalse(component["sources"]["patches"])
+        self.assertFalse(any(part in path for path in inputs for part in ("mega_moe", "mega_mhc", "shmem")))
+        required = {"__init__.py", "modules/mega_gate/module.py", "torch/ops.py", "torch/_checks.py"}
+        self.assertTrue(required <= inputs.keys())
+        self.assertEqual(len(component["sources"]["torch"]), 2)
+        for path, digest in inputs.items():
+            self.assertEqual(hashlib.sha256((self.root / "component" / path).read_bytes()).hexdigest(), digest)
+
+    def test_component_selection_is_explicit_and_requires_matching_python(self) -> None:
+        """A selected adapter must not end up behind the full source-tree loader."""
+        full = BUILD.parse_arguments([]).product
+        self.assertEqual(set(full.components), {"mega_gate", "mega_mhc", "mega_moe"})
+        self.assertTrue(full.communication)
+        args = BUILD.parse_arguments(["--component", "mega_gate"])
+        self.assertEqual(args.product.components, ("mega_gate",))
+        self.assertFalse(args.product.communication)
+        self.assertLess(set(args.product.kernels), set(full.kernels))
+        with patch.object(BUILD, "adapter_environment") as adapter_env:
+            BUILD.build_shared_host_planner(Path(sys.executable), "aarch64", args, SimpleNamespace(), self.root)
+            adapter_env.assert_not_called()
+        for options in (["--component", "unknown"], ["--component", "mega_gate", "--native-only"]):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                BUILD.parse_arguments(options)
+
     def test_soc_arguments_group_all_supported_subsets(self):
         """Every nonempty subset selects only its required SHMEM backends."""
         socs = ("ascend910b", "ascend910_93", "ascend950")

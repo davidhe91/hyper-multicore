@@ -103,6 +103,28 @@ payload 的 `set_env.bash` 配置 native 库和 vendor 搜索路径，须在启�
 
 ## 其他构建方式与参数
 
+### 单独构建 MegaGate
+
+需要在模型中单独使用 MegaGate 时，按[默认构建](#默认构建)准备环境并安装构建依赖，然后从仓库根目录构建 wheel。
+默认包含所有支持的 SoC。以下示例只选择 Ascend950。
+
+```bash
+bash build.sh --component mega_gate --soc-list ascend950 --jobs 24
+python -m pip install --no-deps dist/*gate-*.whl
+cd /path/to/model
+source "$(command -v hyper_multicore_set_env.bash)"
+python -c 'from hyper_multicore import MegaGate; print(MegaGate.__name__)'
+```
+
+单选包和完整版都使用 `hyper_multicore` 导入路径，请在不同的 Python 环境中安装。示例假定运行环境已装好
+NumPy、Torch 和配套的 TorchNpu，并已激活 CANN。运行时无需开发 SDK、源码目录或 SHMEM。
+单选包包含 Route 和 RouteGrad，以及 MegaGate 使用的诊断接口，无法导入 MegaMhc 或 MegaMoeExperts。
+请在源码仓外验证，避免本地同名目录遮蔽已安装的包。
+
+选编沿用默认构建对 `dist/` 和正式 payload 的清理规则。需要保留上次产物时请先归档。
+`build/native/logs/build-plan.json` 记录所选源文件、目标架构和依赖版本。构建成功仅说明产物校验通过，
+训练前请在目标环境运行[设备测试](../tests/README.md#npu-系统测试)中的 `tests/torch/test_mega_gate.py`。
+
 ### 全量构建
 
 需要为多个 Torch/TorchNpu 配对生成一个 wheel 时，使用 `--all`。
@@ -162,6 +184,7 @@ bash hyper_multicore/build.sh --soc-list ascend910b --jobs 24
 | 参数 | 默认值 | 作用 |
 | --- | --- | --- |
 | `--all` | 关闭 | 根入口遍历框架矩阵；关闭时使用当前 Torch/TorchNpu |
+| `--component` | 不指定 | 默认构建全部组件。指定 `mega_gate` 时仅构建 MegaGate wheel，不能与 `--native-only` 组合 |
 | `--soc-list` | `ascend910b,ascend910_93,ascend950` | 选择目标 SoC，默认和全量构建均适用 |
 | `--jobs` | 根入口 Python 的 `os.cpu_count()` | 正整数编译预算，分配方式见[并行预算](#并行预算) |
 | `--tests on/off` | 默认构建为 `off`，全量构建为 `on` | 控制轻量构建源码检查，显式值覆盖默认值 |

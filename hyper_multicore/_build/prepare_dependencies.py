@@ -184,6 +184,15 @@ def dependency_revisions(
     return matching
 
 
+def prepare_revision(revision: dict, source_dir: Path) -> None:
+    """Materialize and verify a single locked revision without acquiring sibling variants."""
+    if not source_dir.exists():
+        _clone_dependency(revision, source_dir)
+    else:
+        _ensure_commit(revision, source_dir, allow_fetch=True)
+    verify_git_dependency(revision, source_dir)
+
+
 def _clone_dependency(dependency_lock: dict[str, Any], source_dir: Path) -> None:
     """Initialize one ordinary repository, then check out its first locked revision."""
     source_dir.mkdir(parents=True)
