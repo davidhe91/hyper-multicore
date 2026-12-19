@@ -47,16 +47,15 @@ from hyper_multicore.modules.mega_moe.backends.bf16.forward.gen_runtime_data imp
 from hyper_multicore.modules.mega_moe.backends.bf16.forward.graph import (
     build_forward_graph,
 )
+from hyper_multicore.modules.mega_moe.rank_plan import configure_ready_handshake, event_workspace_bytes
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
 from hyper_multicore.scheduler.config import (
     EVENT_PAIR_FLAG,
     MIN_CUBE_WORKER_CAPACITY,
     RuntimeConfigC,
     TaskDescC,
-    TaskSplitValue,
     TaskType,
-    configure_ready_handshake,
     event_pair,
-    event_workspace_bytes,
 )
 from hyper_multicore.scheduler.runtime import (
     RUNTIME_HEADER_BYTES,

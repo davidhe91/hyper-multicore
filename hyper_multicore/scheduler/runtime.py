@@ -16,11 +16,14 @@
 
 import ctypes
 import struct
+from collections.abc import Iterator
 from functools import lru_cache
 
 from hyper_multicore.scheduler._core.layout import DenseLayout
 from hyper_multicore.scheduler.config import (
     ATOMIC_ADD_VALUE_LEN,
+    EVENT_INVALID_ID,
+    EVENT_PAIR_FLAG,
     GROUP_LIST_CACHE_LINE_BYTES,
     MIN_EVENT_CAPACITY,
     MIN_GROUP_LIST_CAPACITY,
@@ -139,6 +142,50 @@ def allocate_runtime_config(
     return cfg
 
 
+def _queue_entries(cfg: RuntimeConfigC) -> Iterator[list[int]]:
+    """Yield valid active prefixes, including a possible terminal beyond task_num."""
+    queues = (cfg.cube_task_indices, cfg.vector_task_indices, cfg.mix_task_indices)
+    for indices, count in zip(queues, cfg.task_index_num[:3]):
+        if count < 0 or count > len(indices):
+            raise ValueError(f"invalid runtime task-index count {count}")
+        active = indices[:count]
+        for task_id in active:
+            if task_id < 0 or task_id >= len(cfg.all_tasks):
+                raise ValueError(f"invalid runtime task id {task_id}")
+        yield active
+
+
+def validate_task_bounds(task: TaskDescC, descriptor_index: int) -> None:
+    """Validate the common task index range."""
+    if task.task_split_num == 0 or task.task_index >= task.task_split_num:
+        raise ValueError(
+            f"task {descriptor_index} has invalid task_index/task_split_num "
+            f"({task.task_index}/{task.task_split_num})."
+        )
+
+
+def validate_runtime_queues(cfg: RuntimeConfigC) -> None:
+    """Validate scheduled task IDs and their event ranges."""
+    if cfg.task_num > len(cfg.all_tasks):
+        raise ValueError(f"task_num ({cfg.task_num}) exceeds allocated task capacity ({len(cfg.all_tasks)}).")
+    event_capacity = len(cfg.all_event_num_triggers)
+    for entries in _queue_entries(cfg):
+        for task_id in entries:
+            task = cfg.all_tasks[task_id]
+            dependent = task.dependent_event
+            dependency_out_of_range = (dependent != EVENT_INVALID_ID and
+                                       (dependent & ~EVENT_PAIR_FLAG) >= event_capacity)
+            if dependent != EVENT_INVALID_ID and dependent & EVENT_PAIR_FLAG and not dependency_out_of_range:
+                pair = cfg.all_events[dependent & ~EVENT_PAIR_FLAG]
+                dependency_out_of_range = max(pair.first_event, pair.second_event) >= event_capacity
+            trigger_out_of_range = (task.trigger_event != EVENT_INVALID_ID
+                                    and task.trigger_event + ATOMIC_ADD_VALUE_LEN > event_capacity)
+            if dependency_out_of_range or trigger_out_of_range:
+                raise ValueError(
+                    f"task {task_id} references an event outside allocated capacity {event_capacity}"
+                )
+
+
 def runtime_config_task_capacity(cfg: RuntimeConfigC) -> int:
     """Cover task count, queue lengths and every queued descriptor reference.
 
@@ -150,14 +197,8 @@ def runtime_config_task_capacity(cfg: RuntimeConfigC) -> int:
     """
     required = int(cfg.task_num)
     queues = (cfg.cube_task_indices, cfg.vector_task_indices, cfg.mix_task_indices)
-    for indices, count in zip(queues, cfg.task_index_num[:3]):
-        if count < 0 or count > len(indices):
-            raise ValueError(f"invalid runtime task-index count {count}")
-        required = max(required, count)
-        for task_id in indices[:count]:
-            if task_id < 0 or task_id >= len(cfg.all_tasks):
-                raise ValueError(f"invalid runtime task id {task_id}")
-            required = max(required, task_id + 1)
+    for entries in _queue_entries(cfg):
+        required = max(required, len(entries), max(entries, default=-1) + 1)
     capacity = (required + 15) // 16 * 16
     if capacity > min(len(cfg.all_tasks), *(len(indices) for indices in queues)):
         raise ValueError(f"runtime requires {capacity} aligned task/queue slots")

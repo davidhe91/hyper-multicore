@@ -27,10 +27,8 @@ from typing import Any
 import torch
 
 from hyper_multicore import _collective, shmem
-from hyper_multicore.scheduler.config import (
-    MIN_EVENT_CAPACITY,
-    event_workspace_bytes,
-)
+from hyper_multicore.modules.mega_moe.rank_plan import event_workspace_bytes
+from hyper_multicore.scheduler.config import MIN_EVENT_CAPACITY
 from hyper_multicore.shmem import _lifecycle
 from hyper_multicore.shmem._lifecycle import _AllocationSpec
 

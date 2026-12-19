@@ -27,6 +27,7 @@ import torch.distributed as dist
 
 from hyper_multicore._core_spec import get_device_core_spec
 from hyper_multicore._loader import query_npu_arch
+from hyper_multicore.modules.mega_moe.topology import handshake_slots, routed_event_count
 from hyper_multicore.scheduler.config import ATOMIC_ADD_VALUE_LEN, EVENT_INVALID_ID, align_event_capacity
 from .numerics import SiTUGLUParameters, SwiGLUParameters
 from .recompute import MegaMoeRecomputeOptions
@@ -73,7 +74,8 @@ def expert_event_layout(
         raise ValueError("num_experts must be positive and divisible by ep_size")
     compute_stages = 7 if precision == 'mxfp8' else 3
     # Route and compute events, followed by termination and separate ready/completion atomic writes.
-    routed_slots = num_experts + compute_stages * (num_experts // ep_size) + 4 + 2 * ATOMIC_ADD_VALUE_LEN
+    last_event = routed_event_count(num_experts, num_experts // ep_size, compute_stages)
+    routed_slots = handshake_slots(last_event).end
     if precision == 'mxfp8':
         # A fused input replay has an independent Dispatch counter per expert.
         # Keep this geometry identical in forward, replay and backward launches.

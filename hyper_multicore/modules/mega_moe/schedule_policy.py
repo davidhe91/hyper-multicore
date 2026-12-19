@@ -20,7 +20,8 @@ from typing import Any
 from dataclasses import dataclass
 
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
-from hyper_multicore.scheduler.config import RuntimeConfigC, TaskSplitValue, TaskType
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
+from hyper_multicore.scheduler.config import RuntimeConfigC, TaskType
 from hyper_multicore.tasks.activation import ACTIVATION_TASK_TYPES
 from hyper_multicore.scheduler.graph import ComputeGraph, OpType
 from hyper_multicore.scheduler.worker_queues import install_strided_worker_queues

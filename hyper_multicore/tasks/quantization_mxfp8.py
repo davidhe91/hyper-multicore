@@ -19,9 +19,8 @@ from enum import IntEnum
 import struct
 from typing import Any, Iterable
 
-from hyper_multicore.scheduler.config import TaskSplitValue
 from hyper_multicore.scheduler.graph import OperatorNode
-from hyper_multicore.tasks.utils import fill_expert_compute_tasks
+from hyper_multicore.tasks.utils import ExpertTaskState, fill_expert_compute_tasks
 
 MX_QUANT_TASK = 143
 MX_SWIGLU_TASK = 145
@@ -83,14 +82,18 @@ class MxQuantDescriptor:
                 or not 0 <= self.probability_stride < 2**64):
             raise ValueError('MX probability stride must be a uint64 row count')
         if self.probability_position:
-            if (self.task_type == MX_QUANT_TASK or self.dense_swiglu_grad
-                    or not 0 < self.probability_position < 64 or not 0 < self.origin_position < 64
-                    or self.probability_position == self.origin_position or self.probability_stride <= 0):
-                raise ValueError('Weighted MX activation requires distinct bounded probability/origin ports and stride')
+            self._validate_weighted_ports()
         elif self.origin_position or self.probability_stride:
             raise ValueError('Unweighted MX activation cannot declare probability operands')
         if self.dense_swiglu_grad and (self.task_type != MX_SWIGLU_GRAD_TASK or self.clamp_limit_bits):
             raise ValueError('Dense SwiGLU backward requires an unclamped backward task')
+
+    def _validate_weighted_ports(self) -> None:
+        """Weighted activations require two distinct ports in the task table."""
+        if (self.task_type == MX_QUANT_TASK or self.dense_swiglu_grad
+                or not 0 < self.probability_position < 64 or not 0 < self.origin_position < 64
+                or self.probability_position == self.origin_position or self.probability_stride <= 0):
+            raise ValueError('Weighted MX activation requires distinct bounded probability/origin ports and stride')
 
     @property
     def block_rows(self) -> int:
@@ -131,7 +134,7 @@ class Mxfp8QuantFillConfig:
     probability_stride: int = 0
     axes: MxQuantAxes = MxQuantAxes.DUAL
 
-    def fill(self, cfg: Any, op: OperatorNode, tsv: TaskSplitValue) -> None:
+    def fill(self, cfg: Any, op: OperatorNode, tsv: ExpertTaskState) -> None:
         """Populate the runtime task table and MX quantization records."""
         indices = []
         for expert in range(tsv.single_rank_expert_num):

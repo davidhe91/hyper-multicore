@@ -19,7 +19,7 @@ from hyper_multicore.modules.mega_moe.backends.bf16.activation import build_acti
 from hyper_multicore.modules.mega_moe.numerics import SiTUGLUParameters, SwiGLUParameters
 from hyper_multicore.modules.mega_moe.probability import declare_probability_dataflow
 from hyper_multicore.modules.mega_moe.task_options import validate_task_options
-from hyper_multicore.scheduler.config import TaskSplitValue
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
 from hyper_multicore.scheduler.graph import (
     ComputeGraph, OperatorNode, TensorSpec, SplitSpec, OpType,
 )

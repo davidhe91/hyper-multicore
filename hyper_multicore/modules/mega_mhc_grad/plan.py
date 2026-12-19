@@ -23,7 +23,7 @@ import torch.distributed as dist
 
 from hyper_multicore.diagnostics import MegaKernelDiagnostics, prepare_mega_kernel_diagnostics
 from hyper_multicore.scheduler.builder import build_runtime_config
-from hyper_multicore.scheduler.config import _validate_runtime_task_queues
+from hyper_multicore.scheduler.runtime import validate_runtime_queues
 
 from .diagnostics import bind_backward_graph
 from .graph import (
@@ -84,7 +84,7 @@ def build_mega_mhc_grad_plan(
         graph, partition, rank_id=0, num_cube_cores=num_cube_cores
     )
     order_vector_tasks_by_stage(runtime_config)
-    _validate_runtime_task_queues(runtime_config, runtime_config.event_capacity)
+    validate_runtime_queues(runtime_config)
     diagnostics = prepare_mega_kernel_diagnostics(
         graph, runtime_config, kernel_name="HyperMegaMhcGrad",
         parameter_count=33, device=device, owner_label="NativeKernel",

@@ -13,8 +13,14 @@
 # limitations under the License.
 # ============================================================================
 """Lower rank-local MXFP8 gradient output tasks."""
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
 from hyper_multicore.scheduler.config import (
-    EVENT_INVALID_ID, RuntimeConfigC, TaskAiCoreType, TaskDescC, TaskSplitValue, TaskType, event_pair,
+    EVENT_INVALID_ID,
+    RuntimeConfigC,
+    TaskAiCoreType,
+    TaskDescC,
+    TaskType,
+    event_pair,
 )
 from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType, SplitSpec, TensorSpec
 from ...spec import MegaMoeSpec

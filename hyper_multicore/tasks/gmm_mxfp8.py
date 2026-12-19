@@ -19,9 +19,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from hyper_multicore.scheduler.config import TaskSplitValue
 from hyper_multicore.scheduler.graph import OperatorNode
-from hyper_multicore.tasks.utils import fill_expert_compute_tasks
+from hyper_multicore.tasks.utils import ExpertTaskState, fill_expert_compute_tasks
 
 MX_GMM_MAGIC = 0x4D58474D
 MX_GMM_VERSION = 1
@@ -141,7 +140,7 @@ class Mxfp8GmmFillConfig:
     tile: str | None = None
     first: bool = False
 
-    def fill(self, cfg: Any, op: OperatorNode, tsv: TaskSplitValue) -> None:
+    def fill(self, cfg: Any, op: OperatorNode, tsv: ExpertTaskState) -> None:
         """Populate the runtime tasks and keep their descriptor indices in sync."""
         indices = []
         for expert in range(tsv.single_rank_expert_num):

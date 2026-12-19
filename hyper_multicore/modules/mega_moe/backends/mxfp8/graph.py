@@ -19,9 +19,21 @@ from itertools import chain
 from typing import Any
 
 from hyper_multicore.modules.mega_moe.numerics import validate_mxfp8_activation
-from hyper_multicore.scheduler.config import (ATOMIC_ADD_VALUE_LEN, EVENT_INVALID_ID, TaskAiCoreType,
-    RuntimeConfigC, TaskDescC, TaskSplitValue, TaskType,
-    event_pair, configure_ready_handshake, validate_runtime_config)
+from hyper_multicore.modules.mega_moe.rank_plan import (
+    add_dynamic_data,
+    add_terminate,
+    configure_ready_handshake,
+    validate_runtime_config,
+)
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue, handshake_slots, routed_event_count
+from hyper_multicore.scheduler.config import (
+    EVENT_INVALID_ID,
+    TaskAiCoreType,
+    RuntimeConfigC,
+    TaskDescC,
+    TaskType,
+    event_pair,
+)
 from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType, TensorSpec, SplitSpec, TensorEffect
 from hyper_multicore.scheduler.runtime import allocate_runtime_config
 from hyper_multicore.modules.mega_moe.rank_queues import revise_task_queue
@@ -31,7 +43,7 @@ from hyper_multicore.tasks.quantization_mxfp8 import (MX_QUANT_TASK, MX_SWIGLU_T
     Mxfp8QuantFillConfig, serialize_mx_quant_descriptors)
 from hyper_multicore.tasks.activation import encode_activation_bound
 from hyper_multicore.tasks.swiglu_mxfp8 import Mxfp8SwiGLUFillConfig
-from hyper_multicore.tasks.utils import add_dynamic_data, add_terminate, advance_tsv_vector_only
+from hyper_multicore.tasks.utils import advance_tsv_vector_only
 from ...spec import MegaMoeSpec, expert_event_layout
 from .backward_epilogue import append_epilogue_tasks, describe_epilogue
 from .launch_contract import INDEXED_INPUT_REPLAY, ROUTE_OPERANDS, MxRowPlan, replay_operands
@@ -51,7 +63,8 @@ class _MXTaskValues(TaskSplitValue):
     @property
     def all_event_num(self) -> int:
         """Count the dispatch and per-expert compute events."""
-        return 1 + self.all_expert_num + self.compute_stages * self.single_rank_expert_num + self.replay_events
+        routed = routed_event_count(self.all_expert_num, self.single_rank_expert_num, self.compute_stages)
+        return routed + self.replay_events
 
 
 @dataclass(frozen=True)
@@ -82,8 +95,8 @@ def _backward_stages(spec):
 
 def backward_replay_events(spec: MegaMoeSpec) -> tuple[int, int]:
     """Keep the dY row credit after the two handshake lines and all X replay credits."""
-    last = 1 + spec.num_experts + _backward_stages(spec) * spec.local_experts
-    dispatch_base = last + 3 + 2 * ATOMIC_ADD_VALUE_LEN
+    last = routed_event_count(spec.num_experts, spec.local_experts, _backward_stages(spec))
+    dispatch_base = handshake_slots(last).end
     return dispatch_base, dispatch_base + spec.num_experts + spec.local_experts
 
 
@@ -704,7 +717,7 @@ def _lower_mx_graph_queues(cfg, graph, spec, forward, cube_path, weight_stages, 
 
 def _row_plan(spec, cfg, values, forward, replay_slot, shared_event_start, tile_rows, row_events):
     """The events after Ready and completion serve forward routing or backward replay."""
-    first = values.all_event_num + 3 + 2 * ATOMIC_ADD_VALUE_LEN
+    first = handshake_slots(values.all_event_num).end
     if replay_slot:
         return replay_row_plan(spec, cfg, replay_slot, first)
     plan = MxRowPlan(shared_event_start, tile_rows) if row_events else MxRowPlan()

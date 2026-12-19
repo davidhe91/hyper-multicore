@@ -159,7 +159,11 @@ BF16 的图传播根据 `SplitSpec` 和上游张量的分块信息决定任务�
 若消费者的切分条件依赖上游结果，需要引用图内真实生产的张量，而不是未获得切分信息的外部叶子输入。
 例如权重梯度同时读取保存的输入与本轮梯度时，不能仅因两者形状相近就交换切分传播来源。
 
-`TaskSplitValue` 在这条路径中承担专家拓扑与填充计数，任务数量随架构、形状、lowering 和批处理方式变化。
+[专家拓扑](../../hyper_multicore/modules/mega_moe/topology.py)中的 `TaskSplitValue` 保存专家分区和当前 rank 的填充计数。
+每次开始填充时，`prepare_rank` 清空上一个 rank 的计数。任务数量随架构、形状、lowering 和批处理方式变化。
+[单 rank 计划](../../hyper_multicore/modules/mega_moe/rank_plan.py)负责终止任务、动态分组信息、握手和专家任务校验。
+容量规划、就绪与完成事件、MXFP8 重放共用 `handshake_slots` 计算边界，避免重放事件占用握手的原子写入范围。
+[公共运行时](../../hyper_multicore/scheduler/runtime.py)检查队列索引和事件范围，包括已入队但未计入任务总数的终止描述符。
 
 分发可以按专家建立下游依赖，权重梯度和返回传输还需纳入本次 megakernel 执行的完成条件。
 专家批处理改变任务集合或粒度时，依赖事件的计数增量也必须调整；空专家、尾块和终止任务需要一并计入。

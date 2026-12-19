@@ -16,18 +16,41 @@
 Shared utilities for all FillConfig implementations.
 
 Counter helpers (advance_tsv_*) mirror the C++ tsv state advancement.
-add_terminate / add_dynamic_data are called from gen_runtime_data after
-the main fill loop.
 """
-from typing import Any
+from typing import Any, Protocol
+
 from hyper_multicore.scheduler.graph import OperatorNode
 from hyper_multicore.scheduler.config import (
-    TaskSplitValue,
     TaskAiCoreType,
-    TensorDescC, TaskDescC, RuntimeConfigC,
-    TaskType, DynamicType,
+    TensorDescC, TaskDescC,
     MAX_TENSOR_DIMS,
 )
+
+
+class ExpertTaskState(Protocol):
+    """Topology inputs and mutable offsets consumed by expert task lowering."""
+
+    ep: int
+    rank_id: int
+    all_expert_num: int
+    dispatch_mode: str
+    pre_task_num: int
+    pre_cube_task_num: int
+    pre_vector_task_num: int
+    pre_event_num: int
+    pre_pre_event_num: int
+
+    @property
+    def single_rank_expert_num(self) -> int:
+        """Number of experts on this rank."""
+
+    @property
+    def per_expert_seq(self) -> int:
+        """Sequence length assigned per expert."""
+
+    @property
+    def all_event_num(self) -> int:
+        """Final graph event before per-invocation synchronization."""
 
 
 # ── TensorDescC quick constructor ─────────────────────────────────────────────
@@ -59,7 +82,7 @@ def make_tensor_desc(
 
 # ── tsv counter helpers ───────────────────────────────────────────────────────
 
-def advance_tsv_vector(tsv, task_num: int, event_group_size: int) -> None:
+def advance_tsv_vector(tsv: ExpertTaskState, task_num: int, event_group_size: int) -> None:
     """Advance counters after a vector op with event grouping."""
     tsv.pre_task_num        += task_num
     tsv.pre_vector_task_num += task_num
@@ -67,7 +90,7 @@ def advance_tsv_vector(tsv, task_num: int, event_group_size: int) -> None:
     tsv.pre_event_num       += event_group_size
 
 
-def advance_tsv_cube(tsv, task_num: int, event_group_size: int) -> None:
+def advance_tsv_cube(tsv: ExpertTaskState, task_num: int, event_group_size: int) -> None:
     """Advance counters after a cube op with event grouping."""
     tsv.pre_task_num      += task_num
     tsv.pre_cube_task_num += task_num
@@ -75,13 +98,13 @@ def advance_tsv_cube(tsv, task_num: int, event_group_size: int) -> None:
     tsv.pre_event_num     += event_group_size
 
 
-def advance_tsv_cube_only(tsv, task_num: int) -> None:
+def advance_tsv_cube_only(tsv: ExpertTaskState, task_num: int) -> None:
     """Advance only task/cube counters (no event update). Used by bwd GMM1."""
     tsv.pre_task_num      += task_num
     tsv.pre_cube_task_num += task_num
 
 
-def advance_tsv_vector_only(tsv, task_num: int) -> None:
+def advance_tsv_vector_only(tsv: ExpertTaskState, task_num: int) -> None:
     """Advance only task/vector counters (no event update). Used by bwd combine."""
     tsv.pre_task_num        += task_num
     tsv.pre_vector_task_num += task_num
@@ -89,39 +112,7 @@ def advance_tsv_vector_only(tsv, task_num: int) -> None:
 
 # ── Post-fill utilities ───────────────────────────────────────────────────────
 
-def add_terminate(cfg: RuntimeConfigC, tsv, trigger_count: int) -> None:
-    """
-    Append a terminate task to cfg.
-
-    trigger_count:
-      forward:  combine_op.task_num // tsv.ep * tsv.ep
-      backward: w2_grad_op.task_num + w1_grad_op.task_num + combine_op.task_num // tsv.ep * tsv.ep
-    """
-    cfg.all_event_num_triggers[tsv.all_event_num] = trigger_count
-    task = TaskDescC()
-    task.task_type       = TaskType.TASK_TERMINATE
-    task.dependent_event = tsv.pre_pre_event_num + 1
-    task.trigger_event   = tsv.pre_event_num + 1
-    cfg.all_event_num_triggers[task.trigger_event] = 1
-
-    cfg.all_tasks[tsv.pre_task_num]                 = task
-    cfg.vector_task_indices[tsv.pre_vector_task_num] = tsv.pre_task_num
-    cfg.task_index_num[1] += 1
-
-
-def add_dynamic_data(cfg: RuntimeConfigC, tsv, dynamic_input_position: int) -> None:
-    """
-    Write the dynamic data record into cfg.
-
-    dynamic_input_position: forward = 6, backward = 19.
-    """
-    cfg.dynamic_data.dynamic_type           = DynamicType.DYNAMIC_DSV3_MOE
-    cfg.dynamic_data.dynamic_input_position = dynamic_input_position
-    cfg.dynamic_data.dynamic_group_size     = tsv.single_rank_expert_num
-    cfg.dynamic_data.dynamic_max_seq_len    = -1
-
-
-def fill_expert_compute_tasks(cfg: Any, op: OperatorNode, tsv: TaskSplitValue,
+def fill_expert_compute_tasks(cfg: Any, op: OperatorNode, tsv: ExpertTaskState,
                         kind: int, workers: int, first: bool, indices: list[int], *, cube: bool) -> None:
     """Populate the task table for the expert compute stage."""
     for index, record_index in enumerate(indices):

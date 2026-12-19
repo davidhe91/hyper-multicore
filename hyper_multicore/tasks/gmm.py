@@ -22,12 +22,13 @@ import numpy as np
 from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
 from hyper_multicore.scheduler.config import (
     TaskDescC, RuntimeConfigC,
-    TaskAiCoreType, TaskType, TaskSplitValue,
+    TaskAiCoreType, TaskType,
     MAX_TENSOR_DIMS,
 )
 from hyper_multicore.tasks.task_base import FillConfig, fill_task_block
 from hyper_multicore.scheduler.graph import OperatorNode
 from hyper_multicore.tasks.utils import (
+    ExpertTaskState,
     advance_tsv_cube, advance_tsv_cube_only,
 )
 
@@ -98,7 +99,7 @@ class GmmFillConfig(FillConfig):
     event_delta:    int      = 0        # only used when advance="cube_custom"
     num_cube_cores: int      = DEFAULT_CORE_SPEC.num_cube_cores
 
-    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: TaskSplitValue) -> None:
+    def fill(self, cfg: RuntimeConfigC, op: OperatorNode, tsv: ExpertTaskState) -> None:
         """Serialize operand interpretation and event dependencies.
 
         Args:

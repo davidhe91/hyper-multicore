@@ -49,7 +49,7 @@ from hyper_multicore.modules.mega_moe.backends.bf16.forward.tiling_tables import
 )
 from hyper_multicore.modules.mega_moe.module import MegaMoeExperts
 from hyper_multicore.modules.mega_moe.spec import MegaMoeSpec
-from hyper_multicore.scheduler.config import TaskSplitValue
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
 from tests.common.mark_utils import arg_mark
 
 
@@ -349,7 +349,7 @@ class TestMegaMoeExperts(unittest.TestCase):
             (None, True, {"shared_single_axis": True}, None),
         )
 
-        def peer_agreement(reports, value, *, peer_has_ub, group):
+        def peer_agreement(reports: list, value: tuple, *, peer_has_ub: bool, group: str) -> None:
             """Vote on the capability for the same configuration on each rank."""
             assert group == "ep"
             manifest, _, failure = value

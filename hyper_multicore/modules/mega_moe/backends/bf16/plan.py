@@ -48,10 +48,8 @@ from hyper_multicore.modules.mega_moe.backends.bf16.forward.tiling_tables import
     get_up_proj_tiling_bytes,
 )
 from hyper_multicore.modules.mega_moe.schedule import configure_expert_queues
-from hyper_multicore.scheduler.config import (
-    FAST_DEPENDENCY_POLL_INTERVAL_US,
-    TaskSplitValue,
-)
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
+from hyper_multicore.scheduler.config import FAST_DEPENDENCY_POLL_INTERVAL_US
 from hyper_multicore.scheduler.graph import ComputeGraph
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
 
