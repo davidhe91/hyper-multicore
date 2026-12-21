@@ -1,3 +1,4 @@
+recipe = "sinkhorn"
 wrapper = "mhc"
 symbols = ["cann_mhc_pre_sinkhorn", "cann_mhc_pre_sinkhorn_with_cache", "hyper_mega_mhc", "hyper_mega_mhc_grad"]
 schemas = ["cann_mhc_pre_sinkhorn", "mega_mhc", "mega_mhc_grad"]

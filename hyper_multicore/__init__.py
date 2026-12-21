@@ -17,7 +17,7 @@
 from pathlib import Path
 
 _root = Path(__file__).resolve().parents[1]
-__path__.append(str(_root / "products"))
+__path__.extend(str(_root / name) for name in ("sdk", "sdk/adapters"))
 __path__.extend(str(_root / "operators" / name / "python") for name in ("mega_gate", "mega_mhc", "mega_moe"))
 
 from .api import __all__, __getattr__  # noqa: E402  # pylint: disable=wrong-import-position

@@ -1,6 +1,6 @@
 # Copyright 2026 Huawei Technologies Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
-"""Command-line interface for standalone local programs."""
+"""Command-line interface for native training components and local programs."""
 
 import argparse
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .delivery import package, verify
 from .external import build, prepare
+from .native import build_native, initialize
 
 
 def main():
@@ -31,7 +32,23 @@ def main():
     inspect = commands.add_parser("verify", help="Check product files without importing them")
     inspect.add_argument("--target", required=True)
     inspect.add_argument("--product", type=Path, required=True)
+    init = commands.add_parser("init", help="Create an editable CANN/Torch example outside the SDK")
+    init.add_argument("directory", type=Path)
+    init.add_argument("--shmem", action="store_true", help="Include the one-sided communication runtime")
+    native = commands.add_parser("native", help="Build trusted CANN/Torch components into one runtime wheel")
+    native.add_argument("--component", action="append", type=Path, required=True)
+    native.add_argument("--workdir", type=Path, required=True, help="New, disposable build directory")
+    native.add_argument("--soc-list", required=True)
+    native.add_argument("--jobs", type=int)
+    native.add_argument("--all", action="store_true", help="Build every locked framework variant")
+    native.add_argument("--deps", type=Path, help="Optional copy of prepared Git dependency mirrors")
     args = parser.parse_args()
+    if args.command == "init":
+        initialize(args.directory, shmem=args.shmem)
+        return
+    if args.command == "native":
+        build_native(args)
+        return
     if args.command == "plan":
         document = prepare(args.component, args.target, args.toolchain)
         args.out.parent.mkdir(parents=True, exist_ok=True)

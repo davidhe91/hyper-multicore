@@ -1,10 +1,10 @@
 # CANN SDK and assembled operator headers use flat or adjacent include paths.
-"hyper-multicore/products/ops"    "build/include_subdir"
+"hyper-multicore/sdk/ops"    "build/include_subdir"
 "hyper-multicore/operators/mega_gate/native"    "build/include_subdir"
 "hyper-multicore/operators/mega_mhc/native"    "build/include_subdir"
 "hyper-multicore/operators/mega_moe/native"    "build/include_subdir"
 "hyper-multicore/sdk/src/hmc_sdk/include/hmc_sdk"    "build/include_subdir"
-"hyper-multicore/products/shmem/ccsrc/cann"         "build/include_subdir"
+"hyper-multicore/sdk/shmem/ccsrc/cann"         "build/include_subdir"
 
 # Match the existing CPPLINT.cfg policy for fused CANN implementation includes.
 "hyper-multicore/operators/mega_moe/native/hyper_mega_moe/op_kernel/worker_kernel.cpp"       "build/include"

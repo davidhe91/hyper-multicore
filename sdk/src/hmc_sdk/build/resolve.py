@@ -164,7 +164,8 @@ def _selected_component(component, targets):
     """Retain shared files and private sources of selected entries only."""
     programs = tuple(item for item in component.programs if targets.intersection(item.targets))
     shared = component.sources
-    needed = set(shared.host + shared.device + shared.torch + shared.patches + component.runtime_files)
+    needed = set(shared.host + shared.device + shared.torch + shared.patches + shared.headers
+                 + component.runtime_files + component.build_inputs)
     for program in programs:
         needed.update(program.host_sources + program.device_sources)
     directories = shared.include_dirs + shared.python

@@ -1,0 +1,2 @@
+# Official Python facade. Components outside this list are always selected explicitly.
+components = ["mega_moe", "mega_mhc", "mega_gate"]

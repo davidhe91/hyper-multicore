@@ -13,6 +13,7 @@ exports = [
 ]
 
 [sources]
+headers = ["torch/csrc/mxfp8_byte_tensor_list.h", "ops/common/grouped_matmul_task_options.h", "ops/common/shmem_task_options.h", "ops/common/swiglu_task_options.h"]
 python = [
     "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py", "_automatic.py", "_collective.py", "_device.py",
     "modules/__init__.py", "modules/_precision.py", "modules/module.py", "modules/mega_moe", "experimental",

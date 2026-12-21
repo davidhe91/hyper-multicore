@@ -1,7 +1,74 @@
-# HyperMulticore SDK 离线构建计划
+# HyperMulticore SDK
 
-开发包提供组件清单解析、Program 接口校验和构建依赖选择。Python 3.11 及以上使用标准库，Python 3.10 额外依赖 tomli。
-生成计划不需要主仓源码、Torch、CANN、设备或网络。设备编译和加载由组件的构建脚本与运行环境负责。
+只拿到本目录即可安装开发包，创建独立算子工程并编译一个或多个组件。训练环境安装生成的运行包。
+开发 SDK、主仓和算子工程都不需要复制到训练环境。Python 最低版本为 3.10，3.10 需要 tomli。
+
+## 从空目录到调用算子
+
+准备好 Python、匹配的 PyTorch 和 torch_npu、CANN 开发环境、CMake、Make、Git 及支持 C++20 的主机编译器。
+建议构建与运行使用相同的 Python ABI 和框架版本。使用单边通信或第三方计算原语时，构建机还要能访问锁定的依赖仓库，
+也可用 `--deps /path/to/build/native/deps` 复制已有的 Git 源缓存。SDK 不安装驱动或 CANN。
+
+以下命令在主仓之外执行。用真实路径替换示例中的 SDK 和 CANN 目录。
+`init` 创建一个固定 32 个 FP32 元素的推理示例，包含 Host、Device、Torch 注册和 Python 入口。
+示例算子只计算两倍值。`init --shmem` 额外带上单边通信运行时，数学内核保持相同。
+
+```bash
+source /usr/local/Ascend/cann-9.2.0/set_env.sh
+python -m pip install /path/to/sdk
+hmc-sdk init ./my_op
+hmc-sdk native --component ./my_op --soc-list ascend950 --jobs 24 --workdir ./output
+```
+
+`--workdir` 使用尚不存在的目录，放在 SDK 和组件目录之外。Atlas A3 系列使用 `--soc-list ascend910_93`。
+多组件重复传入 `--component /path/to/other_op`。每个组件声明唯一名字、公共导出和内核入口。
+同一环境中只安装一个使用 `hyper_multicore` 命名空间的运行包，需要共同使用的组件应一次编译。
+`--all` 按 SDK 框架锁构建多个适配器。默认只为当前框架编译。构建前请确认所用组件和依赖可信。
+
+将 `output/dist/` 下的 wheel 复制到有相应框架和 CANN 的运行环境，在源码目录之外执行。
+示例需要一张已分配的 NPU。
+
+```bash
+source /usr/local/Ascend/cann-9.2.0/set_env.sh
+python -m pip install /path/to/dist/hyper_multicore-*.whl
+source "$(command -v hyper_multicore_set_env.bash)"
+python - <<'PY'
+import torch
+import torch_npu
+from hyper_multicore import vector_double
+
+x = torch.arange(32, dtype=torch.float32, device="npu")
+torch.testing.assert_close(vector_double(x).cpu(), x.cpu() * 2, rtol=0, atol=0)
+PY
+```
+
+## 迁移到自己的训练算子
+
+| 文件或目录 | 由算子作者维护的内容 |
+| --- | --- |
+| `component.toml` | 组件、目标架构、公开符号、依赖、程序入口、端口、Host 与 Device 源文件。单独列出的头文件用 `sources.headers`，运行时资源用顶层 `runtime_files`（相对 `python/`） |
+| `product.toml` | `wrapper` 指向 `python/torch` 下的模块，`symbols` 提供绑定，`schemas` 用于装载检查。可用 `required_files` 声明运行时必需文件 |
+| `native/<kernel>/op_host` | Schema、shape 推导、tiling、ACLNN API 和参数校验。清单中使用 `ops/<kernel>/op_host` |
+| `native/<kernel>/op_kernel` | Device 入口、worker 与自定义原语。清单中使用 `ops/<kernel>/op_kernel` |
+| `torch/csrc`、`python/torch` | 组件自己的 Torch Schema、实现和调用包装。SDK 提供装载器及公共 C++ 适配头 |
+| `python/modules`、`python/tasks` | 训练接口、前反向保存、业务 DAG、模板选择、任务参数与事件。清单去掉 `python/` 前缀 |
+
+1. 先改组件名、公开导出、Torch Schema 和 CANN 入口，保持清单与文件对应。每个原生程序声明一个 Device 翻译单元。
+   额外原语可作为本地头文件随组件声明。规划器按选中目标解析程序，不能同时使用同名但内容不同的公共文件。
+2. 需要队列时在组件内声明任务与原语，使用下文的 `bind_dispatch`、`PlanWriter` 和设备头。存量训练组件也可使用
+   `scheduler` 与 `tasks` 的运行时适配。选择策略、动态路由、重计算、梯度和资源退出顺序由组件负责。
+   `hmc_sdk` 仅供开发和构建，部署代码从 `hyper_multicore` 包内的相对路径使用已选能力。
+3. 需要单边通信时在组件级 `requires` 加入 `"shmem"`。构建器提供对应架构的 SHMEM、通信头及 Python 绑定。
+   设备端可包含 `shmem/data_plane/rma.h`。主机端从 `hyper_multicore` 导入 `shmem`，
+   由模型在初始化进程组并选定设备后申请资源，按参与 rank 一致的顺序释放。
+   该依赖不启用专家专用的路由工具或副本功能。
+4. 修改源代码后在新的工作目录构建。检查 `build/native/logs/build-plan.json` 和生成 wheel 的 `build_info.json`。
+   多架构应使用相同的 Host 契约。仅支持某个目标的 Device 入口在程序级声明 `targets`。
+   普通工程省略 `recipe`。已有训练组件使用专用组装规则，单独声明一个计算依赖无法自动生成其数值逻辑。
+
+已有组件目录也能直接作为 `--component` 输入，无需修改目录名。例如将完整的 `mega_moe/` 拷到训练项目，
+只用 SDK 与这个组件便能构建其运行包。创建新算子无需复制该目录。若只需一个本地 C ABI 动态库及其 Python 包装，
+可使用下文的 `plan/build/package/verify` 流程。该流程与 CANN/Torch 训练 wheel 的清单要求不同。
 
 ## 设备头文件
 
@@ -229,3 +296,15 @@ torch.testing.assert_close(x.grad, torch.full_like(x, 2.0))
 从主仓根目录运行 `python -m pytest sdk/tests -q`，或在 SDK 目录运行 `python -m pytest -q`。
 该套件独立于主仓 `tests/ut`。测试在临时目录构造组件和锁，覆盖独立导入、错误输入、版本冲突、单组件与多架构组合。
 [组合选择用例](tests/test_resolve.py) 使用模拟声明，不代表真实算子已完成独立选编或设备验收。
+
+### 隔离验收
+
+在已准备好构建依赖且未安装开发 SDK 的 Python 环境中运行。脚本创建不同的开发和运行虚拟环境，
+将 SDK 复制到独立目录构建，安装运行 wheel 后逐项检查导出。输出目录必须是新目录。
+可用 `DEPS` 传入依赖缓存的绝对路径。未传组件时会生成带 SHMEM 的示例并在一张已分配的卡上计算。
+传入组件路径时只构建并检查接口，训练精度和通信需要再执行相应的设备用例。
+
+```bash
+bash sdk/tests/verify_native.sh ascend910_93 /tmp/sdk-example
+bash sdk/tests/verify_native.sh ascend910_93 /tmp/sdk-experts ./operators/mega_moe
+```

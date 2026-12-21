@@ -49,7 +49,7 @@ Python控制面负责Root协调和引用生命周期；Native Runtime拥有物�
 代码层次如下：
 
 ```text
-products/shmem/
+sdk/shmem/
 ├── _runtime.py       # Native与Torch模块的惰性访问
 ├── _lifecycle.py     # Runtime、Root、引用生命周期和Runtime restart
 ├── _api.py           # Allocation和通信接口
@@ -99,12 +99,12 @@ MegaKernel是融合任务的执行方式；MegaMoe是使用该方式的业务模
 
 | 所有者 | 负责的状态与行为 |
 | --- | --- |
-| [Multicore资源管理](../products/modules/module.py) | 模块成员、兼容资源共享、延迟绑定、协调关闭 |
+| [Multicore资源管理](../sdk/modules/module.py) | 模块成员、兼容资源共享、延迟绑定、协调关闭 |
 | [MegaMoe spec](../operators/mega_moe/python/modules/mega_moe/spec.py)、[BF16 plan](../operators/mega_moe/python/modules/mega_moe/backends/bf16/plan.py)、[MX graph](../operators/mega_moe/python/modules/mega_moe/backends/mxfp8/graph.py) | 业务规格、精度后端的正反向图、任务/事件及 tiling |
 | [MegaMoe HeapManager](../operators/mega_moe/python/modules/mega_moe/heap_manager.py) | reservation、layout、容量预算、替换描述、业务epoch和growth record |
 | [MegaMoe workspace](../operators/mega_moe/python/modules/mega_moe/workspace.py) | Tensor字段映射、lease、完成事件、反向图使用关系和业务计数器布局 |
-| [SHMEM lifecycle](../products/shmem/_lifecycle.py) | 引用、Root一致性、阶段收敛、物理restart编排和进程级不可用标记 |
-| [Native Runtime](../products/shmem/ccsrc/runtime/runtime.cpp) | 设备归属、物理状态、Allocation登记、输入合法性及诊断事实 |
+| [SHMEM lifecycle](../sdk/shmem/_lifecycle.py) | 引用、Root一致性、阶段收敛、物理restart编排和进程级不可用标记 |
+| [Native Runtime](../sdk/shmem/ccsrc/runtime/runtime.cpp) | 设备归属、物理状态、Allocation登记、输入合法性及诊断事实 |
 | [Device Data Plane](../sdk/src/hmc_sdk/include/hmc_sdk/comm/data_plane/) | 对称地址访问、数据搬移、信号和完成机制 |
 
 HeapManager的`ready/failed`描述业务资源是否可用；SHMEM的invalidated描述进程是否允许继续使用物理Runtime。
@@ -136,8 +136,8 @@ GET由业务worker发起，Device Data Plane使用双缓冲MTE搬运，并等待
 
 ### 1.6 跨层协作与Root选择
 
-[_collective](../products/_collective.py)提供显式group上的结果交换、失败报告和rank诊断。
-[_automatic](../products/_automatic.py)负责自动清理、框架teardown适配和注册Root选择，结果交换委托给共享模块。
+[_collective](../sdk/_collective.py)提供显式group上的结果交换、失败报告和rank诊断。
+[_automatic](../sdk/_automatic.py)负责自动清理、框架teardown适配和注册Root选择，结果交换委托给共享模块。
 其`exchange(value)`和`collective_call(callback, *, stage)`仅使用注册Root；需要显式group的调用使用`_collective`。
 
 MegaMoe资源构造和workspace关闭使用所属HeapManager的`root_group`，不依赖自动清理的Root注册状态。

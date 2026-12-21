@@ -25,7 +25,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "products/_build"))
+sys.path.insert(0, str(ROOT / "sdk/_build"))
 ASSEMBLE = importlib.import_module("assemble_multicore_source")
 
 

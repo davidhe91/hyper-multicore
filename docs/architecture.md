@@ -5,11 +5,14 @@ MegaMoE、MegaGate 和 MegaMHC 的接口与用法见[Python 接口导航](../hyp
 
 ## 源码与交付边界
 
-- [SDK](../sdk/) 提供图、队列、运行时契约、设备头文件和通信原语。它可独立构建，不导入产品或内置算子。
-- [算子目录](../operators/) 按组件保存 Python 接口、Torch 绑定、Host 和 Device 实现。每项组件通过
-  `component.toml` 声明 SDK 输入，通过 `product.toml` 描述官方包需要的导出和额外构建输入。
-- [产品层](../products/) 负责共享框架适配、资源生命周期、诊断、编译和组包。它按选择装配算子和 SDK 的必要文件。
-  源码中的 `hyper_multicore/` 保留导入和脚本入口。安装后的包仍使用 `hyper_multicore` 命名空间，运行时无需安装开发 SDK。
+- [开发 SDK](../sdk/README.md) 包含图、队列、运行时契约、设备头文件和可选的计算与通信能力。
+  它能从独立的 SDK 目录安装。编译器通过组件清单收集输入，无需导入模型或内置算子。
+- [算子目录](../operators/) 按组件保存 Python 接口、业务任务、Torch 注册、Host 和 Device 实现。
+  `component.toml` 声明程序和依赖，`product.toml` 声明框架绑定和额外构建输入。仓外工程使用相同的清单。
+- [构建器](../sdk/_build/) 根据[计划](../sdk/plan.py)组装选中的模块、适配器和本地库。
+  只有主仓的[完整目录清单](../operators/full.toml)会选择完整的 Python 门面。
+  [hyper_multicore](../hyper_multicore/) 保存完整包的导出、Torch 聚合入口及源码兼容脚本。
+  安装后的运行包统一使用 `hyper_multicore` 命名空间，不需要开发 SDK。
 
 ## 设计概述
 
@@ -113,7 +116,7 @@ flowchart TB
 | 执行配置 | 主机侧 `RuntimeConfigC` 及按容量生成的扩展类型；NPU 侧 `RuntimeHeader` 及配置读取函数 | 构造并序列化配置，在 NPU 侧读取配置头及各数据区域 |
 | worker 队列视图 | NPU 侧 `WorkerQueue` 及队列读取函数 | 描述 worker 的任务索引范围、步长及就绪窗口等读取与选择条件 |
 
-准确的字段、宽度与偏移由[主机侧定义](../products/scheduler/config.py)、[分配与序列化](../products/scheduler/runtime.py)及[NPU 侧读取实现](../products/ops/runtime/runtime_config.hpp)维护。
+准确的字段、宽度与偏移由[主机侧定义](../sdk/scheduler/config.py)、[分配与序列化](../sdk/scheduler/runtime.py)及[NPU 侧读取实现](../sdk/ops/runtime/runtime_config.hpp)维护。
 
 ## 运行时模型
 
@@ -175,7 +178,7 @@ worker 与 AIC（矩阵计算核）、AIV（向量计算核）执行实例的映
 
 worker 依次检查主窗口、候选窗口和候选 FIFO。两个窗口各自推进，在当前范围内选择最靠前的就绪任务。候选 FIFO 只检查自己的队首。候选窗口由编排为每个 worker 设置，默认为 `1`，最多扫描 `256` 个槽。主窗口为 `0` 时，存在待执行的候选任务就先检查主队列队首是否就绪。各段都没有可执行任务时，顺序策略等待队首依赖，窗口重扫策略短暂等待后重新检查。配置候选队列时使用窗口重扫策略。
 
-如果生产者排在同一 worker 正在等待的消费者之后，即使计算图无环，队列也需要能选中生产者才能继续。因此，主机侧编排必须同时考虑依赖关系、任务分配和队列顺序。具体执行入口见 [ops/runtime](../products/ops/runtime/)。
+如果生产者排在同一 worker 正在等待的消费者之后，即使计算图无环，队列也需要能选中生产者才能继续。因此，主机侧编排必须同时考虑依赖关系、任务分配和队列顺序。具体执行入口见 [ops/runtime](../sdk/ops/runtime/)。
 
 ### 完成语义
 

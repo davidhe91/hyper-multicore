@@ -109,10 +109,11 @@ payload 的 `set_env.bash` 配置 native 库和 vendor 搜索路径，须在启�
 省略该参数或显式选中全部三个组件时使用完整版。按[默认构建](#默认构建)准备环境后，在仓库根目录执行。
 默认包含所有支持的 SoC。以下示例只选择 Ascend950。
 
-按组件导出源码时，保留根构建文件、`scripts/`、`products/`、`sdk/`、`tests/ut/shmem/cpp/` 以及所选的
-`operators/<name>/`。构建选编 wheel 无需导出其他算子或 `hyper_multicore/` 兼容入口。
-内置算子的清单路径相对产品层组装出的组件目录，组装方式见[产品计划](../products/plan.py)。
-独立开发者自带完整组件目录时，可直接使用 [SDK](../sdk/README.md) 解析自己的清单。
+仓外开发只需 [SDK](../sdk/README.md) 和自己的组件工程。在独立环境安装开发包后可用
+`hmc-sdk init ./my_op` 创建可编译的 CANN 示例，或直接使用已有组件目录。
+`hmc-sdk native --component ./my_op --workdir ./out --soc-list ascend950 --jobs 24`
+会将运行包写到 `out/dist/`。与仓内构建共用[组件规划器](../sdk/plan.py)、依赖锁和框架适配器。
+以下为在完整代码仓中选编的示例。
 
 ```bash
 bash build.sh --component mega_gate --soc-list ascend950 --jobs 24
@@ -167,7 +168,7 @@ python -m pip install -r requirements-build.txt
 bash build.sh --all --jobs 24
 ```
 
-该环境无需预装 Torch/TorchNpu；构建器按[框架矩阵](../products/_build/frameworks.lock.json)创建或复用 venv，
+该环境无需预装 Torch/TorchNpu；构建器按[框架矩阵](../sdk/_build/frameworks.lock.json)创建或复用 venv，
 安装各目标的框架及补充依赖。公共 CANN 编译仍使用启动命令的 Python，框架 venv 不会补装调用者环境的依赖。
 
 全量构建使用当前 Python ABI、CPU 架构和已激活的 CANN，输出位置与默认构建相同。
@@ -300,7 +301,7 @@ native 源码校验失败时，检查锁定提交、tree、archive 和补丁。
 使用 `--verify-only` 可校验已有源码，不获取提交或修改缓存；`--source-dir` 指向 Git 仓库目录，例如：
 
 ```bash
-python products/_build/prepare_dependencies.py \
+python sdk/_build/prepare_dependencies.py \
   --dependency shmem \
   --source-dir /path/to/shmem \
   --verify-only
@@ -342,8 +343,8 @@ pip 下载缓存由 pip 管理，保留 `PIP_CACHE_DIR` 和 `PIP_NO_CACHE_DIR` �
 | --- | --- |
 | [requirements.txt](../requirements.txt) | Python 运行依赖，由 `setup.py` 写入安装元数据 |
 | [requirements-build.txt](../requirements-build.txt) | 调用者环境的 Python 构建辅助依赖 |
-| [框架矩阵](../products/_build/frameworks.lock.json) | 全量构建的 Torch/TorchNpu 配对、下载索引和目标 venv 补充依赖 |
-| [native 依赖锁](../products/_build/dependencies.lock.json) | 第三方源码仓库、提交、校验值和补丁 |
+| [框架矩阵](../sdk/_build/frameworks.lock.json) | 全量构建的 Torch/TorchNpu 配对、下载索引和目标 venv 补充依赖 |
+| [native 依赖锁](../sdk/_build/dependencies.lock.json) | 第三方源码仓库、提交、校验值和补丁 |
 
 pybind11 头文件使用 Torch 提供的版本，无需独立安装 `pybind11` Python 包。
 
@@ -408,7 +409,7 @@ python setup.py sdist
 
 ### 框架矩阵与环境身份
 
-[框架矩阵](../products/_build/frameworks.lock.json)中的 `torch_version` 和 `pta_build_version`
+[框架矩阵](../sdk/_build/frameworks.lock.json)中的 `torch_version` 和 `pta_build_version`
 指定 Torch/TorchNpu 配对版本，`build_requirements` 指定 venv 补充依赖。
 
 `indexes.dependencies_extra` 为框架下载及依赖安装配置额外索引。局部字段示例：
@@ -472,7 +473,7 @@ ops-transformer 的 GMM 和 MHC 共用仓库，按各自锁定提交导出片段
 每架构只编译一次 vendor kernel，按 SoC 生成注册信息；每组框架编译一份 Torch 库及所选架构的 SHMEM binding。
 `--jobs` 是全局编译任务预算；SDK/ops 和单组框架适配库使用完整预算，多个框架或设备架构并行时共享预算。
 框架任务预算按执行槽分配，最终制品清单按矩阵配置顺序排列。
-具体调度见[构建控制器](../products/_build/build_controller.py)。
+具体调度见[构建控制器](../sdk/_build/build_controller.py)。
 
 ### 工作区与源码入口
 
@@ -495,20 +496,20 @@ SDK/ops、vendor 和 binding 的子工作区按设备架构隔离。
 
 | 实现入口 | 职责 |
 | --- | --- |
-| [artifacts.py](../products/_build/artifacts.py) | 制品版本、构建身份及 payload 元数据 |
-| [_native_manifest.py](../products/_native_manifest.py) | 清单契约、资源完整性及运行变体选择 |
-| [build_controller.py](../products/_build/build_controller.py) | 串联构建阶段、框架任务及提交后维护 |
-| [framework_environments.py](../products/_build/framework_environments.py) | 环境选择、安装、复用及回收 |
-| [command_runner.py](../products/_build/command_runner.py) | 工具进程、并发输出、取消及日志记录 |
-| [build_workspace.py](../products/_build/build_workspace.py) | 工作区归属、构建锁、日志和正式输出生命周期 |
-| [build_publication.py](../products/_build/build_publication.py) | 源码复核、制品校验及原子发布操作 |
-| [vendor_cache.py](../products/_build/vendor_cache.py) | vendor 输入摘要与共享快照 |
-| [prepare_dependencies.py](../products/_build/prepare_dependencies.py) | 锁定 native 源码获取与校验 |
-| [torch_compat.cmake](../products/cmake/torch_compat.cmake) | 从选定框架环境确定头文件、C++ 标准及 ABI |
+| [artifacts.py](../sdk/_build/artifacts.py) | 制品版本、构建身份及 payload 元数据 |
+| [_native_manifest.py](../sdk/_native_manifest.py) | 清单契约、资源完整性及运行变体选择 |
+| [build_controller.py](../sdk/_build/build_controller.py) | 串联构建阶段、框架任务及提交后维护 |
+| [framework_environments.py](../sdk/_build/framework_environments.py) | 环境选择、安装、复用及回收 |
+| [command_runner.py](../sdk/_build/command_runner.py) | 工具进程、并发输出、取消及日志记录 |
+| [build_workspace.py](../sdk/_build/build_workspace.py) | 工作区归属、构建锁、日志和正式输出生命周期 |
+| [build_publication.py](../sdk/_build/build_publication.py) | 源码复核、制品校验及原子发布操作 |
+| [vendor_cache.py](../sdk/_build/vendor_cache.py) | vendor 输入摘要与共享快照 |
+| [prepare_dependencies.py](../sdk/_build/prepare_dependencies.py) | 锁定 native 源码获取与校验 |
+| [torch_compat.cmake](../sdk/cmake/torch_compat.cmake) | 从选定框架环境确定头文件、C++ 标准及 ABI |
 
 ## ascend950 MegaMoE 源码构建
 
-针对 `ascend950`，构建器按[依赖锁](../products/_build/dependencies.lock.json)
+针对 `ascend950`，构建器按[依赖锁](../sdk/_build/dependencies.lock.json)
 获取 ops-nn、ops-transformer、ops-tensor 和 SHMEM，在隔离目录应用适配补丁。
 在已准备好的 Python、Torch、TorchNpu 和 CANN 环境中执行：
 

@@ -12,18 +12,19 @@
 
 | 位置 | 应集中的知识与状态 |
 | --- | --- |
-| `products/api.py`、公共选项 | 公共导出与接口边界；导入不触发初始化、编译或设备探测 |
+| `hyper_multicore/api.py`、公共选项 | 公共导出与接口边界；导入不触发初始化、编译或设备探测 |
 | `operators/<name>/python/modules/<component>/` | 接口与模型参数持有、数值选择、逻辑图、编排及资源需求；当前调用的输入绑定、launch、保存/恢复和梯度 |
 | `operators/<name>/python/modules/<component>/backends/`（确有需要时） | 不同数学/精度的执行与保存方式；共享生命周期不重复实现 |
-| `sdk/src/hmc_sdk/core/`、`products/scheduler/` | 通用图、任务、事件和队列的表示、排序、核放置、校验与序列化 |
-| `products/tasks/` | 算子 typed 参数、lowering 与数学 tiling 的调用适配 |
+| `sdk/src/hmc_sdk/core/`、`sdk/scheduler/` | 通用图、任务、事件和队列的表示、排序、核放置、校验与序列化 |
+| `operators/<name>/python/tasks/` | 算子自己的 typed 参数、lowering、事件和编排 |
+| `sdk/tasks/`、`sdk/src/hmc_sdk/providers/compute/` | 通用任务写入、数学 tiling 及其框架桥接 |
 | `operators/<name>/torch/` 等框架目录 | binding、注册、参数与 stream 对接，不构造第二套业务图或实现设备数学 |
 | `sdk/src/hmc_sdk/include/hmc_sdk/runtime/` | 队列、ready 选择、事件、task 分发和通用诊断 |
-| `operators/<name>/native/common/<component>/`、`products/ops/common/` | 前者共享组件设备逻辑；后者只放可跨组件复用的参数编码与原语 |
+| `operators/<name>/native/common/<component>/`、`sdk/ops/common/` | 前者共享组件设备逻辑；后者只放可跨组件复用的参数编码与原语 |
 | `operators/<name>/native/hyper_*/op_host/`、`op_kernel/` | 前者负责 native ABI、外层校验、workspace 和 launch tiling；后者负责入口、task 分发与标准算子适配 |
-| `sdk/src/hmc_sdk/providers/comm/`、`sdk/src/hmc_sdk/include/hmc_sdk/comm/`、`products/shmem/` | 通用传输、引擎、QP、可见性与通信资源生命周期 |
-| `products/_build/`、`operators/<name>/patches/` | 锁源、隔离组装、架构选择和制品；最小适配补丁按算子与用途命名 |
-| `products/diagnostics/` | 通用观测；组件提供业务名称与解释。组件支持的诊断模式复用正常执行的数学、调度和完成机制，具体采集能力由组件接入合同决定 |
+| `sdk/src/hmc_sdk/providers/comm/`、`sdk/src/hmc_sdk/include/hmc_sdk/comm/`、`sdk/shmem/` | 通用传输、引擎、QP、可见性与通信资源生命周期 |
+| `sdk/_build/`、`sdk/native/compute/patches/`、`sdk/shmem/_build/patches/` | 锁源、隔离组装、架构选择和制品；最小适配补丁按算子与用途命名 |
+| `sdk/diagnostics/` | 通用观测；组件提供业务名称与解释。组件支持的诊断模式复用正常执行的数学、调度和完成机制，具体采集能力由组件接入合同决定 |
 
 ## 状态、配置与资源归属
 

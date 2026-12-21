@@ -1,4 +1,3 @@
 * text=auto eol=lf
 *.patch -text
-operators/*/patches/*.patch -whitespace
 sdk/native/compute/patches/*.patch -whitespace

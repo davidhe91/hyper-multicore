@@ -41,7 +41,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
-    "_hyper_multicore_bootstrap", ROOT / "products/_build/_hyper_multicore_bootstrap.py")
+    "_hyper_multicore_bootstrap", ROOT / "sdk/_build/_hyper_multicore_bootstrap.py")
 BOOTSTRAP = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = BOOTSTRAP
 SPEC.loader.exec_module(BOOTSTRAP)
@@ -166,7 +166,7 @@ class BuildChecks(unittest.TestCase):
                    "pins": {"linear_index": revision}, "toolchain": "test",
                    "variants": [{"name": "fixture", "torch_release": "2.12.0", "pta_release": "2.12.0",
                                  "torch_cxx11_abi": True}]}
-        subprocess.run([sys.executable, str(ROOT / "products/plan.py"), str(self.root), json.dumps(request)],
+        subprocess.run([sys.executable, str(ROOT / "sdk/plan.py"), str(self.root), json.dumps(request)],
                        env={**os.environ, "PYTHONPATH": str(ROOT / "sdk/src")}, cwd=self.root, check=True)
         plan = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
         self.assertEqual(set(plan["host_entries"]), {"HyperMegaGateRoute", "HyperMegaGateRouteGrad"})
@@ -209,16 +209,23 @@ class BuildChecks(unittest.TestCase):
                     "torch_cxx11_abi": True, "cann_version": "test"}
         all_names = ",".join(sorted(BUILD.FULL.components))
         self.assertEqual(BUILD.parse_arguments(["--component", all_names]).product, BUILD.FULL)
-        self.assertEqual(len(BUILD.STANDALONE), 6)
-        for name, product in {**BUILD.STANDALONE, all_names: BUILD.FULL}.items():
+        from itertools import combinations
+        for name in [",".join(items) for size in (1, 2, 3)
+                     for items in combinations(sorted(BUILD.FULL.components), size)]:
+            product = BUILD.select(name)
             with self.subTest(name=name):
                 work = self.root / name
                 work.mkdir()
                 # A clean export has neither the source import shim nor unselected operators.
                 checkout = work / "checkout"
-                for directory in ["sdk/src", "products", *(f"operators/{item}" for item in product.components)]:
+                for directory in ["sdk", *(f"operators/{item}" for item in product.components)]:
                     shutil.copytree(ROOT / directory, checkout / directory,
                                     ignore=shutil.ignore_patterns("__pycache__"))
+                if name == "mega_gate,mega_mhc":
+                    # Plans sort by namespace.name, selections sort by name alone.
+                    manifest = checkout / "operators/mega_mhc/component.toml"
+                    manifest.write_text(manifest.read_text().replace('namespace = "hyper_multicore"',
+                                                                    'namespace = "acme"'))
                 run = SimpleNamespace(root=checkout, directory=work, commands=_invoke)
                 args = BUILD.parse_arguments(["--component", name])
                 plan, pins = selected.prepare_plan(args, run, work, [identity], os.environ.copy())
@@ -315,7 +322,7 @@ class BuildChecks(unittest.TestCase):
         """Freeze the contents and membership of the compiled SHMEM test sources."""
         for name in ("setup.py", "MANIFEST.in", "build.sh", "requirements.txt"):
             write(self.root / name)
-        sources = self.root / "tests/ut/shmem/cpp"
+        sources = self.root / "sdk/shmem/tests"
         for name in ("native_config_test.cpp", "native_device_identity_test.cpp", "native_log_test.cpp"):
             path = write(sources / name, "original")
             guard = PUBLICATION.SourceGuard(self.root)
@@ -342,10 +349,10 @@ class BuildChecks(unittest.TestCase):
     def test_invalid_arguments_leave_outputs_and_tools_untouched(self):
         """Each distinct validator must reject bad arguments before cleanup or tools."""
         root = self.root / "repo"
-        for name in ("build.sh", "products/build.sh", "products/shmem/build.sh",
-                     "scripts/native/cann_version.sh", "products/_native_manifest.py"):
+        for name in ("build.sh", "sdk/build.sh", "sdk/shmem/build.sh",
+                     "sdk/tools/cann_version.sh", "sdk/_native_manifest.py"):
             write(root / name, (ROOT / name).read_text())
-        shutil.copytree(ROOT / "products/_build", root / "products/_build",
+        shutil.copytree(ROOT / "sdk/_build", root / "sdk/_build",
                         ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("dist/previous.whl", "build/native/payload/hyper_multicore/library.so",
                      "build/native/logs/build.log", "build/native/logs/tools.log", "build/native/logs/stages.json",
@@ -359,8 +366,8 @@ class BuildChecks(unittest.TestCase):
         env.update(PYTHON_BIN=sys.executable, PYTHONDONTWRITEBYTECODE="1",
                    PATH=str(tools) + os.pathsep + os.environ["PATH"], TOOL_CALLS=str(self.root / "calls"))
         before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
-        for entry, stage in (("build.sh", ""), ("products/build.sh", "common"),
-                             ("products/shmem/build.sh", "")):
+        for entry, stage in (("build.sh", ""), ("sdk/build.sh", "common"),
+                             ("sdk/shmem/build.sh", "")):
             for arguments in (["--soc-list", "ascend950,unknown"], ["--jobs", "0"]):
                 with self.subTest(entry=entry, arguments=arguments):
                     result = subprocess.run(["bash", str(root / entry), "--clean", *arguments], cwd=root,
@@ -556,7 +563,7 @@ while not Path(sys.argv[1]).exists():
     def test_activation_checks_backends_without_exporting_sdk_search_paths(self):
         """Activation requires all packaged SDKs while only the vendor enters global lookup."""
         payload = self.root / "payload"
-        script = write(payload / "lib/set_env.bash", (ROOT / "products/set_env.bash").read_text())
+        script = write(payload / "lib/set_env.bash", (ROOT / "sdk/set_env.bash").read_text())
         op_api = write(payload / "lib/vendors/hyper_multicore_nn/op_api/lib/libcust_opapi.so")
         backends = {name: {"shmem_root": f"shmem/lib/{name}"} for name in ("arch22", "arch35")}
         for backend in backends.values():
@@ -593,21 +600,21 @@ while not Path(sys.argv[1]).exists():
         git(source, "commit", "-qam", "B")
         dependencies = {"shmem": {"source_dir": str(shmem), "commit": git(shmem, "rev-parse", "HEAD")},
                         "nlohmann_json": {"source_dir": str(source), "commit": pinned}}
-        lock = write(project / "products/_build/dependencies.lock.json",
+        lock = write(project / "sdk/_build/dependencies.lock.json",
                      json.dumps({"components": {"multicore": dependencies}}))
-        write(project / "products/_build/prepare_dependencies.py",
+        write(project / "sdk/_build/prepare_dependencies.py",
               "import json, os, sys\n"
               "name = sys.argv[sys.argv.index('--dependency') + 1]\n"
               "if name == 'nlohmann_json' and os.environ.get('FAIL_JSON'): raise SystemExit(7)\n"
               f"print(json.dumps({dependencies!r}))\n")
-        for name in ("products/cmake/hardening.cmake",
-                     "products/shmem/cmake/shmem_wrapper/CMakeLists.txt"):
+        for name in ("sdk/cmake/hardening.cmake",
+                     "sdk/shmem/cmake/shmem_wrapper/CMakeLists.txt"):
             write(project / name)
-        for name in ("products/shmem/_build/shmem_sdk.sh", "products/_build/soc_selection.py"):
+        for name in ("sdk/shmem/_build/shmem_sdk.sh", "sdk/_build/soc_selection.py"):
             write(project / name, (ROOT / name).read_text())
         for name in ("__init__.py", "_hyper_multicore_bootstrap.py", "build_workspace.py",
                      "build_utils.py", "command_runner.py"):
-            relative = "products/_build/" + name
+            relative = "sdk/_build/" + name
             write(project / relative, (ROOT / relative).read_text())
         tools = directory / "tools"
         for name in ("bisheng", "cmake", "gcc", "g++"):
@@ -624,7 +631,7 @@ while not Path(sys.argv[1]).exists():
         result = subprocess.run(
             ["bash", "-euc", 'source "$1"; hp_prepare_shmem_sdk "$2" "$3" 1; '
              'printf "BACKEND=%s\\nKEY=%s\\n" "$HP_SHMEM_SOC_TYPE" "$HP_SHMEM_TOOLCHAIN_KEY"', "sdk-test",
-             str(fixture.project / "products/shmem/_build/shmem_sdk.sh"), str(fixture.project), soc],
+             str(fixture.project / "sdk/shmem/_build/shmem_sdk.sh"), str(fixture.project), soc],
             env=fixture.env, capture_output=True, text=True, check=False)
         return result
 
@@ -672,7 +679,7 @@ while not Path(sys.argv[1]).exists():
     def test_shmem_stage_builds_only_sdk_and_ops_without_torch(self):
         """The SDK/ops entry must run without framework packages or binding compilation."""
         fixture = self._sdk_fixture(self.root)
-        script = "products/shmem/build.sh"
+        script = "sdk/shmem/build.sh"
         write(fixture.project / script, (ROOT / script).read_text())
         tools = self.root / "tools"
         python = write(tools / "without-framework", f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n')
@@ -714,8 +721,8 @@ elif "--install" in args:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         configurations = [json.loads(line) for line in calls.read_text().splitlines() if '"-S"' in line]
         self.assertEqual({args[args.index("-S") + 1] for args in configurations}, {
-            str(fixture.project / "products/shmem/cmake/shmem_wrapper"),
-            str(fixture.project / "products/shmem/ccsrc/ops")})
+            str(fixture.project / "sdk/shmem/cmake/shmem_wrapper"),
+            str(fixture.project / "sdk/shmem/ccsrc/ops")})
         self.assertTrue((component / "shmem/lib/arch35/libhyper_multicore_shmem_ops.so").is_file())
         handoff = json.loads((common / "sdk.json").read_text())["architectures"]["arch35"]
         sdk = fixture.project / "build/native/sdk" / os.uname().machine / "arch35"
@@ -725,7 +732,7 @@ elif "--install" in args:
     def test_shmem_cancellation_reaps_children_before_unlock(self):
         """Cancelling the SDK entry must stop its compiler before releasing the shared lock."""
         fixture = self._sdk_fixture(self.root)
-        script = "products/shmem/build.sh"
+        script = "sdk/shmem/build.sh"
         write(fixture.project / script, (ROOT / script).read_text())
         pid_file = self.root / "compiler.pid"
         write(self.root / "tools/cmake", '''#!/usr/bin/env python3
@@ -778,7 +785,7 @@ time.sleep(30)
                 if failure == "prepare":
                     fixture.env["FAIL_JSON"] = "1"
                 else:
-                    helper = fixture.project / "products/_build/prepare_dependencies.py"
+                    helper = fixture.project / "sdk/_build/prepare_dependencies.py"
                     pinned = git(fixture.source, "rev-parse", "HEAD~")
                     git(fixture.source, "rm", "single_include/nlohmann/json.hpp")
                     git(fixture.source, "commit", "-qm", "no header")
@@ -938,7 +945,7 @@ time.sleep(30)
 
     def test_framework_python_abi_isolation(self):
         """Reuse compatible runtimes while separating ABI, version, architecture and base paths."""
-        target = FRAMEWORK.load_targets(ROOT / "products/_build/frameworks.lock.json")[0]
+        target = FRAMEWORK.load_targets(ROOT / "sdk/_build/frameworks.lock.json")[0]
         base = Path(sys.executable)
         original = FRAMEWORK.environment_key(target, base)
         changes = (
@@ -984,7 +991,7 @@ time.sleep(30)
     def test_vendor_reuse_rejects_changed_source_and_corrupt_output(self):
         """An intact snapshot is reusable; local header edits and damaged kernels are misses."""
         sdk = self.root / "sdk"
-        component = self.root / "products"
+        component = self.root / "sdk"
         for name in VENDOR.SCRIPTS:
             write(component / name)
         for name in VENDOR.SOURCE_TREES:
@@ -1070,6 +1077,23 @@ time.sleep(30)
             WORKSPACE.reset_workspace(ancestor / "new/target", self.root)
         self.assertFalse((outside.parent / "new").exists())
         self.assertTrue(outside.is_file())
+
+    def test_component_resources_in_payload(self):
+        """Include custom data files and ignore only the identity and Python bytecode cache."""
+        manifest = BOOTSTRAP.load_module("native_manifest")
+        root = self.root / "payload"
+        resource = write(root / "configs/shape.json", "{}")
+        write(root / "build_info.json", "{}")
+        write(root / "__pycache__/module.pyc", "cache")
+        info = {"components": ["custom"], "payload_sha256": {"configs/shape.json": "digest"}}
+        self.assertEqual(manifest.payload_members(root, info)[1], {"configs/shape.json"})
+        resource.unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            manifest.payload_members(root, info)
+        write(resource, "{}")
+        write(root / "configs/untracked.json", "{}")
+        with self.assertRaisesRegex(ValueError, "unrecorded"):
+            manifest.payload_members(root, info)
 
     def test_wheel_integrity_rejects_changed_and_missing_payload(self):
         """Payload membership and hashes reject invalid staged wheel contents."""

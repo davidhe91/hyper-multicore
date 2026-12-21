@@ -47,6 +47,7 @@ class Sources:
     torch: tuple[str, ...]
     include_dirs: tuple[str, ...]
     patches: tuple[str, ...]
+    headers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,7 @@ class ComponentSpec:
     exports: tuple[Export, ...]
     runtime_files: tuple[str, ...]
     file_hashes: tuple[tuple[str, str], ...]
+    build_inputs: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -78,9 +80,9 @@ def _export(data):
 
 
 def _source_paths(data):
-    fields(data, (), ("host", "device", "python", "torch", "include_dirs", "patches"))
+    fields(data, (), ("host", "device", "python", "torch", "include_dirs", "patches", "headers"))
     return Sources(names(data, "host"), names(data, "device"), names(data, "python"), names(data, "torch"),
-                   names(data, "include_dirs"), names(data, "patches"))
+                   names(data, "include_dirs"), names(data, "patches"), names(data, "headers"))
 
 
 def _checked_path(root, name):
@@ -111,7 +113,7 @@ def _snapshot(root, sources, programs, runtime_files):
             raise ValueError(f"missing include directory: {name}")
         else:
             files.add(name)
-    files.update(sources.host + sources.device + sources.torch + sources.patches + runtime_files)
+    files.update(sources.host + sources.device + sources.torch + sources.patches + sources.headers + runtime_files)
     for program in programs:
         files.update(program.host_sources + program.device_sources)
     hashes = []
@@ -158,3 +160,9 @@ def load_component(root: str | Path) -> ComponentSpec:
             return _component(directory, tomllib.load(stream))
     except ValueError as error:
         raise ValueError(f"{manifest}: {error}") from error
+
+
+def read_manifest(path: Path) -> dict:
+    """Read a TOML declaration without importing any operator code."""
+    with path.open("rb") as stream:
+        return tomllib.load(stream)

@@ -1,3 +1,4 @@
+recipe = "routing"
 wrapper = "gate"
 symbols = ["_mega_gate_route", "_mega_gate_route_grad"]
 schemas = ["mega_gate_route", "mega_gate_route_out", "mega_gate_route_grad"]

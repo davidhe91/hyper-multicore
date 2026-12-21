@@ -76,5 +76,5 @@ inline void add_param_to_buf(at::TensorList) {}
 
 def native_includes(root: Path) -> list[str]:
     """Compile the same ABI checks in a checkout or against installed product headers."""
-    paths = [root / "products/ops", root / "operators/mega_moe/native", root / "hyper_multicore/ops"]
+    paths = [root / "sdk/ops", root / "operators/mega_moe/native", root / "hyper_multicore/ops"]
     return [flag for path in paths for flag in ("-I", str(path))]

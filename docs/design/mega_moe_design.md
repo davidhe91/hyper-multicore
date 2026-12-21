@@ -21,7 +21,7 @@ MegaMoE 将专家分发、计算和结果恢复结合起来，使不同专家或
 [调用准备](../../operators/mega_moe/python/modules/mega_moe/invocation.py)和
 [共享资源管理](../../operators/mega_moe/python/modules/mega_moe/resources.py)沿调用链阅读。
 
-[SHMEM](../../products/shmem/_transport.py) 提供实际引擎和每个对端可用的 UDMA 队列数。
+[SHMEM](../../sdk/shmem/_transport.py) 提供实际引擎和每个对端可用的 UDMA 队列数。
 [MegaMoE 传输策略](../../operators/mega_moe/python/modules/mega_moe/transport.py) 据此确定索引传输和双队列选项。绑定前的 workspace 容量估算只用于预留。精确与有界路由共用真实计数和容量验证，
 索引描述在本轮路由及资源准备完成后发布。
 
@@ -168,7 +168,7 @@ BF16 的图传播根据 `SplitSpec` 和上游张量的分块信息决定任务�
 每次开始填充时，`prepare_rank` 清空上一个 rank 的计数。任务数量随架构、形状、lowering 和批处理方式变化。
 [单 rank 计划](../../operators/mega_moe/python/modules/mega_moe/rank_plan.py)负责终止任务、动态分组信息、握手和专家任务校验。
 容量规划、就绪与完成事件、MXFP8 重放共用 `handshake_slots` 计算边界，避免重放事件占用握手的原子写入范围。
-[公共运行时](../../products/scheduler/runtime.py)检查队列索引和事件范围，包括已入队但未计入任务总数的终止描述符。
+[公共运行时](../../sdk/scheduler/runtime.py)检查队列索引和事件范围，包括已入队但未计入任务总数的终止描述符。
 
 分发可以按专家建立下游依赖，权重梯度和返回传输还需纳入本次 megakernel 执行的完成条件。
 专家批处理改变任务集合或粒度时，依赖事件的计数增量也必须调整；空专家、尾块和终止任务需要一并计入。
@@ -293,7 +293,7 @@ Push 在发布 token 通信通知之前完成概率 PUT，Pull 在更新本地 d
 
 MXFP8 的 FC2 前加权路径在 `SwigluGradQuant` 内计算概率梯度。
 [反向适配器](../../operators/mega_moe/native/common/mega_moe/adapters/arch35/quantization/dual_axis_mxfp8_worker.h)
-复用[单独锁定的 ops-nn 内核](../../products/_build/dependencies.lock.json)，按行执行 FP32 AR 规约。
+复用[单独锁定的 ops-nn 内核](../../sdk/_build/dependencies.lock.json)，按行执行 FP32 AR 规约。
 整行所需 UB 包括两路双缓冲 BF16 输入、FP32 乘积和双缓冲输出队列。
 能复用量化输入队列时按多行成批处理。超过队列容量时，由 CANN 内核等待向量计算和输出搬运完成，
 再重新划分 UB，每次处理一行。只有整行所需空间超过 UB 容量时才沿特征维分块，
@@ -306,9 +306,9 @@ MXFP8 的 FC2 前加权路径在 `SwigluGradQuant` 内计算概率梯度。
 
 | 定义入口 | 表达的选择 |
 | --- | --- |
-| [GMM task](../../products/tasks/gmm.py) | GMM 工作覆盖方式 |
-| [激活 task](../../products/tasks/activation.py) | 激活类型、裁剪位置及 tile 遍历方式 |
-| [传输 task](../../products/tasks/alltoall.py) | 传输分块及引擎选择 |
+| [GMM task](../../operators/mega_moe/python/tasks/gmm.py) | GMM 工作覆盖方式 |
+| [激活 task](../../operators/mega_moe/python/tasks/activation.py) | 激活类型、裁剪位置及 tile 遍历方式 |
+| [传输 task](../../operators/mega_moe/python/tasks/alltoall.py) | 传输分块及引擎选择 |
 | [MoE task options](../../operators/mega_moe/python/modules/mega_moe/task_options.py) | 概率应用位置、token 与概率或概率梯度的传输组合 |
 | [Device MoE options](../../operators/mega_moe/native/common/mega_moe/task_options.h) | 设备对组件选项的解释 |
 
@@ -323,7 +323,7 @@ MXFP8 的 FC2 前加权路径在 `SwigluGradQuant` 内计算概率梯度。
 
 BF16 使用组件的张量参数布局，MXFP8 还使用量化/GMM 描述符和展开后的 buffer-list。
 两种路径分别将当前权重、激活、通信存储和数学参数绑定到自身 CANN 算子入口；共享执行配置格式并不统一这些参数位置。
-完整调用签名见[PyTorch 接口](../../products/torch/ops.py)与
+完整调用签名见[PyTorch 接口](../../hyper_multicore/torch/ops.py)与
 [MXFP8 launch](../../operators/mega_moe/python/modules/mega_moe/backends/mxfp8/launch.py)。
 
 ## 状态与资源生命周期

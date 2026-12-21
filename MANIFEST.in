@@ -1,17 +1,20 @@
+include operators/full.toml
 include README.md README.en.md LICENSE Third_Party_Open_Source_Software_Notice
-include build.sh requirements.txt requirements-build.txt scripts/hyper_multicore_build_info
+include build.sh requirements.txt requirements-build.txt sdk/tools/hyper_multicore_build_info
 include .clang-format .codespellrc .pylintrc .gitattributes .pre-commit-config.yaml .markdownlint.jsonc
 recursive-include hyper_multicore *.yaml *.py *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.cmake CMakeLists.txt CPPLINT.cfg *.patch *.json *.ini *.md *.txt
 recursive-include operators *.py *.py.in *.toml *.yaml *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.inc *.cmake *.patch *.json *.ini *.txt
-recursive-include products *.py *.py.in *.toml *.yaml *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.cmake *.patch *.json *.ini *.txt
-recursive-include sdk/native *.py *.py.in *.toml *.yaml *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.cmake *.patch *.json *.ini *.txt
-recursive-include sdk/src *.py *.h *.hpp
+recursive-include sdk *.py *.py.in *.toml *.yaml *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.cmake *.patch *.json *.ini *.txt
+include sdk/LICENSE sdk/Third_Party_Open_Source_Software_Notice sdk/README.md sdk/MANIFEST.in sdk/tools/MANIFEST.in
 recursive-include scripts *.py *.sh *.bash
 recursive-include tests *.py *.cpp *.h *.hpp *.md
 recursive-include examples *.py *.md *.sh
 recursive-include docs *.md
 prune docs/migration
 prune build
+prune sdk/build
+prune sdk/dist
+prune sdk/src/hyper_multicore_sdk.egg-info
 prune dist
 prune .git
 global-exclude __pycache__ *.py[cod] *.so *.pyd *.dylib *.dll

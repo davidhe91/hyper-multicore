@@ -53,3 +53,14 @@ def test_device_headers_are_self_contained():
                 continue
             header = (path.parent / name).resolve()
             assert header.is_relative_to(ROOT / "include") and header.is_file(), (path, name)
+
+
+def test_native_assets_do_not_reference_an_operator_checkout():
+    """The native toolchain can consume selected projects, never a fixed business checkout."""
+    sdk = ROOT.parents[1]
+    for name in ("_build", "adapters", "tools", "cmake", "tasks", "shmem"):
+        for path in (sdk / name).rglob("*"):
+            if path.suffix not in {".py", ".sh", ".bash", ".json", ".cmake", ".txt"}:
+                continue
+            source = path.read_text(encoding="utf-8")
+            assert not re.search(r"(?:products/|operators/mega_|hyper_multicore.modules.mega_)", source), path

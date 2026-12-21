@@ -1,0 +1,14 @@
+include LICENSE Third_Party_Open_Source_Software_Notice README.md *.sh *.bash *.py *.in
+graft _build
+graft adapters
+graft cmake
+graft diagnostics
+graft modules
+graft native
+graft ops
+graft scheduler
+graft shmem
+graft tasks
+graft tools
+global-exclude *.py[cod] *.so
+graft templates
