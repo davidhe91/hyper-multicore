@@ -85,7 +85,7 @@ class BuildPy(build_py):
         """Keep the installed import tree stable without shipping the development SDK."""
         product = ROOT / "products"
         sdk = ROOT / "sdk/src/hmc_sdk"
-        sources = [product, ROOT / "hyper_multicore"]
+        sources = [product]
         sources.extend(ROOT / "operators" / name / "python" for name in BUILD_HELPERS.FULL.components)
         for source in sources:
             for item in source.rglob("*"):
@@ -101,7 +101,7 @@ class BuildPy(build_py):
                                 ("include/hmc_sdk/runtime", "ops/runtime/core")):
             shutil.copytree(sdk / directory, root / name, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("__pycache__"))
-        for directory in [product / "ops", ROOT / "hyper_multicore/ops", ROOT / "operators/mega_moe/native"]:
+        for directory in [product / "ops", ROOT / "operators/mega_moe/native"]:
             for pattern in ("runtime/*.h", "runtime/*.hpp", "common/*.h", "common/mega_moe/*.h"):
                 for header in directory.glob(pattern):
                     destination = root / "ops" / header.relative_to(directory)

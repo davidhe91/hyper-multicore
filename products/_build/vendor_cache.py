@@ -41,7 +41,7 @@ SCRIPTS = (
 )
 SOURCE_TREES = (
     "ops", "cmake/vendor", "shmem/cmake/shmem_wrapper", "shmem/_build/patches",
-    "shmem/ccsrc/cann", "shmem/ccsrc/data_plane",
+    "shmem/ccsrc/cann",
 )
 ENVIRONMENT = (
     "HP_PRODUCT_COMPONENTS", "HP_PRODUCT_PLAN",

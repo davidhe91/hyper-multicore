@@ -158,7 +158,7 @@ def test_input_recompute_has_no_gmm_and_no_math_behind_terminate(weighted, mode)
 
 def test_weighted_quant_descriptor_agrees_with_native_reader(tmp_path):
     """Check weighted quant descriptor agrees with native reader."""
-    header = native_source(Path('hyper_multicore/ops/common/mega_moe/contracts/mx_quant_descriptor.h'), tmp_path)
+    header = native_source(Path('operators/mega_moe/native/common/mega_moe/contracts/mx_quant_descriptor.h'), tmp_path)
     descriptor = MxQuantDescriptor(128, 0, task_type=MX_SWIGLU_TASK,
                                    probability_position=27, origin_position=28, probability_stride=1024)
     (tmp_path / 'record.bin').write_bytes(descriptor.serialize())

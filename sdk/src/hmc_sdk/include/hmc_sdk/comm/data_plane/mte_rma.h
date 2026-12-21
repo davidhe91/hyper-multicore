@@ -12,7 +12,7 @@
 
 #include <cstdint>
 
-#include "cann/device.h"
+#include "../cann/device.h"
 
 namespace hyper_multicore::shmem::data_plane::mte_rma {
 

@@ -1,8 +1,8 @@
 // Copyright 2026 Huawei Technologies Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "data_plane/rma.h"
-#include "data_plane/dual_qp_split.h"
+#include "rma.h"
+#include "dual_qp_split.h"
 
 #if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
 namespace hyper_multicore::shmem::data_plane {

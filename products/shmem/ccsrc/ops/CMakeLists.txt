@@ -77,6 +77,7 @@ else()
 endif()
 
 include_directories(
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../sdk/src/hmc_sdk/include/hmc_sdk/comm
     ${ASCEND_HOME_PATH}/compiler/tikcpp
     ${ASCEND_HOME_PATH}/compiler/tikcpp/tikcfw
     ${ASCEND_HOME_PATH}/compiler/tikcpp/tikcfw/impl

@@ -16,6 +16,9 @@ target_include_directories(core INTERFACE
 add_library(device INTERFACE)
 add_library(HmcSdk::device ALIAS device)
 target_link_libraries(device INTERFACE core)
+target_include_directories(device INTERFACE
+    "$<BUILD_INTERFACE:${sdk_include}/hmc_sdk/comm>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/hmc_sdk/comm>")
 
 install(TARGETS core device EXPORT HmcSdkTargets)
 install(DIRECTORY "${sdk_include}/hmc_sdk" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"

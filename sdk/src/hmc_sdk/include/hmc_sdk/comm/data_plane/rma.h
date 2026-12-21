@@ -12,8 +12,8 @@
 
 #include <cstdint>
 
-#include "cann/device.h"
-#include "data_plane/sync.h"
+#include "../cann/device.h"
+#include "sync.h"
 
 namespace hyper_multicore::shmem::data_plane {
 

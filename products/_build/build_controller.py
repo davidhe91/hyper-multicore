@@ -44,7 +44,7 @@ from .build_publication import SourceGuard, publish_wheel, publish_payload, vali
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "build/native"
-HOT_REPLICA_BUILD_SCRIPT = "hyper_multicore/modules/mega_moe/hot_replica/build.py"
+HOT_REPLICA_BUILD_SCRIPT = "operators/mega_moe/python/modules/mega_moe/hot_replica/build.py"
 
 MANIFEST = load_module("native_manifest")
 
@@ -203,14 +203,14 @@ def load_backend(python: Path, payload: Path, common: Path, sdk: dict, backend: 
         "if sys.argv[7]:\n"
         "    sys.path.insert(0, sys.argv[8])\n"
         "    from pathlib import Path\n"
-        "    from hyper_multicore.modules.mega_moe.hot_replica.planner.receive import load_replica_planner\n"
+        "    from planner.receive import load_replica_planner\n"
         "    load_replica_planner(Path(sys.argv[7]))\n"
     )
     root = common / sdk["shmem_root"]
     run.commands([str(python), "-c", code, *[str(root / path) for path in MANIFEST.SHMEM_DEPENDENCIES],
                   str(payload / "libhyper_multicore_torch.so"),
                   str(payload / "shmem" / backend / "hyper_multicore_shmem_torch.so"), sdk["sdk_soc_type"],
-                  str(planner) if planner is not None else "", str(ROOT)],
+                  str(planner) if planner is not None else "", str((ROOT / HOT_REPLICA_BUILD_SCRIPT).parent)],
                  label=f"load-{identifier}-{backend}", env=env)
 
 

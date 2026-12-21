@@ -62,7 +62,7 @@ template<typename T> struct LocalTensor {
 inline void Trap() { throw std::runtime_error("invalid bounded route"); }
 }
 ''')
-    policy = native_source(Path('hyper_multicore/ops/common/mega_moe/route_validation.h'), tmp_path)
+    policy = native_source(Path('operators/mega_moe/native/common/mega_moe/route_validation.h'), tmp_path)
     program = tmp_path / 'validate.cpp'
     program.write_text('#include "' + str(policy) + '"\n' + '''
 #include <iostream>

@@ -975,7 +975,7 @@ time.sleep(30)
             write(component / name / "input.h")
         for name in ("include", "src/device", "lib"):
             write(sdk / name / "input")
-        header = write(component / "shmem/ccsrc/data_plane/rma.h", "original")
+        header = write(self.root / "sdk/src/hmc_sdk/include/hmc_sdk/comm/data_plane/rma.h", "original")
         cann = self.root / "cann"
         write(cann / "opp/version.info", "Version=9.2.0")
         candidate = self.root / "work/vendor"

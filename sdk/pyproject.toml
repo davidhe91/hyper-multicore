@@ -17,7 +17,8 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-hmc_sdk = ["include/hmc_sdk/*.h", "include/hmc_sdk/runtime/*.h", "include/hmc_sdk/runtime/*.hpp"]
+hmc_sdk = ["include/hmc_sdk/*.h", "include/hmc_sdk/runtime/*.h", "include/hmc_sdk/runtime/*.hpp",
+           "include/hmc_sdk/comm/cann/*.h", "include/hmc_sdk/comm/data_plane/*.h"]
 
 [project.scripts]
 hmc-sdk = "hmc_sdk.build.cli:main"

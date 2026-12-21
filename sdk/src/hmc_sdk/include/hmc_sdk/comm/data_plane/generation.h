@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "data_plane/sync.h"
+#include "sync.h"
 
 namespace hyper_multicore::shmem::data_plane {
 inline constexpr uint32_t kGenerationStride = kSignalSlotBytes / sizeof(int32_t);

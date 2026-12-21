@@ -14,17 +14,6 @@
 # ============================================================================
 """Full product adapter checks."""
 
-import torch
+from ._moe_checks import check_adapter
 
-
-def check_adapter() -> None:
-    """Verify the transport ABI and backward storage reuse contract."""
-    if torch.ops.hyper_multicore.mega_moe_transport_version() != 2:
-        raise RuntimeError("adapter transport ABI mismatch; rebuild the Torch adapter")
-    # Torch exposes operator alias metadata through this private schema attribute.
-    schema = torch.ops.hyper_multicore.mega_moe_grad.default._schema  # pylint: disable=protected-access
-    dispatch_alias = schema.arguments[0].alias_info.before_set
-    input_grad_alias = schema.arguments[12].alias_info.before_set
-    if not dispatch_alias or dispatch_alias != input_grad_alias:
-        raise RuntimeError("adapter does not declare backward dispatch storage reuse; "
-                           "rebuild the Torch adapter")
+__all__ = ["check_adapter"]

@@ -46,19 +46,16 @@ def _source(name, path):
         return SDK / "core" / relative.name
     if path == "shmem/_comm":
         return SDK / "providers/comm"
-    if path == "torch/_moe_checks.py":
-        return HERE / "torch/_checks.py"
     if relative.parts[0] == "ops":
         local = component / "native" / relative.relative_to("ops")
     elif relative.parts[:2] == ("torch", "csrc"):
         local = component / relative
     else:
         local = component / "python" / relative
-    if local.exists():
-        return local
-    if (HERE / relative).exists():
-        return HERE / relative
-    return HERE.parent / "hyper_multicore" / relative
+    candidates = [source for source in (local, HERE / relative) if source.exists()]
+    if len(candidates) != 1:
+        raise ValueError(f"Expected one owner for {name} input {path}, got {candidates}")
+    return candidates[0]
 
 
 def _copy(root, name, source):
@@ -92,6 +89,8 @@ def _inputs(root, name, sources, product):
         _copy(root, "ops/runtime/core", headers)
     for path in sorted(inputs):
         _copy(root, path, _source(name, path))
+    if "shmem/ccsrc" in inputs:
+        _copy(root, "shmem/ccsrc", SDK / "include/hmc_sdk/comm")
     if "scheduler" in inputs:
         _copy(root, "scheduler/_core", SDK / "core")
 

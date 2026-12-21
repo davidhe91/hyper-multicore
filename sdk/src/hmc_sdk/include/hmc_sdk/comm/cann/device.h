@@ -12,9 +12,9 @@
 
 #include <cstdint>
 
-#include "cann/signal.h"
+#include "signal.h"
 #include "kernel_operator.h"
-#include "shmem.h"
+#include <shmem.h>
 
 namespace hyper_multicore::shmem::cann::device {
 

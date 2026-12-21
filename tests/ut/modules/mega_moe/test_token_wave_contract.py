@@ -42,8 +42,8 @@ from tests.common.native_sources import native_source
 
 def test_token_wave_descriptor_and_partition(tmp_path):
     """Check token wave descriptor and partition."""
-    header = native_source(Path('hyper_multicore/ops/common/mega_moe/contracts/mx_token_wave.h'), tmp_path)
-    native_source(Path('hyper_multicore/ops/common/mega_moe/contracts/mx_launch_descriptor.h'), tmp_path)
+    header = native_source(Path('operators/mega_moe/native/common/mega_moe/contracts/mx_token_wave.h'), tmp_path)
+    native_source(Path('operators/mega_moe/native/common/mega_moe/contracts/mx_launch_descriptor.h'), tmp_path)
     source = tmp_path / 'contract.cpp'
     source.write_text('''
 #include <fstream>

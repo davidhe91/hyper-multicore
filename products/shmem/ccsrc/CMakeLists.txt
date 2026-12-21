@@ -28,6 +28,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/hardening.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/torch_compat.cmake)
 include(CTest)
+include_directories(${CMAKE_CURRENT_LIST_DIR}/../../../sdk/src/hmc_sdk/include/hmc_sdk/comm)
 
 # Generate position-independent code.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

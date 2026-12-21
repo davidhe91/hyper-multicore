@@ -16,7 +16,7 @@
 set -euo pipefail
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-tasks="$repo/hyper_multicore/tasks"
+tasks="$repo/products/tasks"
 cann="${ASCEND_HOME_PATH:?source the CANN SDK environment first}"
 out="${1:?specify the native payload library path}"
 mkdir -p -- "$(dirname -- "$out")"

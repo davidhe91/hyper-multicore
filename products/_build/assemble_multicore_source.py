@@ -37,7 +37,7 @@ else:
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _LOCK_PATH = Path(__file__).with_name("dependencies.lock.json")
 _MULTICORE_OPS = Path(os.environ.get("HP_COMPONENT_SOURCE", _REPO_ROOT / "products")) / "ops"
-_SHMEM_CCSRC = _REPO_ROOT / "products" / "shmem" / "ccsrc"
+_SHMEM_CCSRC = _REPO_ROOT / "sdk/src/hmc_sdk/include/hmc_sdk/comm"
 _OPS_NN_PATHS = (
     "activation/swi_glu/op_kernel",
     "activation/swi_glu_grad/op_kernel",
