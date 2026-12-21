@@ -12,56 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Torch-only Multicore business APIs and generic diagnostic integration."""
+"""Expose the full product from a source checkout without importing the build SDK."""
 
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
 
-if TYPE_CHECKING:
-    from hyper_multicore.modules.mega_moe.numerics import (
-        MegaMoeNumericsOptions, SiTUGLUParameters, SwiGLUParameters,
-    )
-    from hyper_multicore.modules.mega_moe.recompute import MegaMoeRecomputeOptions
-    from hyper_multicore.diagnostics import (
-        MegaKernelDiagnostics, prepare_mega_kernel_diagnostics, validate_mega_kernel_diagnostic_contract,
-    )
-    from hyper_multicore.modules.mega_gate.module import MegaGate
-    from hyper_multicore.modules.mega_mhc.module import MegaMhc
-    from hyper_multicore.modules.mega_moe.module import MegaMoeExperts
+_root = Path(__file__).resolve().parents[1]
+__path__.append(str(_root / "products"))
+__path__.extend(str(_root / "operators" / name / "python") for name in ("mega_gate", "mega_mhc", "mega_moe"))
 
-__all__ = [
-    "SiTUGLUParameters", "SwiGLUParameters",
-    "MegaGate", "MegaMhc", "MegaMoeExperts", "MegaMoeNumericsOptions", "MegaMoeRecomputeOptions",
-    "MegaKernelDiagnostics",
-    "prepare_mega_kernel_diagnostics", "validate_mega_kernel_diagnostic_contract",
-]
-
-
-def __getattr__(name: str) -> Any:  # pylint: disable=invalid-name
-    """Load optional multicore modules only when their API is requested."""
-    if name in {"MegaKernelDiagnostics", "prepare_mega_kernel_diagnostics",
-                "validate_mega_kernel_diagnostic_contract"}:
-        from hyper_multicore import diagnostics  # pylint: disable=import-outside-toplevel
-        value = getattr(diagnostics, name)
-    elif name in {"MegaMoeNumericsOptions", "SwiGLUParameters", "SiTUGLUParameters"}:
-        from hyper_multicore.modules.mega_moe import numerics  # pylint: disable=import-outside-toplevel
-        value = getattr(numerics, name)
-    elif name == "MegaMoeRecomputeOptions":
-        from hyper_multicore.modules.mega_moe.recompute import (  # pylint: disable=import-outside-toplevel
-            MegaMoeRecomputeOptions as value,
-        )
-    elif name == "MegaMhc":
-        from hyper_multicore.modules.mega_mhc.module import (  # pylint: disable=import-outside-toplevel
-            MegaMhc as value,
-        )
-    elif name == "MegaGate":
-        from hyper_multicore.modules.mega_gate.module import (  # pylint: disable=import-outside-toplevel
-            MegaGate as value,
-        )
-    elif name == "MegaMoeExperts":
-        from hyper_multicore.modules.mega_moe.module import (  # pylint: disable=import-outside-toplevel
-            MegaMoeExperts as value,
-        )
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    globals()[name] = value
-    return value
+from .api import __all__, __getattr__  # noqa: E402  # pylint: disable=wrong-import-position

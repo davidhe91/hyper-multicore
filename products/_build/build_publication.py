@@ -173,7 +173,7 @@ class SourceGuard:
     def observe(self) -> tuple[dict, dict[str, tuple[int, int, int, int]]]:
         """Record content and file generations, including edit-and-restore changes."""
         paths = []
-        for name in ("hyper_multicore", "scripts", "operators", "sdk/src"):
+        for name in ("hyper_multicore", "products", "scripts", "operators", "sdk/src", "sdk/native"):
             paths.extend(p for p in (self.root / name).rglob("*")
                          if p.is_file() and not {"lib", "__pycache__"}.intersection(p.relative_to(self.root).parts))
         paths.extend(self.root / name for name in

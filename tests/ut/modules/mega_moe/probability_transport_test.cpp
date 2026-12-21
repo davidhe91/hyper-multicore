@@ -35,11 +35,11 @@ template <HardEvent event>
 inline void WaitFlag(uint32_t) {}
 }  // namespace AscendC
 using AscendC::GetTPipePtr;
-#include "hyper_multicore/ops/runtime/runtime_config.hpp"
-#include "hyper_multicore/ops/runtime/runtime_storage_bounds_host.h"
+#include "runtime/runtime_config.hpp"
+#include "runtime/runtime_storage_bounds_host.h"
 
-#include "hyper_multicore/ops/common/swiglu_task_options.h"
-#include "hyper_multicore/ops/common/mega_moe/probability_abi.h"
+#include "common/swiglu_task_options.h"
+#include "common/mega_moe/probability_abi.h"
 
 
 using GM_ADDR = uint8_t *;
@@ -57,7 +57,7 @@ void PullToLocal(GM_ADDR destination, GM_ADDR source, int64_t elements, int peer
   std::memcpy(destination, source, elements * sizeof(T));
 }
 #define HYPER_MULTICORE_MULTICORE_GET_MEM_H
-#include "hyper_multicore/ops/common/mega_moe/transport.h"
+#include "common/mega_moe/transport.h"
 
 void CheckTransfer(bool weighted, bool runtime_rows, int32_t size, int start, int elements) {
   using namespace MulticoreRuntime;  // NOLINT(build/namespaces)

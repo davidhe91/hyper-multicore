@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #ifndef HYPER_MULTICORE_OPS_COMMON_MEGA_MOE_TASK_OPTIONS_H_
 #define HYPER_MULTICORE_OPS_COMMON_MEGA_MOE_TASK_OPTIONS_H_
-#include "../../runtime/runtime_config.hpp"
+#include "runtime/runtime_config.hpp"
 #include "probability_abi.h"
-#include "../grouped_matmul_task_options.h"
-#include "../swiglu_task_options.h"
-#include "../shmem_task_options.h"
+#include "common/grouped_matmul_task_options.h"
+#include "common/swiglu_task_options.h"
+#include "common/shmem_task_options.h"
 
 namespace MulticoreRuntime {
 __aicore__ inline GroupedMatmulTaskMode GetGroupedMatmulTaskMode(const TaskDesc &task) {

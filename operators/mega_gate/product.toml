@@ -1,0 +1,5 @@
+wrapper = "gate"
+symbols = ["_mega_gate_route", "_mega_gate_route_grad"]
+schemas = ["mega_gate_route", "mega_gate_route_out", "mega_gate_route_grad"]
+runtime_headers = ["aiv_pipeline_worker.h", "cycle_trace_recorder.h", "task_tensor_dump.h", "runtime_config.hpp", "runtime_storage_bounds.h"]
+api_sources = ["hyper_mega_gate_grad/op_host/op_api/linear_index/linear_index.cpp"]

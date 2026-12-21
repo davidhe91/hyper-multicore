@@ -59,7 +59,7 @@ def prepare_plan(args: Namespace, run: BuildContext, directory: Path, identities
     request = {"targets": list(args.architectures), "pins": pins, "components": args.product.components,
                "variants": variants,
                "toolchain": identities[0]["cann_version"]}
-    script = run.root / "operators" / "plan.py"
+    script = run.root / "products" / "plan.py"
     run.commands([sys.executable, str(script), str(directory), json.dumps(request)], label="component-plan",
                  env={**env, "PYTHONPATH": str(run.root / "sdk/src")})
     shutil.copyfile(directory / "plan.json", run.directory / "build-plan.json")
@@ -102,7 +102,7 @@ def _vendor(run, directory, arch, jobs, env):
     stage = work / "stage"
     soc = spec["compile_soc"]
     configure = [
-        "cmake", "-S", str(run.root / "hyper_multicore/cmake/vendor"), "-B", str(work),
+        "cmake", "-S", str(run.root / "products/cmake/vendor"), "-B", str(work),
         "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         f"-DASCEND_CANN_PACKAGE_PATH={env['ASCEND_HOME_PATH']}", f"-DASCEND_COMPUTE_UNIT={soc}",
         f"-DHP_MULTICORE_REGISTERED_SOCS={';'.join(spec['soc_series'])}",
@@ -147,7 +147,7 @@ def build_selected(args: Namespace, run: BuildContext, directory: Path, identiti
         inputs, vendor, {soc: plan["fingerprint"] for soc, _ in inputs}, args.soc_list.split(","))
     for library in vendor.rglob("*.so"):
         validate_elf(library, identities[0]["host_arch"], run.commands, env)
-    shutil.copyfile(run.root / "hyper_multicore/set_env.bash", common / "lib/set_env.bash")
+    shutil.copyfile(run.root / "products/set_env.bash", common / "lib/set_env.bash")
     stage_python(plan, directory, common)
     return common
 

@@ -90,7 +90,7 @@ def _shmem_cpp_test_sources(root: Path) -> list[Path]:
 def _source_identity(root: Path) -> dict:
     """Hash build inputs and record the checkout commit."""
     inputs = {}
-    for directory in ("hyper_multicore", "scripts", "operators", "sdk/src"):
+    for directory in ("hyper_multicore", "products", "scripts", "operators", "sdk/src", "sdk/native"):
         for path in sorted((root / directory).rglob("*")):
             if path.is_file() and (
                 path.name == "hyper_multicore_build_info"
@@ -189,7 +189,7 @@ def identity_metadata(root: Path, soc_list: str, torch: ModuleType, torch_versio
         "host_arch": platform.machine(),
         "soc_list": soc_list.split(","),
         **cann_identity(Path(os.environ["ASCEND_HOME_PATH"])),
-        "dependency_lock_sha256": _sha256(root / "hyper_multicore/_build/dependencies.lock.json"),
+        "dependency_lock_sha256": _sha256(root / "products/_build/dependencies.lock.json"),
         **source,
     }
 

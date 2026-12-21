@@ -11,6 +11,7 @@ import torch
 import torch.nn.functional as F
 
 import hyper_multicore
+from tests.common.native_sources import native_includes
 from hyper_multicore.modules.mega_moe.probability import (
     ProbabilityLayout, PROBABILITY_POSITION_FORWARD, PROBABILITY_POSITION_BACKWARD,
 )
@@ -45,7 +46,7 @@ class TestProbabilityAbi(unittest.TestCase):
                 binary = work / f"transport-{architecture}"
                 subprocess.run([
                     compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-                    f"-D__NPU_ARCH__={architecture}", "-I", str(root), "-I", str(work),
+                    f"-D__NPU_ARCH__={architecture}", *native_includes(root), "-I", str(work),
                     str(Path(__file__).with_name("probability_transport_test.cpp")), "-o", str(binary),
                 ], check=True)
                 subprocess.run([str(binary)], check=True)

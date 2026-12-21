@@ -5,4 +5,4 @@
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-exec python "${PROJECT_ROOT}/hyper_multicore/_build/build_native.py" "$@"
+exec python "${PROJECT_ROOT}/products/_build/build_native.py" "$@"

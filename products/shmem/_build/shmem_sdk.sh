@@ -16,7 +16,7 @@ function hp_prepare_shmem_sdk() {
     local soc_type
     local device_arch
     local selection
-    selection=$("${PYTHON_BIN:-python}" "${project_root}/hyper_multicore/_build/soc_selection.py" \
+    selection=$("${PYTHON_BIN:-python}" "${project_root}/products/_build/soc_selection.py" \
         "${soc_list}" --groups) || return 10
     if [[ "${selection}" == *$'\n'* ]]; then
         echo "ERROR: Prepare one SHMEM backend at a time." >&2
@@ -29,7 +29,7 @@ function hp_prepare_shmem_sdk() {
     local locked_source_dir
     local locked_commit
     local prepared_dependency
-    local wrapper="${project_root}/hyper_multicore/shmem/cmake/shmem_wrapper"
+    local wrapper="${project_root}/products/shmem/cmake/shmem_wrapper"
 
     if [[ -z "${ASCEND_HOME_PATH:-}" || ! -d "${ASCEND_HOME_PATH}" ]]; then
         echo "HP_NATIVE_REASON_CODE=CANN_ENV_NOT_CONFIGURED"
@@ -51,7 +51,7 @@ function hp_prepare_shmem_sdk() {
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(sys.argv[1]) / "hyper_multicore/_build"))
+sys.path.insert(0, str(Path(sys.argv[1]) / "products/_build"))
 from _hyper_multicore_bootstrap import load_module
 
 load_module("build_workspace").reset_workspace(Path(sys.argv[2]), Path(sys.argv[1]))
@@ -97,7 +97,7 @@ if sys.argv[2] == "Ascend950":
     lock["nlohmann_json"] = dependencies["nlohmann_json"]
 encoded = json.dumps(lock, sort_keys=True, separators=(",", ":")).encode()
 print(hashlib.sha256(encoded).hexdigest())
-' "${project_root}/hyper_multicore/_build/dependencies.lock.json" "${soc_type}"); then
+' "${project_root}/products/_build/dependencies.lock.json" "${soc_type}"); then
         echo "HP_NATIVE_REASON_CODE=SHMEM_LOCK_INVALID"
         echo "ERROR: Cannot read the locked SHMEM dependency contract." >&2
         return 4
@@ -121,9 +121,9 @@ print(hashlib.sha256(encoded).hexdigest())
             else
                 printf '%s\n' "cann_version_info=missing"
             fi
-            sha256sum "${project_root}/hyper_multicore/cmake/hardening.cmake" \
-                "${project_root}/hyper_multicore/shmem/cmake/shmem_wrapper/CMakeLists.txt" \
-                "${project_root}/hyper_multicore/shmem/_build/shmem_sdk.sh"
+            sha256sum "${project_root}/products/cmake/hardening.cmake" \
+                "${project_root}/products/shmem/cmake/shmem_wrapper/CMakeLists.txt" \
+                "${project_root}/products/shmem/_build/shmem_sdk.sh"
         } | sha256sum | awk '{print substr($1, 1, 16)}'
     )
     if [[ ! "${toolchain_key}" =~ ^[0-9a-f]{16}$ ]]; then
@@ -135,7 +135,7 @@ print(hashlib.sha256(encoded).hexdigest())
     build_dir="${sdk_work_root}/shmem"
     install_root="${sdk_work_root}/shmem-install"
 
-    if ! prepared_dependency=$("${python_bin}" "${project_root}/hyper_multicore/_build/prepare_dependencies.py" \
+    if ! prepared_dependency=$("${python_bin}" "${project_root}/products/_build/prepare_dependencies.py" \
         --dependency shmem); then
         echo "HP_NATIVE_REASON_CODE=SHMEM_SOURCE_NOT_PREPARED"
         return 6
@@ -165,7 +165,7 @@ import subprocess
 import sys
 
 project_root, source_dir = (Path(value).resolve() for value in sys.argv[1:])
-lock_path = project_root / "hyper_multicore/_build/dependencies.lock.json"
+lock_path = project_root / "products/_build/dependencies.lock.json"
 lock = json.loads(lock_path.read_text(encoding="utf-8"))["components"]["multicore"]["shmem"]
 environment = os.environ.copy()
 environment["GIT_CEILING_DIRECTORIES"] = str(source_dir.parent)
@@ -189,7 +189,7 @@ PY
     fi
 
     if [[ "${soc_type}" == Ascend950 ]]; then
-        if ! prepared_dependency=$("${python_bin}" "${project_root}/hyper_multicore/_build/prepare_dependencies.py" \
+        if ! prepared_dependency=$("${python_bin}" "${project_root}/products/_build/prepare_dependencies.py" \
             --dependency nlohmann_json); then
             echo "HP_NATIVE_REASON_CODE=SHMEM_SOURCE_NOT_PREPARED"
             return 6

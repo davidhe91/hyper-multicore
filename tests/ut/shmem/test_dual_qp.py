@@ -206,7 +206,7 @@ def test_actual_dual_qp_request_batching(tmp_path):
     stub = tmp_path / 'data_plane'
     stub.mkdir()
     (stub / 'rma.h').write_text(STUB, encoding='utf-8')
-    headers = Path('hyper_multicore/shmem/ccsrc/data_plane')
+    headers = Path('products/shmem/ccsrc/data_plane')
     header = native_source(headers / 'dual_qp_rma.h', stub)
     for name in ('dual_qp_split.h', 'udma_gather.h'):
         native_source(headers / name, stub)

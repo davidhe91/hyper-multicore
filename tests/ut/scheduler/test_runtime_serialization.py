@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 
 import hyper_multicore
+from tests.common.native_sources import native_includes
 from hyper_multicore.diagnostics.common.runtime import DeviceDiagnosticMode
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
 from hyper_multicore.tasks.alltoall import ShmemTaskPartition
@@ -227,7 +228,7 @@ class TestRuntimeCppReader(unittest.TestCase):
             )
             subprocess.run([
                 compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
-                "-I", directory, "-I", str(include_root), "-I", str(include_root / "hyper_multicore/ops"),
+                "-I", directory, *native_includes(include_root),
                 "-I", str(Path(__file__).parent), "-x", "c++", "-", "-o", str(library),
             ], input='#include "runtime_reader.cpp"\n' + checks, text=True, check=True)
             cls.reader = ctypes.CDLL(str(library))

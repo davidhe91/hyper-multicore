@@ -58,21 +58,18 @@ endforeach()
 # Framework bindings link architecture-specific MoE utility providers.
 # Source and numerical implementation are shared; device objects are not.
 set(CANN_ROOT "$ENV{ASCEND_HOME_PATH}")
-if(HP_SELECTED_SOURCES)
-    include("${HP_SELECTED_SOURCES}")
-endif()
-if(HP_SELECTED_SOURCES AND NOT HP_WITH_COMM)
+include("${HP_SELECTED_SOURCES}")
+if(NOT HP_WITH_COMM)
     set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch")
     add_library(hyper_multicore_torch SHARED ${HP_TORCH_SOURCES})
 else()
-    set(HP_TORCH_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../ops")
     find_program(ASCEND_BISHENG bisheng HINTS "${CANN_ROOT}/tools/bisheng_compiler/bin" REQUIRED)
     find_library(ASCENDC_HOST_RUNTIME ascendc_runtime
         PATHS "${CANN_ROOT}/lib64" "${CANN_ROOT}/aarch64-linux/lib64" REQUIRED NO_DEFAULT_PATH)
     if(NOT HP_MULTICORE_NPU_ARCHS)
         message(FATAL_ERROR "HP_MULTICORE_NPU_ARCHS must come from the build SoC selection")
     endif()
-    set(UTILITY_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../ops/common/mega_moe/utilities.asc")
+    set(UTILITY_SOURCE "${HP_COMPONENT_DIR}/ops/common/mega_moe/utilities.asc")
     set(UTILITY_OBJECTS)
     foreach(utility_arch IN LISTS HP_MULTICORE_NPU_ARCHS)
         if(NOT utility_arch MATCHES "^(2201|3510)$")
@@ -89,9 +86,9 @@ else()
                 "-I${HP_ROUTE_SORT_HEADERS}" "-I${HP_ROUTE_SORT_HEADERS}/shared/common/include")
             file(GLOB_RECURSE route_sort_dependencies CONFIGURE_DEPENDS "${HP_ROUTE_SORT_HEADERS}/*.h")
             list(APPEND route_sort_dependencies
-                "${CMAKE_CURRENT_LIST_DIR}/../ops/common/mega_moe/adapters/arch35/route_indices.h"
-                "${CMAKE_CURRENT_LIST_DIR}/../ops/common/mega_moe/adapters/arch35/expert_order.h"
-                "${CMAKE_CURRENT_LIST_DIR}/../ops/common/mega_moe/indexed_route_record.h")
+                "${HP_COMPONENT_DIR}/ops/common/mega_moe/adapters/arch35/route_indices.h"
+                "${HP_COMPONENT_DIR}/ops/common/mega_moe/adapters/arch35/expert_order.h"
+                "${HP_COMPONENT_DIR}/ops/common/mega_moe/indexed_route_record.h")
         endif()
         add_custom_command(OUTPUT "${utility_object}"
             COMMAND "${ASCEND_BISHENG}" -x asc "--npu-arch=dav-${utility_arch}" --cce-auto-sync=off
@@ -103,30 +100,14 @@ else()
                 "-I${CANN_ROOT}/include/runtime" "-I${CANN_ROOT}/pkg_inc" "-I${CANN_ROOT}/pkg_inc/runtime"
                 ${route_sort_options}
             DEPENDS "${UTILITY_SOURCE}" ${route_sort_dependencies}
-                "${CMAKE_CURRENT_LIST_DIR}/../ops/common/mega_moe/contracts/mx_token_wave.h"
-                "${CMAKE_CURRENT_LIST_DIR}/../ops/common/mega_moe/route_metadata.h"
-                "${CMAKE_CURRENT_LIST_DIR}/../ops/common/mega_moe/route_validation.h" VERBATIM)
+                "${HP_COMPONENT_DIR}/ops/common/mega_moe/contracts/mx_token_wave.h"
+                "${HP_COMPONENT_DIR}/ops/common/mega_moe/route_metadata.h"
+                "${HP_COMPONENT_DIR}/ops/common/mega_moe/route_validation.h" VERBATIM)
         set_source_files_properties("${utility_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
         list(APPEND UTILITY_OBJECTS "${utility_object}")
     endforeach()
 
-    if(NOT HP_SELECTED_SOURCES)
-        set(HP_TORCH_SOURCES
-            csrc/mega_moe_utilities.cpp
-            csrc/registration.cpp
-            csrc/registration_mhc.cpp
-            csrc/mega_mhc.cpp
-            csrc/mega_moe.cpp
-            csrc/mega_moe_grad.cpp
-            csrc/moe_token_permute_grad.cpp
-            csrc/moe_token_permute_out.cpp
-            csrc/mega_moe_unpermute.cpp
-            csrc/mega_gate_registration.cpp
-            csrc/mega_gate.cpp
-            csrc/mega_moe_mxfp8.cpp)
-    else()
-        set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch" "${HP_COMPONENT_DIR}/ops")
-    endif()
+    set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch" "${HP_COMPONENT_DIR}/ops")
     add_library(hyper_multicore_torch SHARED ${HP_TORCH_SOURCES} ${UTILITY_OBJECTS})
     foreach(utility_arch IN LISTS HP_MULTICORE_NPU_ARCHS)
         target_compile_definitions(hyper_multicore_torch PRIVATE "HMC_UTILITY_ARCH${utility_arch}=1")

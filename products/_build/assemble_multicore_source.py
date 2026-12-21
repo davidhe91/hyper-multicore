@@ -36,8 +36,8 @@ else:
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _LOCK_PATH = Path(__file__).with_name("dependencies.lock.json")
-_MULTICORE_OPS = _REPO_ROOT / "hyper_multicore" / "ops"
-_SHMEM_CCSRC = _REPO_ROOT / "hyper_multicore" / "shmem" / "ccsrc"
+_MULTICORE_OPS = Path(os.environ.get("HP_COMPONENT_SOURCE", _REPO_ROOT / "products")) / "ops"
+_SHMEM_CCSRC = _REPO_ROOT / "products" / "shmem" / "ccsrc"
 _OPS_NN_PATHS = (
     "activation/swi_glu/op_kernel",
     "activation/swi_glu_grad/op_kernel",
@@ -374,7 +374,6 @@ def _compose_hyper_multicore_ops(
 ) -> None:
     """Compose HP operator code with selected adapted upstream kernel sources."""
     shutil.copytree(_MULTICORE_OPS / "runtime", source_root / "runtime")
-    shutil.copytree(_REPO_ROOT / "sdk/src/hmc_sdk/include/hmc_sdk/runtime", source_root / "runtime/core")
     ignore = None if "mega_gate" in components else shutil.ignore_patterns("mega_gate")
     shutil.copytree(_MULTICORE_OPS / "common", source_root / "common", ignore=ignore)
     shutil.copy2(transformer_copy / _PERMUTE_GRAD,

@@ -53,8 +53,8 @@ template <typename T, CacheLine line, DcciDst dst = DcciDst::CACHELINE_OUT>
 inline void DataCacheCleanAndInvalid(GlobalTensor<T>) {}
 }  // namespace AscendC
 using AscendC::GetTPipePtr;
-#include "hyper_multicore/ops/runtime/aiv_pipeline_worker.h"
-#include "hyper_multicore/ops/runtime/runtime_storage_bounds_host.h"
+#include "runtime/aiv_pipeline_worker.h"
+#include "runtime/runtime_storage_bounds_host.h"
 #include "runtime/graph_runtime_reader.h"
 #include "common/mega_moe/runtime_reader.h"
 // Compile only the protocol's pure completion decision, without a SHMEM device.
@@ -62,9 +62,9 @@ using AscendC::GetTPipePtr;
 #include "common/mega_moe/invocation_protocol.h"
 #undef __DAV_CUBE__
 
-#include "hyper_multicore/ops/common/swiglu_task_options.h"
-#include "hyper_multicore/ops/common/mega_moe/probability_abi.h"
-#include "hyper_multicore/ops/common/mega_moe/task_options.h"
+#include "common/swiglu_task_options.h"
+#include "common/mega_moe/probability_abi.h"
+#include "common/mega_moe/task_options.h"
 
 namespace Runtime = MulticoreRuntime;
 

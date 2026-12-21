@@ -97,7 +97,7 @@ def tool_inputs(environment: dict) -> dict:
 
 def vendor_inputs(root: Path, sdk: Path, device_arch: str, environment: dict) -> dict:
     """A bounded local fingerprint, not certification of an arbitrary CANN installation."""
-    component = root / "hyper_multicore"
+    component = root / "products"
     cann = Path(environment["ASCEND_HOME_PATH"]).resolve()
     version = cann / "opp/version.info"
     if not version.is_file():
@@ -105,6 +105,8 @@ def vendor_inputs(root: Path, sdk: Path, device_arch: str, environment: dict) ->
     sources = {name: sha256(component / name) for name in SCRIPTS}
     for name in SOURCE_TREES:
         sources[name] = development_files(component / name)
+    for directory in (root / "operators").glob("*/native"):
+        sources[directory.relative_to(root).as_posix()] = development_files(directory)
     headers = root / "sdk/src/hmc_sdk/include"
     if headers.is_dir():
         sources["sdk/include"] = development_files(headers)

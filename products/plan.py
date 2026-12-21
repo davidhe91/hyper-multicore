@@ -28,31 +28,37 @@ except ModuleNotFoundError:
 from hmc_sdk import FrameworkVariant, Provider, load_component, resolve
 
 HERE = Path(__file__).resolve().parent
-SOURCE = HERE.parent / "hyper_multicore"
+OPERATORS = HERE.parent / "operators"
+SDK = HERE.parent / "sdk/src/hmc_sdk"
 
 
-_WRAPPERS = {
-    "mega_moe": ("from .moe import ("
-                 "moe_token_permute_out, moe_token_permute_from_mapping_out, "
-                 "mega_moe_unpermute_grad_out, mega_moe, "
-                 "mega_moe_grad, mega_moe_with_diagnostic_buffer, "
-                 "mega_moe_grad_with_diagnostic_buffer, moe_token_permute_grad, "
-                 "zero_empty_expert_gradients, route_offsets, "
-                 "prepare_route, bounded_route, "
-                 "bounded_indexed_route, mx_route_buffers, "
-                 "mx_shared_forward_buffers, mx_push_forward_buffers, "
-                 "mx_push_backward_buffers, bf16_forward_buffers, "
-                 "bf16_backward_buffers, "
-                 ")"),
-    "mega_gate": "from .gate import _mega_gate_route, _mega_gate_route_grad",
-    "mega_mhc": ("from .mhc import (cann_mhc_pre_sinkhorn, cann_mhc_pre_sinkhorn_with_cache, "
-                 "hyper_mega_mhc, hyper_mega_mhc_grad)"),
-}
-_SCHEMAS = {
-    "mega_moe": ("mega_moe", "mega_moe_grad", "mega_moe_transport_version"),
-    "mega_gate": ("mega_gate_route", "mega_gate_route_out", "mega_gate_route_grad"),
-    "mega_mhc": ("cann_mhc_pre_sinkhorn", "mega_mhc", "mega_mhc_grad"),
-}
+def _product(name):
+    """Read the component-owned additions to the official CANN and Torch product."""
+    with (OPERATORS / name / "product.toml").open("rb") as stream:
+        return tomllib.load(stream)
+
+
+def _source(name, path):
+    """Resolve a package-relative path in one component or in shared product adapters."""
+    component = OPERATORS / name
+    relative = Path(path)
+    if relative.parts[:2] == ("scheduler", "_core"):
+        return SDK / "core" / relative.name
+    if path == "shmem/_comm":
+        return SDK / "providers/comm"
+    if path == "torch/_moe_checks.py":
+        return HERE / "torch/_checks.py"
+    if relative.parts[0] == "ops":
+        local = component / "native" / relative.relative_to("ops")
+    elif relative.parts[:2] == ("torch", "csrc"):
+        local = component / relative
+    else:
+        local = component / "python" / relative
+    if local.exists():
+        return local
+    if (HERE / relative).exists():
+        return HERE / relative
+    return HERE.parent / "hyper_multicore" / relative
 
 
 def _copy(root, name, source):
@@ -71,35 +77,23 @@ def _copy(root, name, source):
         raise ValueError(f"Conflicting component file: {name}")
 
 
-def _inputs(root, name, sources):
+def _inputs(root, name, sources, product):
     inputs = set(sources["python"] + sources["torch"] + ["torch/csrc/cached_op_api.h"])
     inputs.difference_update({"__init__.py", "torch/ops.py", "torch/_checks.py"})
     inputs.update(path for path in sources["include_dirs"] if path not in {"ops/runtime", "torch/csrc"})
-    if name == "mega_gate":
-        inputs.update(f"ops/runtime/{header}" for header in (
-            "aiv_pipeline_worker.h", "cycle_trace_recorder.h", "task_tensor_dump.h",
-            "runtime_config.hpp", "runtime_storage_bounds.h"))
+    inputs.update(product.get("inputs", ()))
+    headers = SDK / "include/hmc_sdk/runtime"
+    if "runtime_headers" in product:
+        for header in product["runtime_headers"]:
+            inputs.add("ops/runtime/" + header)
+            _copy(root, "ops/runtime/core/" + header, headers / header)
     else:
         inputs.add("ops/runtime")
-    core = HERE.parent / "sdk/src/hmc_sdk/core"
-    headers = core.parent / "include/hmc_sdk/runtime"
-    if name == "mega_gate":
-        for header in sorted(path for path in inputs if path.startswith("ops/runtime/")):
-            _copy(root, "ops/runtime/core/" + Path(header).name, headers / Path(header).name)
-    else:
         _copy(root, "ops/runtime/core", headers)
-    if name == "mega_moe":
-        inputs.add("torch/csrc/mxfp8_byte_tensor_list.h")
     for path in sorted(inputs):
-        source = core / Path(path).name if Path(path).parent == Path("scheduler/_core") else SOURCE / path
-        if path == "shmem/_comm":
-            source = HERE.parent / "sdk/src/hmc_sdk/providers/comm"
-        if path == "torch/_moe_checks.py":
-            source = SOURCE / "torch/_checks.py"
-        _copy(root, path, source)
+        _copy(root, path, _source(name, path))
     if "scheduler" in inputs:
-        shutil.copytree(core, root / "scheduler/_core", dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        _copy(root, "scheduler/_core", SDK / "core")
 
 
 def _project(work, names):
@@ -108,28 +102,33 @@ def _project(work, names):
     root.mkdir()
     exports = {}
     schemas = []
+    bindings = ["from ._registration import _load_native"]
+    checks = []
     for name in names:
-        with (HERE / name / "component.toml").open("rb") as stream:
+        with (OPERATORS / name / "component.toml").open("rb") as stream:
             manifest = tomllib.load(stream)
-        _inputs(root, name, manifest["sources"])
+        product = _product(name)
+        _inputs(root, name, manifest["sources"], product)
+        bindings.append(f"from .{product['wrapper']} import ({', '.join(product['symbols'])})")
+        if "adapter_check" in product:
+            checks.append(Path(product["adapter_check"]).name)
         for item in manifest["exports"]:
             exports[item["public_name"]] = (item["module"], item["symbol"])
-        schemas.extend(_SCHEMAS[name])
+        schemas.extend(product["schemas"])
     for filename, source, key, value in (
             ("__init__.py", "exports.py.in", "EXPORTS", exports),
             ("torch/_checks.py", "checks.py.in", "SCHEMAS", schemas)):
         template = (HERE / source).read_text(encoding="utf-8")
         (root / filename).write_text(template.replace(f"{key} = None", f"{key} = {value!r}"), encoding="utf-8")
-    bindings = ["from ._registration import _load_native", *(_WRAPPERS[name] for name in names)]
     (root / "torch/ops.py").write_text("\n".join(bindings) + "\n", encoding="utf-8")
-    if "mega_moe" in names:
+    for check in checks:
         with (root / "torch/_checks.py").open("a", encoding="utf-8") as stream:
             stream.write('    import runpy, pathlib\n')
-            stream.write('    checks = pathlib.Path(__file__).with_name("_moe_checks.py")\n')
+            stream.write(f'    checks = pathlib.Path(__file__).with_name("{check}")\n')
             stream.write('    runpy.run_path(str(checks))["check_adapter"]()\n')
     components = []
     for name in names:
-        shutil.copyfile(HERE / name / "component.toml", root / "component.toml")
+        shutil.copyfile(OPERATORS / name / "component.toml", root / "component.toml")
         components.append(load_component(root))
     (root / "component.toml").unlink()
     return components
@@ -140,21 +139,17 @@ def _host_inputs(plan):
 
     host = [Path(name).relative_to("ops") for _, name in plan.host_sources]
     api = [path for path in host if path.parent.name == "op_api"]
-    names = {component.name for component in plan.components}
-    if "mega_gate" in names:
-        api.append(Path("hyper_mega_gate_grad/op_host/op_api/linear_index/linear_index.cpp"))
+    products = [_product(component.name) for component in plan.components]
+    api.extend(Path(path) for item in products for path in item.get("api_sources", ()))
     headers = [path.with_suffix(".h") for path in api if path.name.startswith("aclnn_")]
     host_dirs = sorted({path.parent.parent for path in headers})
     providers = []
     extra = []
     tiling = [p for p in host if p.name.endswith("_tiling.cpp")]
-    if "mega_mhc" in names:
-        forward = Path("hyper_mega_mhc/op_host/mhc_pre_sinkhorn_tiling")
-        backward = Path("hyper_mega_mhc_grad/op_host/mhc_pre_sinkhorn_backward_tiling")
-        providers.append(Path("ops_transformer_common"))
-        extra.extend((forward, backward, Path("hyper_mega_mhc_grad/op_kernel")))
-        tiling.extend((forward / "mhc_pre_sinkhorn_tiling.cpp", forward / "mhc_pre_sinkhorn_tiling_arch35.cpp",
-                       backward / "arch22/mhc_pre_sinkhorn_backward_arch22_tiling.cpp"))
+    for item in products:
+        providers.extend(map(Path, item.get("proto_dirs", ())))
+        extra.extend(map(Path, item.get("tiling_dirs", ())))
+        tiling.extend(map(Path, item.get("tiling_sources", ())))
     return {
         "HP_API_DIRS": [path / "op_api" for path in host_dirs],
         "HP_PROTO_DIRS": host_dirs + providers,
@@ -168,14 +163,11 @@ def _host_inputs(plan):
 
 def _generate(plan, root):
     """Translate the validated closure into CANN and Torch source lists."""
-    enabled = any(component.name == "mega_moe" for component in plan.components)
+    enabled = any("shmem" in component.requires for component in plan.components)
     lines = ["set(HP_WITH_COMM ON)"] if enabled else []
     for key, paths in _host_inputs(plan).items():
         values = " ".join('"$' + '{HP_MULTICORE_SOURCE_ROOT}/' + str(path) + '"' for path in paths)
         lines.append(f"set({key} {values})")
-    if enabled:
-        for directory in ("hyper_mega_moe_mxfp8", "hyper_mega_moe_mxfp8_grad"):
-            lines.append('list(APPEND HP_TILING_DIRS "${HP_MULTICORE_SOURCE_ROOT}/' + directory + '/op_host")')
     lines.append("set(HP_KERNEL_TYPES " + " ".join(plan.host_entries) + ")")
     for program in (item for component in plan.components for item in component.programs):
         source, = program.device_sources

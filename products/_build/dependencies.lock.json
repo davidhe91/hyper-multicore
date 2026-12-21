@@ -280,18 +280,18 @@
         "resolution": "Exact v1.8.0 plus runtime symbol resolution, private logging and aligned allocation fixes",
         "patches": [
           {
-            "path": "hyper_multicore/shmem/_build/patches/cann_runtime_symbols.patch",
+            "path": "products/shmem/_build/patches/cann_runtime_symbols.patch",
             "sha256": "049d3e85e413dbebc6953aaf0940108b66348e2ff3647aeb11349fd8ead2bc98",
             "purpose": "resolve required rt APIs from libruntime.so when libascendcl.so does not depend on it"
           },
           {
-            "path": "hyper_multicore/shmem/_build/patches/cann_shmem_log_api.patch",
+            "path": "products/shmem/_build/patches/cann_shmem_log_api.patch",
             "sha256": "3ec6f508509a70add2bb55671acf32cbfa77ef4eb2f75e2a56da2080607c2eb5",
             "upstream_issue": "https://gitcode.com/cann/shmem/issues/704",
             "purpose": "provide the HP-private hpshmem_log sink interface"
           },
           {
-            "path": "hyper_multicore/shmem/_build/patches/cann_shmem_aligned_alloc.patch",
+            "path": "products/shmem/_build/patches/cann_shmem_aligned_alloc.patch",
             "sha256": "a3ce0840d2e6ce0c0e79b6fcb2bfb991fbeec128fbb2706684984e7770452699",
             "purpose": "remove the selected free range from both indexes before splitting an aligned allocation"
           }

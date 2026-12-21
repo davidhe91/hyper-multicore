@@ -127,7 +127,7 @@ def test_generation_rendezvous(tmp_path):
     stub = tmp_path / "data_plane"
     stub.mkdir()
     (stub / "sync.h").write_text(_SYNC, encoding="utf-8")
-    header = native_source(Path("hyper_multicore/shmem/ccsrc/data_plane/generation.h"), stub)
+    header = native_source(Path("products/shmem/ccsrc/data_plane/generation.h"), stub)
     source, binary = tmp_path / "test.cpp", tmp_path / "test"
     source.write_text(_PROGRAM, encoding="utf-8")
     subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pthread",

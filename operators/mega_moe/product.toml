@@ -1,0 +1,6 @@
+wrapper = "moe"
+symbols = ["moe_token_permute_out", "moe_token_permute_from_mapping_out", "mega_moe_unpermute_grad_out", "mega_moe", "mega_moe_grad", "mega_moe_with_diagnostic_buffer", "mega_moe_grad_with_diagnostic_buffer", "moe_token_permute_grad", "zero_empty_expert_gradients", "route_offsets", "prepare_route", "bounded_route", "bounded_indexed_route", "mx_route_buffers", "mx_shared_forward_buffers", "mx_push_forward_buffers", "mx_push_backward_buffers", "bf16_forward_buffers", "bf16_backward_buffers"]
+schemas = ["mega_moe", "mega_moe_grad", "mega_moe_transport_version"]
+inputs = ["torch/csrc/mxfp8_byte_tensor_list.h", "ops/common/grouped_matmul_task_options.h", "ops/common/shmem_task_options.h", "ops/common/swiglu_task_options.h"]
+adapter_check = "torch/_moe_checks.py"
+tiling_dirs = ["hyper_mega_moe_mxfp8/op_host", "hyper_mega_moe_mxfp8_grad/op_host"]

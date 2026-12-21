@@ -21,14 +21,14 @@ from pathlib import Path
 import shutil
 import sys
 
-from setuptools import Distribution, find_packages, setup
+from setuptools import Distribution, setup
 from setuptools.command.build_py import build_py
 
 ROOT = Path(__file__).resolve().parent
 BOOTSTRAP_NAME = "_hyper_multicore_bootstrap"
 if BOOTSTRAP_NAME not in sys.modules:
     bootstrap_spec = importlib.util.spec_from_file_location(
-        BOOTSTRAP_NAME, ROOT / "hyper_multicore/_build/_hyper_multicore_bootstrap.py"
+        BOOTSTRAP_NAME, ROOT / "products/_build/_hyper_multicore_bootstrap.py"
     )
     bootstrap_module = importlib.util.module_from_spec(bootstrap_spec)
     sys.modules[BOOTSTRAP_NAME] = bootstrap_module
@@ -73,12 +73,40 @@ class BuildPy(build_py):
             package_build = Path(self.build_lib) / "hyper_multicore"
             if package_build.exists():
                 shutil.rmtree(package_build)
-        if not SELECTED:
+        if info is None:
             super().run()
-            runtime = Path(self.build_lib) / "hyper_multicore/ops/runtime/core"
-            shutil.copytree(ROOT / "sdk/src/hmc_sdk/include/hmc_sdk/runtime", runtime, dirs_exist_ok=True)
+        elif not SELECTED:
+            self._full_product(package_build)
         if info is not None:
             shutil.copytree(payload, Path(self.build_lib) / "hyper_multicore", dirs_exist_ok=True)
+
+    @staticmethod
+    def _full_product(root: Path) -> None:
+        """Keep the installed import tree stable without shipping the development SDK."""
+        product = ROOT / "products"
+        sdk = ROOT / "sdk/src/hmc_sdk"
+        sources = [product, ROOT / "hyper_multicore"]
+        sources.extend(ROOT / "operators" / name / "python" for name in BUILD_HELPERS.FULL.components)
+        for source in sources:
+            for item in source.rglob("*"):
+                path = item.relative_to(source)
+                if (item.suffix not in {".py", ".yaml"} or "_build" in path.parts
+                        or path.as_posix() in {"plan.py", "api.py", "__init__.py"}):
+                    continue
+                destination = root / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(item, destination)
+        shutil.copyfile(product / "api.py", root / "__init__.py")
+        for directory, name in (("core", "scheduler/_core"), ("providers/comm", "shmem/_comm"),
+                                ("include/hmc_sdk/runtime", "ops/runtime/core")):
+            shutil.copytree(sdk / directory, root / name, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        for directory in [product / "ops", ROOT / "hyper_multicore/ops", ROOT / "operators/mega_moe/native"]:
+            for pattern in ("runtime/*.h", "runtime/*.hpp", "common/*.h", "common/mega_moe/*.h"):
+                for header in directory.glob(pattern):
+                    destination = root / "ops" / header.relative_to(directory)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(header, destination)
 
 
 class BinaryDistribution(Distribution):
@@ -99,17 +127,10 @@ setup(
     license="Apache-2.0",
     license_files=["LICENSE", "Third_Party_Open_Source_Software_Notice"],
     python_requires=BUILD_HELPERS.PYTHON_REQUIRES,
-    package_dir={} if SELECTED else {
-        "hyper_multicore.scheduler._core": "sdk/src/hmc_sdk/core",
-        "hyper_multicore.shmem._comm": "sdk/src/hmc_sdk/providers/comm",
-    },
-    packages=["hyper_multicore"] if SELECTED else find_packages(include=["hyper_multicore", "hyper_multicore.*"]),
+    packages=["hyper_multicore"],
     install_requires=get_install_requires(),
     scripts=["scripts/hyper_multicore_set_env.bash", "scripts/hyper_multicore_build_info"],
     include_package_data=False,
-    package_data={} if SELECTED else {"hyper_multicore": ["modules/mega_moe/presets/*.yaml",
-                                      "ops/runtime/*.h", "ops/runtime/*.hpp",
-                                      "ops/common/*.h", "ops/common/mega_moe/*.h"]},
     cmdclass={"build_py": BuildPy},
     distclass=BinaryDistribution,
 )

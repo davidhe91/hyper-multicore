@@ -13,3 +13,8 @@
 # limitations under the License.
 # ============================================================================
 """Multicore component package; import APIs from their defining modules."""
+
+from pathlib import Path
+from hyper_multicore import __path__ as _package_paths
+
+__path__ = [str(Path(root) / "modules") for root in _package_paths]

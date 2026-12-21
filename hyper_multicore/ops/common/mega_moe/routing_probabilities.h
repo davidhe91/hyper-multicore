@@ -4,7 +4,7 @@
 #define HYPER_MULTICORE_OPS_COMMON_MEGA_MOE_ROUTING_PROBABILITIES_H_
 #include "kernel_operator.h"
 #include "probability_workspace.h"
-#include "../swiglu_task_options.h"
+#include "common/swiglu_task_options.h"
 
 namespace MulticoreRuntime {
 

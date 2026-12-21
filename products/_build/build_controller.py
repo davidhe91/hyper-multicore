@@ -73,7 +73,7 @@ def probe_identity(
             str(python),
             "-c",
             code,
-            str(ROOT / "hyper_multicore/_build/artifacts.py"),
+            str(ROOT / "products/_build/artifacts.py"),
             str(ROOT),
             socs,
             json.dumps(source),
@@ -176,7 +176,7 @@ def shmem_environment(env: dict[str, str], common: Path, sdk: dict) -> dict[str,
 def compile_adapter(python: Path, work: Path, output: Path, kind: str, extra: list[str],
                     args: argparse.Namespace, run: BuildContext, env: dict[str, str], identifier: str) -> None:
     """Compile, test and install one real framework adapter."""
-    source = "hyper_multicore/shmem/ccsrc" if kind == "shmem" else "hyper_multicore/torch"
+    source = "products/shmem/ccsrc" if kind == "shmem" else "products/torch"
     with run.commands.scope(kind.title()):
         run.commands(["cmake", "-S", str(ROOT / source), "-B", str(work),
                       "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
@@ -303,7 +303,7 @@ def finish_maintenance(args: argparse.Namespace, run: BuildContext, result: Buil
 def prepare_frameworks(args: argparse.Namespace, run: BuildContext) -> tuple[list[dict], list[Path], list[dict]]:
     """Only matrix mode selects exact pairs; local builds use the caller's environment."""
     run.isolated = args.all
-    config = ROOT / "hyper_multicore/_build/frameworks.lock.json"
+    config = ROOT / "products/_build/frameworks.lock.json"
     targets = FRAMEWORK.load_targets(config) if args.all else []
     base = Path(sys.executable).absolute()
     mode = f"full framework matrix: {len(targets)} targets" if args.all else "locally installed framework"
@@ -409,7 +409,7 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
         return load_module("selected").build_selected(args, run, directory, identities, env), {}
     selected = load_module("selected")
     plan, _ = selected.prepare_plan(args, run, directory, identities, env)
-    env.update(HP_PRODUCT_COMPONENTS=",".join(product.components),
+    env.update(HP_COMPONENT_SOURCE=str(directory / "component"), HP_PRODUCT_COMPONENTS=",".join(product.components),
                HP_SELECTED_SOURCES=str(directory / "selected.cmake"), HP_PRODUCT_PLAN=plan["fingerprint"])
     message(f"Common CANN tools: Python {python}; using caller environment")
     env.update(PYTHON_BIN=str(python), HP_NATIVE_STAGE="common", HP_COMPONENT_ROOT=str(common),
@@ -421,7 +421,7 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
         env["HP_VENDOR_CACHE_CLEAN"] = "1"
     else:
         env.pop("HP_VENDOR_CACHE_CLEAN", None)
-    command = ["bash", str(ROOT / "hyper_multicore/build.sh"), "--stage-only",
+    command = ["bash", str(ROOT / "products/build.sh"), "--stage-only",
                "--soc-list", args.soc_list]
     prepared = json.loads(run.commands(command + ["--phase", "prepare", "--jobs", str(args.jobs)],
                                        label="common-prepare", env=env, capture=True))
@@ -432,7 +432,7 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
                HP_VENDOR_HOST_IDENTITY=prepared["host_input_identity"])
     build_vendors(command, prepared["pending"], args.jobs, run, env)
     if "arch35" in sdks:
-        run.commands([str(python), str(ROOT / "hyper_multicore/_build/assemble_multicore_source.py"),
+        run.commands([str(python), str(ROOT / "products/_build/assemble_multicore_source.py"),
                       "--route-sort-headers", "--ops-transformer-source", prepared["ops_transformer_source"],
                       "--work-dir", str(directory / "route-sort-headers")], label="route-sort-headers", env=env)
     run.commands(command + ["--phase", "merge"], label="common-merge", env=env)
@@ -671,7 +671,7 @@ def assemble_payload(
         "requested_target_ids": [v["id"] for v in records],
         "reference_cann": identities[0].get("reference_cann"),
         "framework_lock_sha256": (
-            MANIFEST.file_sha256(ROOT / "hyper_multicore/_build/frameworks.lock.json") if args.all else None
+            MANIFEST.file_sha256(ROOT / "products/_build/frameworks.lock.json") if args.all else None
         ),
     }
     if "components" in manifest:

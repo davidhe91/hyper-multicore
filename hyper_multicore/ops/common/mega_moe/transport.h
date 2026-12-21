@@ -4,7 +4,7 @@
 #define HYPER_MULTICORE_OPS_COMMON_MEGA_MOE_TRANSPORT_H_
 #include "task_options.h"
 #include "probability_workspace.h"
-#include "../../runtime/get_mem.h"
+#include "runtime/get_mem.h"
 
 namespace MulticoreRuntime {
 // The serialized offsets below count token elements; probability offsets count rows.
