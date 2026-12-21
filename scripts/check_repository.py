@@ -22,6 +22,7 @@ import re
 import runpy
 
 ROOT = Path(__file__).absolute().parents[1]
+PRODUCT_ROOTS = (ROOT / "products", *sorted((ROOT / "operators").glob("*/python")))
 
 
 def _check_imports(path: Path, node: ast.AST, failures: list[str]) -> None:
@@ -34,13 +35,15 @@ def _check_imports(path: Path, node: ast.AST, failures: list[str]) -> None:
         if module.startswith(("tests.torch.multicore", "tests.ut.core.multicore")):
             failures.append(f"Stale test path: {path}:{node.lineno}: {module}")
         if module.startswith(("hyper_multicore.", "tests.")):
-            candidate = ROOT.joinpath(*module.split("."))
-            # Match the private package_dir used to build the wheel.
-            if module.startswith("hyper_multicore.scheduler._core."):
-                candidate = ROOT.joinpath("sdk/src/hmc_sdk/core", *module.split(".")[3:])
-            elif module.startswith("hyper_multicore.shmem._comm."):
-                candidate = ROOT.joinpath("sdk/src/hmc_sdk/providers/comm", *module.split(".")[3:])
-            if not candidate.is_dir() and not candidate.with_suffix(".py").is_file():
+            parts = module.split(".")
+            candidates = [ROOT.joinpath(*parts)]
+            if parts[0] == "hyper_multicore":
+                candidates.extend(root.joinpath(*parts[1:]) for root in PRODUCT_ROOTS)
+                if parts[1:3] == ["scheduler", "_core"]:
+                    candidates.append(ROOT.joinpath("sdk/src/hmc_sdk/core", *parts[3:]))
+                elif parts[1:3] == ["shmem", "_comm"]:
+                    candidates.append(ROOT.joinpath("sdk/src/hmc_sdk/providers/comm", *parts[3:]))
+            if not any(path.is_dir() or path.with_suffix(".py").is_file() for path in candidates):
                 failures.append(f"Missing local import: {path}:{node.lineno}: {module}")
 
 
@@ -67,7 +70,7 @@ def _check_dynamic_imports(path: Path, tree: ast.AST, failures: list[str]) -> No
 
 def _check_patches(failures: list[str]) -> int:
     """Verify every locked dependency patch and return the number checked."""
-    dependency_helpers = runpy.run_path(str(ROOT / "hyper_multicore/_build/prepare_dependencies.py"))
+    dependency_helpers = runpy.run_path(str(ROOT / "products/_build/prepare_dependencies.py"))
     dependencies = dependency_helpers["load_dependency_locks"]()
     patches = 0
     for dependency in dependencies.values():
@@ -84,7 +87,7 @@ def main() -> None:
     """Reject old executable imports/paths and changed dependency patches; print counts."""
     failures = []
     checked = 0
-    files = [path for directory in ("hyper_multicore", "tests", "scripts", "examples", "sdk/src")
+    files = [path for directory in ("hyper_multicore", "products", "operators", "tests", "scripts", "examples", "sdk/src")
              for path in (ROOT / directory).rglob("*") if path.is_file()]
     files.extend(ROOT / name for name in ("setup.py", "build.sh", "MANIFEST.in", "requirements.txt"))
     for path in files:

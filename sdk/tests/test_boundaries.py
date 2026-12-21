@@ -42,6 +42,12 @@ def test_sdk_dependencies_are_one_way():
 def test_device_headers_are_self_contained():
     """Device headers may include adjacent SDK headers and the compiler API."""
     for path in (ROOT / "include").rglob("*.h*"):
+        system = re.findall(r'^\s*#include\s*<([^>]+)>', path.read_text(encoding="utf-8"), re.MULTILINE)
+        for name in system:
+            if name == "shmem.h":
+                assert path.relative_to(ROOT / "include/hmc_sdk").parts[0] == "comm"
+            else:
+                assert name in {"cstddef", "cstdint", "cstring"}, (path, name)
         for name in re.findall(r'^\s*#include\s*"([^"]+)"', path.read_text(encoding="utf-8"), re.MULTILINE):
             if name == "kernel_operator.h":
                 continue

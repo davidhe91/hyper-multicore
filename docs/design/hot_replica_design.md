@@ -68,12 +68,12 @@ flowchart LR
 
 ## 后端实现说明与源码索引
 
-当前交付 Atlas A3系列产品的 BF16 MTE Push/Pull。产品范围与功能限制见 [HotReplica 支持范围](../hot_replica.md#支持范围)。bank 以 BF16 专家记录为容量单位：BF16 partial 分配 `2L`、FP32 partial 分配 `3L` 量级（必要时补齐对齐），两种协议 guest 上限均为 `L`。副本 Pull 按实际有效行数切分 GET（空分片亦发完成事件，连续分片达 4 MiB 用 32 KiB 块）；上游版本见 [依赖锁](../../hyper_multicore/_build/dependencies.lock.json)。
+当前交付 Atlas A3系列产品的 BF16 MTE Push/Pull。产品范围与功能限制见 [HotReplica 支持范围](../hot_replica.md#支持范围)。bank 以 BF16 专家记录为容量单位：BF16 partial 分配 `2L`、FP32 partial 分配 `3L` 量级（必要时补齐对齐），两种协议 guest 上限均为 `L`。副本 Pull 按实际有效行数切分 GET（空分片亦发完成事件，连续分片达 4 MiB 用 32 KiB 块）；上游版本见 [依赖锁](../../products/_build/dependencies.lock.json)。
 
 | 职责 | 当前入口 |
 | --- | --- |
-| 实验接口 / Planner 合同 | [experimental](../../hyper_multicore/experimental/__init__.py)、[planner/api.py](../../hyper_multicore/modules/mega_moe/hot_replica/planner/api.py) |
-| 内置策略与 Native 搜索 | [planner/hot_replica.py](../../hyper_multicore/modules/mega_moe/hot_replica/planner/hot_replica.py)、[planner/receive.py](../../hyper_multicore/modules/mega_moe/hot_replica/planner/receive.py) |
-| 物化校验与资源准入 | [placement.py](../../hyper_multicore/modules/mega_moe/hot_replica/placement.py)、[bf16/resources.py](../../hyper_multicore/modules/mega_moe/hot_replica/bf16/resources.py) |
-| 投影就绪与梯度回传 | [bf16/pipeline.py](../../hyper_multicore/modules/mega_moe/hot_replica/bf16/pipeline.py)、[replica_gradient_bands.h](../../hyper_multicore/ops/common/mega_moe/replica_gradient_bands.h) |
-| 重算记录 | [checkpoint.py](../../hyper_multicore/modules/mega_moe/hot_replica/checkpoint.py) |
+| 实验接口 / Planner 合同 | [experimental](../../operators/mega_moe/python/experimental/__init__.py)、[planner/api.py](../../operators/mega_moe/python/modules/mega_moe/hot_replica/planner/api.py) |
+| 内置策略与 Native 搜索 | [planner/hot_replica.py](../../operators/mega_moe/python/modules/mega_moe/hot_replica/planner/hot_replica.py)、[planner/receive.py](../../operators/mega_moe/python/modules/mega_moe/hot_replica/planner/receive.py) |
+| 物化校验与资源准入 | [placement.py](../../operators/mega_moe/python/modules/mega_moe/hot_replica/placement.py)、[bf16/resources.py](../../operators/mega_moe/python/modules/mega_moe/hot_replica/bf16/resources.py) |
+| 投影就绪与梯度回传 | [bf16/pipeline.py](../../operators/mega_moe/python/modules/mega_moe/hot_replica/bf16/pipeline.py)、[replica_gradient_bands.h](../../operators/mega_moe/native/common/mega_moe/replica_gradient_bands.h) |
+| 重算记录 | [checkpoint.py](../../operators/mega_moe/python/modules/mega_moe/hot_replica/checkpoint.py) |

@@ -3,6 +3,13 @@
 开发包提供组件清单解析、Program 接口校验和构建依赖选择。Python 3.11 及以上使用标准库，Python 3.10 额外依赖 tomli。
 生成计划不需要主仓源码、Torch、CANN、设备或网络。设备编译和加载由组件的构建脚本与运行环境负责。
 
+## 设备头文件
+
+通过 CMake 安装后使用 `find_package(HmcSdk CONFIG REQUIRED)`。通用运行时依赖 `HmcSdk::core`，
+使用单边通信原语的设备目标链接 `HmcSdk::device`，例如包含 `<hmc_sdk/comm/data_plane/rma.h>`。
+通信设备编译还需由调用方提供 CANN 和 SHMEM 的头文件与对应库。仅解析清单或使用不含通信的组件无需 SHMEM。
+Python wheel 的头文件目录是 `hmc_sdk/include`，不随包提供设备驱动或 CANN。
+
 ## 读取组件
 
 可将本目录独立复制到开发机，在本目录执行 `python -m pip install .`。

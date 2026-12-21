@@ -204,7 +204,6 @@ class BuildChecks(unittest.TestCase):
             self.assertEqual(label, "component-plan")
             subprocess.run(command, env=env, cwd=self.root, check=True)
 
-        run = SimpleNamespace(root=ROOT, directory=self.root, commands=_invoke)
         identity = {"python_abi": "cp311", "host_arch": "aarch64", "torch_version": "2.12.0+cpu",
                     "torch_release": "2.12.0", "pta_release": "2.12.0", "pta_version": "2.12.0.post3",
                     "torch_cxx11_abi": True, "cann_version": "test"}
@@ -215,6 +214,12 @@ class BuildChecks(unittest.TestCase):
             with self.subTest(name=name):
                 work = self.root / name
                 work.mkdir()
+                # A clean export has neither the source import shim nor unselected operators.
+                checkout = work / "checkout"
+                for directory in ["sdk/src", "products", *(f"operators/{item}" for item in product.components)]:
+                    shutil.copytree(ROOT / directory, checkout / directory,
+                                    ignore=shutil.ignore_patterns("__pycache__"))
+                run = SimpleNamespace(root=checkout, directory=work, commands=_invoke)
                 args = BUILD.parse_arguments(["--component", name])
                 plan, pins = selected.prepare_plan(args, run, work, [identity], os.environ.copy())
                 self.assertEqual("shmem" in pins, product.communication)
@@ -294,6 +299,17 @@ class BuildChecks(unittest.TestCase):
             "3510": {"ascend950pr_9599": 253952, "ascend950dt_9581": 253952},
         })
         self.assertEqual(SOC_SELECTION.read_device_ub_bytes(self.root, "x86_64"), {})
+
+    def test_operator_inputs_contribute_to_product_identity(self):
+        """Headers included by host APIs and packaged presets must invalidate the product fingerprint."""
+        for name in ("setup.py", "MANIFEST.in", "build.sh", "requirements.txt"):
+            write(self.root / name)
+        guard = PUBLICATION.SourceGuard(self.root)
+        for name in ("native/op_host/shared.inc", "python/modules/presets/plan.yaml"):
+            before = guard.observe()[0]["source_sha256"]
+            write(self.root / "operators/example" / name, "input")
+            with self.subTest(name=name):
+                self.assertNotEqual(guard.observe()[0]["source_sha256"], before)
 
     def test_native_test_changes_update_identity_and_stop_publication(self):
         """Freeze the contents and membership of the compiled SHMEM test sources."""
