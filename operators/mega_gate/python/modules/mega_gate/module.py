@@ -26,7 +26,7 @@ from typing import Any
 import torch
 from torch.nn import functional
 
-from hyper_multicore.modules._precision import preserve_fp32_parameters
+from hyper_multicore.runtime import preserve_fp32_parameters
 from hyper_multicore.modules.mega_gate.function import mega_gate
 from hyper_multicore.modules.mega_gate.plan import MegaGatePlan, build_mega_gate_plan
 

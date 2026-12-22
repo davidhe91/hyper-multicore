@@ -24,7 +24,7 @@ from typing import Any, TYPE_CHECKING
 import numpy as np
 import torch
 
-from hyper_multicore import _collective
+from hyper_multicore.shmem.runtime import collective as _collective
 
 from hyper_multicore.modules.mega_moe.heap_manager import _HeapCapacityError, _WorkspaceLayout
 from hyper_multicore.modules.mega_moe.route import (

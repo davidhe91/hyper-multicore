@@ -75,3 +75,16 @@ def task_labels(task_type: type) -> dict[int, str]:
                     raise ValueError(f"Invalid or duplicate task label: {name}")
                 labels[number] = label
     return labels
+
+
+def task_index(programs: Iterable[dict]) -> dict[tuple[str, str], tuple[int, int]]:
+    """Project local TaskDef identities for Host lowering without shipping the manifest."""
+    cores = {"cube": 1, "vector": 2}
+    index = {}
+    for program in programs:
+        for task in program.get("tasks", ()):
+            resources = task["resources"]
+            if len(resources) != 1 or not resources.keys() <= cores.keys():
+                raise ValueError("Expected a single cube or vector worker")
+            index[program["host_entry"], task["name"]] = cores[next(iter(resources))], task["local_id"]
+    return index

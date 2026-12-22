@@ -16,6 +16,7 @@
 
 import json
 import os
+from pathlib import Path
 import runpy
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from hmc_sdk.build.native import initialize, stage
 
 
 def _project(path, name):
+    """Make an independent client with a separate build recipe."""
     initialize(path)
     for item in sorted(path.rglob("*"), key=lambda p: -len(p.parts)):
         if item.is_file():
@@ -34,6 +36,12 @@ def _project(path, name):
             item.write_text(text.replace('namespace = "example"', f'namespace = "example.{name}"'))
         if "vector_double" in item.name:
             item.rename(item.with_name(item.name.replace("vector_double", name)))
+    # Also exercise the split recipe format used by more complex components.
+    manifest = path / "component.toml"
+    common, rest = manifest.read_text().split("[native]\n")
+    recipe, sources = rest.split("[sources]\n")
+    manifest.write_text(common + "[sources]\n" + sources)
+    (path / "product.toml").write_text(recipe)
     return path
 
 
@@ -169,3 +177,22 @@ def test_legacy_constants_cannot_redefine_runtime_ids(tmp_path):
     manifest.write_text('runtime_files = ["_wire_first.inc"]\n' + manifest.read_text())
     (project / "python/_wire_first.inc").write_text("HMC_TASK(TASK_FIRST, 10)\n")
     _resolve(tmp_path, [project], ["arch35"], failure="conflicts with reserved id")
+
+
+def test_peer_training_closure(tmp_path):
+    """Host opcodes and the compiled worker must come from the same external project."""
+    project = Path(__file__).parents[1] / "examples/peer_linear"
+    plan = _resolve(tmp_path, [project], ["arch22", "arch35"], ["shmem"])
+    component, = plan["components"]
+    assert plan["host_entries"] == ["SdkPeerLinear"]
+    assert all([p["name"] for p in target["providers"]] == ["shmem"] for target in plan["targets"])
+    assert {"runtime.py", "shmem/runtime.py"} <= set(component["runtime_files"])
+    assert component["sources"]["python"] == ["torch/peer_linear.py"]
+    assert "ops/runtime/core/mm_tile.h" in dict(component["file_hashes"])
+    root = tmp_path / "output/component"
+    header = (root / "ops/sdk_peer_linear/op_kernel/SdkPeerLinear_dispatch.h").read_text()
+    index = (root / "runtime.py").read_text()
+    for task in component["programs"][0]["tasks"]:
+        assert f'case {task["local_id"]}u:' in header
+        assert f'impl.{task["device_impl"]}(task)' in header
+        assert repr(("SdkPeerLinear", task["name"])) in index

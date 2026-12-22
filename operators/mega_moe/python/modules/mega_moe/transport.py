@@ -22,8 +22,8 @@ from functools import lru_cache
 
 from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskType
 from hyper_multicore.scheduler.worker_queues import EXPLICIT_QUEUE_LAYOUT
-from hyper_multicore.shmem._comm.peers import PeerWorkers, validate_channel_owners
-from hyper_multicore.shmem._transport import requested_transport, runtime_transport
+from hyper_multicore.shmem.runtime import PeerWorkers, validate_channel_owners
+from hyper_multicore.shmem.runtime import requested_transport, runtime_transport
 from hyper_multicore.tasks.alltoall import ShmemTransferEngine, ShmemTransferOptions, set_transfer_engine
 from .spec import MegaMoeSpec
 
@@ -40,7 +40,7 @@ def require_queue_backend(minimum_layout: int = EXPLICIT_QUEUE_LAYOUT) -> None:
     # pylint: disable-next=import-outside-toplevel
     import torch
     # pylint: disable-next=import-outside-toplevel
-    from hyper_multicore.torch.ops import _load_native
+    from hyper_multicore.runtime import load_native as _load_native
     _load_native()
     version = torch.ops.hyper_multicore.worker_queue_layout_version()
     if version < minimum_layout:

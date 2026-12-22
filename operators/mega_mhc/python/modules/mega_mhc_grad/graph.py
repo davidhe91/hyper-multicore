@@ -18,14 +18,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from hyper_multicore.scheduler._core.graph import TilePartition
-from hyper_multicore.scheduler._core.writer import PlanWriter
+from hyper_multicore.runtime import PlanWriter, TilePartition, task_binding
 from hyper_multicore.scheduler.config import (
     ATOMIC_ADD_VALUE_LEN,
     FAST_DEPENDENCY_POLL_INTERVAL_US,
     MIN_EVENT_CAPACITY,
     RuntimeConfigC,
-    TaskAiCoreType,
     TaskType,
 )
 from hyper_multicore.scheduler.graph import (
@@ -179,7 +177,6 @@ class _GradFill:
         """Emit a whole backward stage, including the short final macro."""
         tiles, macros = self.tiling.tile_count, self.tiling.macro_count
         layout = build_event_layout(tiles, macros)
-        core = TaskAiCoreType.TASK_AICORE_VECTOR
         rms = range(layout.rms_ready_base, layout.rms_ready_base + tiles)
         macro = range(layout.macro_ready_base, layout.macro_ready_base + macros)
         phi = range(layout.phi_rms_base, layout.phi_rms_base + macros)
@@ -193,13 +190,12 @@ class _GradFill:
             waits, signals = rms, (macro[self.tiling.macro_for_tile(i)] for i in range(tiles))
             poll = FAST_DEPENDENCY_POLL_INTERVAL_US
         elif self.stage == TaskType.TASK_MHC_GRAD_PHI_RMS:
-            core = TaskAiCoreType.TASK_AICORE_CUBE
             waits, signals = macro, phi
         elif self.stage == TaskType.TASK_MHC_GRAD_PREV_X_AND_POST:
             waits, signals = (phi[self.tiling.macro_for_tile(i)] for i in range(tiles)), layout.final
         else:
             raise ValueError(f"Unexpected backward stage {self.stage}")
-        writer.emit(core, self.stage, op.task_num, op.split_value,
+        writer.emit(*task_binding("HyperMegaMhcGrad", self.stage.name), op.task_num, op.split_value,
                     waits=waits, signals=signals, poll_interval_us=poll)
 
 

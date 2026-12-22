@@ -5,6 +5,7 @@
 
 /*! \file worker_kernel.cpp */
 #include "kernel_operator.h"
+#include "HyperMegaMhc_dispatch.h"
 #include "kernel_tiling/kernel_tiling.h"
 #include "hyper_mega_mhc_task_tiling.h"
 #include "mhc_post/mhc_post_arch22.h"
@@ -89,31 +90,15 @@ class KernelWorker
   static constexpr uint32_t RUNTIME_BOUNDS_OFFSET = offsetof(HyperMegaMhcLaunchTilingData, runtimeConfigBytes);
 
   __aicore__ inline void ExecuteComputeKernel(TaskDesc taskDesc) {
-    switch (taskDesc.task_type) {
-      case TaskType::TASK_MHC_POST:
-        ExecuteMhcPost(taskDesc);
-        break;
-      case TaskType::TASK_MHC_NORM_CAST:
-        ExecuteMhcNormCast(taskDesc);
-        break;
-      case TaskType::TASK_MHC_PROJECTION:
-        ExecuteMhcProjection(taskDesc);
-        break;
-      case TaskType::TASK_MHC_INPUT_MIX:
-        ExecuteMhcInputMix(taskDesc);
-        break;
-      case TaskType::TASK_MHC_MAPPING:
-        ExecuteMhcMapping(taskDesc);
-        break;
-      case TaskType::TASK_RMS_NORM:
-        ExecuteRmsNorm(taskDesc);
-        break;
-      case TaskType::TASK_TERMINATE:
-        break;
-      default:
-        AscendC::Trap();
+    if (taskDesc.task_type == TaskType::TASK_TERMINATE) return;
+    using Program = HyperMegaMhcDispatch;
+    const auto id = static_cast<uint32_t>(taskDesc.task_type);
+    if (Program::Run<g_coreType == AscendC::AIV>(id, *this, taskDesc) != Program::Completion::Worker) {
+      AscendC::Trap();
     }
   }
+
+  friend struct ::HyperMegaMhcDispatch;
 
  private:
   __aicore__ inline void ExecuteMhcPost(const TaskDesc &taskDesc) {

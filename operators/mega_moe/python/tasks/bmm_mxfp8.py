@@ -21,8 +21,9 @@ import struct
 from threading import RLock
 
 from hyper_multicore.scheduler.config import TaskType
-from hyper_multicore.tasks import _cann_typed_tiling
-from hyper_multicore.tasks._cann_tiling import quant_batch_matmul_tiling, tiling_cache_context
+from hyper_multicore.tasks.cann import (
+    quant_batch_matmul_tiling, tiling_cache_context, typed_tiling as _cann_typed_tiling,
+)
 from hyper_multicore.tasks.utils import fill_expert_compute_tasks
 
 _TRANSPOSE = {"NN": 0, "NT": 4, "TN": 1}

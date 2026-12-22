@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import torch
 
-from hyper_multicore.torch._registration import _load_native
+from hyper_multicore.runtime import load_native as _load_native
 
 
 def moe_token_permute_out(

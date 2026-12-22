@@ -28,6 +28,9 @@ else:
     import tomli as tomllib
 
 
+SDK_API_VERSION = "1"
+
+
 @dataclass(frozen=True)
 class Export:
     """One Python name owned by the component."""
@@ -128,8 +131,8 @@ def _snapshot(root, sources, programs, runtime_files):
 def _component(root, data):
     """Bind the component declarations to the checked filesystem snapshot."""
     fields(data, ("namespace", "name", "version", "sdk_api", "targets", "sources", "programs"),
-           ("requires", "exports", "runtime_files"))
-    if data["sdk_api"] != "1":
+           ("requires", "exports", "runtime_files", "native"))
+    if data["sdk_api"] != SDK_API_VERSION:
         raise ValueError(f"unsupported sdk_api: {data['sdk_api']!r}")
     targets = tuple(sorted(names(data, "targets")))
     programs = tuple(parse_program(item, targets) for item in sequence(data["programs"], "programs"))

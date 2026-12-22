@@ -17,6 +17,7 @@
 from importlib import import_module
 
 _EXPORTS = {
+    "SDK_API_VERSION": "contract.component",
     "BuildPlan": "build.resolve",
     "ComponentSpec": "contract.component",
     "load_component": "contract.component",

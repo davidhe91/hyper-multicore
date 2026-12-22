@@ -5,6 +5,7 @@
 
 /*! \file worker_kernel.cpp */
 #include "kernel_operator.h"
+#include "HyperMegaMhcGrad_dispatch.h"
 #include "hyper_mega_mhc_grad_task_tiling.h"
 #include "mhc_post_backward/mhc_post_backward_arch22.h"
 #include "mhc_pre_sinkhorn_backward/arch22/mhc_pre_grad_kernel.h"
@@ -150,26 +151,15 @@ class KernelWorker
   static constexpr uint32_t RUNTIME_BOUNDS_OFFSET = offsetof(HyperMegaMhcGradLaunchTilingData, storage_bounds);
 
   __aicore__ inline void ExecuteComputeKernel(TaskDesc taskDesc) {
-    switch (taskDesc.task_type) {
-      case TaskType::TASK_MHC_GRAD_PREV_A_AND_MAPPING:
-        ExecuteMhcGradPrevAAndMapping(taskDesc);
-        break;
-      case TaskType::TASK_RMS_NORM_GRAD:
-        ExecuteRmsNormGrad(taskDesc);
-        break;
-      case TaskType::TASK_MHC_GRAD_PREV_A:
-      case TaskType::TASK_MHC_GRAD_PHI_RMS:
-        ExecuteMhcPreGrad(taskDesc);
-        break;
-      case TaskType::TASK_MHC_GRAD_PREV_X_AND_POST:
-        ExecuteMhcGradPrevXAndPost(taskDesc);
-        break;
-      case TaskType::TASK_TERMINATE:
-        break;
-      default:
-        AscendC::Trap();
+    if (taskDesc.task_type == TaskType::TASK_TERMINATE) return;
+    using Program = HyperMegaMhcGradDispatch;
+    const auto id = static_cast<uint32_t>(taskDesc.task_type);
+    if (Program::Run<g_coreType == AscendC::AIV>(id, *this, taskDesc) != Program::Completion::Worker) {
+      AscendC::Trap();
     }
   }
+
+  friend struct ::HyperMegaMhcGradDispatch;
 
  private:
   __aicore__ inline void InitializeAlignedReductionOutput(GM_ADDR address, int64_t elementCount,

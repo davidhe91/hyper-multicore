@@ -36,7 +36,7 @@ SCRIPTS = (
     "build.sh", "_build/assemble_multicore_source.py", "_build/merge_multicore_vendors.py",
     "_build/vendor_cache.py", "_build/soc_selection.py", "_build/prepare_dependencies.py",
     "_build/dependencies.lock.json", "_build/products.py", "native/compute/providers.json", "plan.py",
-    "cmake/hardening.cmake",
+    "cmake/hardening.cmake", "_wire.py", "src/hmc_sdk/build/dispatch.py",
     "shmem/_build/shmem_sdk.sh",
 )
 SOURCE_TREES = (
@@ -107,6 +107,10 @@ def vendor_inputs(root: Path, sdk: Path, device_arch: str, environment: dict) ->
         sources[name] = development_files(component / name)
     for directory in (root / "operators").glob("*/native"):
         sources[directory.relative_to(root).as_posix()] = development_files(directory)
+    # Device dispatch headers and legacy constants are generated from component inputs.
+    for pattern in ("*/component.toml", "*/product.toml", "*/python/_wire_*.inc"):
+        for path in (root / "operators").glob(pattern):
+            sources[path.relative_to(root).as_posix()] = sha256(path)
     headers = root / "sdk/src/hmc_sdk/include"
     if headers.is_dir():
         sources["sdk/include"] = development_files(headers)

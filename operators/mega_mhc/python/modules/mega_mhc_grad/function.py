@@ -20,7 +20,7 @@ from functools import lru_cache
 
 import torch
 
-from hyper_multicore._core_spec import get_device_core_spec
+from hyper_multicore.runtime import get_device_core_spec
 from hyper_multicore.torch import ops as multicore_ops
 
 from ..mega_mhc_common import (

@@ -28,8 +28,9 @@ except ModuleNotFoundError:
     import tomli as tomllib
 
 from _wire import records
-from _build.products import requirements
+from _build.products import bind_runtime, recipe as _product, requirements
 from _build.soc_selection import ARCHITECTURES
+from hmc_sdk.build.dispatch import native_dispatch_header
 from hmc_sdk import FrameworkVariant, Provider, load_component, resolve
 
 HERE = Path(__file__).resolve().parent
@@ -39,12 +40,6 @@ SDK = HERE.parent / "sdk/src/hmc_sdk"
 
 def _declaration(name):
     with (OPERATORS / name / "component.toml").open("rb") as stream:
-        return tomllib.load(stream)
-
-
-def _product(name):
-    """Read the component-owned additions to the official CANN and Torch product."""
-    with (OPERATORS / name / "product.toml").open("rb") as stream:
         return tomllib.load(stream)
 
 
@@ -99,12 +94,18 @@ def _project_tasks(root, name):
         _copy(root, "tasks", local)
 
 
+_NATIVE_MODULES = ("__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py", "diagnostics", "scheduler",
+                   "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/_checks.py")
+
+
 def _inputs(root, name, manifest, product):
     """Project explicit source files even when they have no enclosing include directory."""
     sources = manifest["sources"]
-    inputs = set(sources["python"] + sources["torch"] + ["torch/csrc/cached_op_api.h"])
+    inputs = set(sources.get("python", []) + sources.get("torch", []) + ["torch/csrc/cached_op_api.h"])
+    if "native" in manifest:
+        inputs.update(_NATIVE_MODULES)
     inputs.difference_update({"__init__.py", "torch/ops.py", "torch/_checks.py"})
-    inputs.update(path for path in sources["include_dirs"] if path not in {"ops/runtime", "torch/csrc"})
+    inputs.update(path for path in sources.get("include_dirs", ()) if path not in {"ops/runtime", "torch/csrc"})
     inputs.update(manifest.get("runtime_files", ()))
     if "scheduler" in inputs or any(path.startswith("scheduler/") for path in inputs):
         inputs.add("_wire.py")
@@ -170,6 +171,7 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
     """Assemble shared Python bindings once, then fingerprint every component."""
     root = work / "component"
     root.mkdir()
+    _copy(root, "runtime.py", HERE / "runtime.py")
     exports = {}
     schemas = []
     bindings = ["from ._registration import _load_native"]
@@ -224,8 +226,27 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
             stream.write('    import runpy, pathlib\n')
             stream.write(f'    checks = pathlib.Path(__file__).with_name("{check}")\n')
             stream.write('    runpy.run_path(str(checks))["check_adapter"]()\n')
+    bind_runtime(root, map(_declaration, names))
     _legacy_header(root)
     return _snapshots(root, names, comm)
+
+
+def _runtime_modules(root, communication, inline):
+    """Include only runtime modules implied by the selected binding and providers."""
+    yield root / "runtime.py"
+    if (root / "_wire.py").exists():
+        yield root / "_wire.py"
+    if inline:
+        for key in _NATIVE_MODULES:
+            source = root / key
+            if source.is_dir():
+                yield from source.rglob("*.py")
+            else:
+                yield source
+    if communication:
+        yield from (root / "shmem").rglob("*.py")
+        for filename in ("_automatic.py", "_collective.py", "_device.py"):
+            yield root / filename
 
 
 def _snapshots(root, names, comm):
@@ -238,20 +259,24 @@ def _snapshots(root, names, comm):
             raise ValueError(f"Component name mismatch: {component.name} vs {name}")
         hashes = dict(component.file_hashes)
         runtime = set(component.runtime_files)
-        if (root / "_wire.py").exists():
-            runtime.add("_wire.py")
-            hashes["_wire.py"] = hashlib.sha256((root / "_wire.py").read_bytes()).hexdigest()
-        if name in comm:
-            for path in [*(root / "shmem").rglob("*.py"), *(root / filename for filename in
-                                                               ("_automatic.py", "_collective.py", "_device.py"))]:
-                relative = path.relative_to(root).as_posix()
-                runtime.add(relative)
-                hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in _runtime_modules(root, name in comm, "native" in _declaration(name)):
+            key = path.relative_to(root).as_posix()
+            runtime.add(key)
+            hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         recipe = OPERATORS / name / "product.toml"
-        recipe_path = f"recipes/{name}/product.toml"
+        if not recipe.exists():
+            recipe = OPERATORS / name / "component.toml"
+        recipe_path = f"recipes/{name}/{recipe.name}"
         _copy(root, recipe_path, recipe)
         hashes[recipe_path] = hashlib.sha256(recipe.read_bytes()).hexdigest()
         inputs = [recipe_path]
+        if recipe.name == "component.toml":
+            # Account for the SDK headers implicitly supplied to simple native projects.
+            for path in [root / "torch/csrc/cached_op_api.h", *(root / "ops/runtime").rglob("*")]:
+                if path.is_file():
+                    key = path.relative_to(root).as_posix()
+                    hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    inputs.append(key)
         hook = _product(name).get("build_hook")
         if hook:
             source = OPERATORS / name / hook
@@ -262,7 +287,7 @@ def _snapshots(root, names, comm):
             hashes[staged] = hashlib.sha256(source.read_bytes()).hexdigest()
             inputs.append(staged)
         components.append(replace(component, runtime_files=tuple(sorted(runtime)),
-                                  build_inputs=tuple(inputs),
+                                  build_inputs=tuple(sorted(inputs)),
                                   file_hashes=tuple(sorted(hashes.items()))))
     (root / "component.toml").unlink()
     return components
@@ -341,6 +366,10 @@ def _generate(plan, root):
     for program in (item for component in plan.components for item in component.programs):
         source, = program.device_sources
         kernel = Path(source).relative_to("ops")
+        if program.tasks:
+            header = root / "ops" / kernel.parent / f"{program.host_entry}_dispatch.h"
+            with header.open("x", encoding="utf-8") as output:
+                output.write(native_dispatch_header(program))
         lines.append(f"set(HP_KERNEL_DIR_{program.host_entry} {kernel.parent})")
         lines.append(f"set(HP_KERNEL_FILE_{program.host_entry} {kernel.name})")
     _torch_sources(plan, root, lines)

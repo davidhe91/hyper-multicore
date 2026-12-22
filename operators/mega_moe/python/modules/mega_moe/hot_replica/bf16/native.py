@@ -22,9 +22,9 @@ from pathlib import Path
 import sys
 from types import ModuleType
 
-from hyper_multicore._loader import query_npu_arch, validate_native_compatibility
+from hyper_multicore.runtime import query_npu_arch, validate_native_compatibility
 from hyper_multicore._capability_replica import HOT_REPLICA_BF16_TARGETS
-from hyper_multicore._native_manifest import SHMEM_DEPENDENCIES, select_shmem_backend
+from hyper_multicore.shmem.runtime import SHMEM_DEPENDENCIES, select_shmem_backend
 
 from ..planner.receive import load_replica_planner
 

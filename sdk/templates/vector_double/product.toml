@@ -1,3 +1,0 @@
-wrapper = "vector_double"
-symbols = ["vector_double"]
-schemas = ["sdk_vector_double"]

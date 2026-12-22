@@ -25,6 +25,26 @@ ROOT = Path(__file__).absolute().parents[1]
 PRODUCT_ROOTS = (ROOT / "sdk", ROOT / "sdk/adapters", *sorted((ROOT / "operators").glob("*/python")))
 
 
+def _check_component_boundary(path, node, failures):
+    """Components may use their own private modules but not private runtime imports."""
+    if not isinstance(node, (ast.Import, ast.ImportFrom)):
+        return
+    modules = ([node.module or ""] if isinstance(node, ast.ImportFrom) else [item.name for item in node.names])
+    for module in modules:
+        parts = module.split(".")
+        if parts[0] == "hmc_sdk":
+            failures.append(f"Development SDK imported at runtime: {path}:{node.lineno}")
+        if parts[0] != "hyper_multicore":
+            continue
+        private = any(part.startswith("_") for part in parts[1:])
+        if isinstance(node, ast.ImportFrom):
+            private |= any(alias.name.startswith("_") for alias in node.names)
+        if private:
+            local = ROOT.joinpath(*path.relative_to(ROOT).parts[:3], *parts[1:])
+            if not local.with_suffix(".py").is_file() and not (local / "__init__.py").is_file():
+                failures.append(f"Private runtime dependency: {path}:{node.lineno}: {module}")
+
+
 def _check_imports(path: Path, node: ast.AST, failures: list[str]) -> None:
     """Resolve local modules in both the product and its private SDK package."""
     imports = ([node.module or ""] if isinstance(node, ast.ImportFrom)
@@ -96,7 +116,11 @@ def main() -> None:
         if path.suffix == ".py":
             checked += 1
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            relative = path.relative_to(ROOT).parts
+            component = relative[0] == "operators" and relative[2:3] == ("python",)
             for node in ast.walk(tree):
+                if component:
+                    _check_component_boundary(path, node, failures)
                 _check_imports(path, node, failures)
             _check_launcher(path, tree, failures)
             _check_dynamic_imports(path, tree, failures)

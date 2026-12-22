@@ -34,6 +34,30 @@ def _read(path):
         return tomllib.load(stream)
 
 
+def bind_runtime(root: Path, declarations: Iterable[dict]) -> None:
+    """Embed local worker bindings in the same runtime module for full and selected wheels."""
+    template = root / "runtime.py"
+    source = template.read_text(encoding="utf-8")
+    if source.count("_TASKS = None") != 1:
+        raise ValueError("Expected a fresh runtime template")
+    index = runpy.run_path(str(Path(__file__).resolve().parents[1] / "_wire.py"))["task_index"]
+    tasks = index(program for item in declarations for program in item["programs"])
+    template.write_text(source.replace("_TASKS = None", f"_TASKS = {tasks!r}"), encoding="utf-8")
+
+
+def recipe(name: str) -> dict:
+    """Support an inline native section or a separate build recipe, never both."""
+    root = OPERATORS / name
+    inline = _read(root / "component.toml").get("native")
+    separate = root / "product.toml"
+    if (inline is not None) == separate.is_file():
+        raise ValueError(f"Declare exactly one of [native] and product.toml for {name}")
+    result = inline if inline is not None else _read(separate)
+    if not isinstance(result, dict) or not {"wrapper", "symbols", "schemas"} <= result.keys():
+        raise ValueError(f"Invalid native declaration for {name}")
+    return result
+
+
 def requirements(declaration: dict, targets: Iterable[str]) -> set[str]:
     """Return the provider names needed by this component on the requested targets."""
     active = set(targets)
@@ -59,7 +83,7 @@ class Product:
     @property
     def recipes(self) -> dict[str, dict]:
         """Read component-owned native build options."""
-        return {name: _read(OPERATORS / name / "product.toml") for name in self.components}
+        return {name: recipe(name) for name in self.components}
 
     def requirements(self, targets: Iterable[str]) -> set[str]:
         """Include requirements only from programs in the active target closure."""
@@ -72,10 +96,10 @@ class Product:
 
     def hooks(self, phase: str) -> Iterator[Callable]:
         """Load explicitly declared, trusted build inputs only in the build process."""
-        for name, recipe in self.recipes.items():
-            if "build_hook" in recipe:
+        for name, options in self.recipes.items():
+            if "build_hook" in options:
                 root = OPERATORS / name
-                path = root / recipe["build_hook"]
+                path = root / options["build_hook"]
                 if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or path.suffix != ".py":
                     raise ValueError(f"Invalid build hook: {path}")
                 callback = runpy.run_path(str(path)).get(phase)
@@ -127,7 +151,7 @@ def select(value: str | None) -> Product:
     if value is None or value == ",".join(sorted(FULL.components)):
         return FULL
     names = tuple(selection(value).split(","))
-    fragments = [_read(OPERATORS / name / "product.toml").get("wheel_label", name) for name in names]
+    fragments = [recipe(name).get("wheel_label", name) for name in names]
     labels = [re.sub("_+", ".", fragment).strip(".").lower() for fragment in fragments]
     if not all(labels):
         raise ValueError("Empty component wheel label")

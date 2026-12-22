@@ -19,8 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from hyper_multicore.scheduler._core.graph import TilePartition
-from hyper_multicore.scheduler._core.writer import PlanWriter
+from hyper_multicore.runtime import PlanWriter, TilePartition, task_binding
 from hyper_multicore.scheduler.config import (
     ATOMIC_ADD_VALUE_LEN,
     MIN_EVENT_CAPACITY,
@@ -132,7 +131,6 @@ class _ForwardFill:
         """Emit one stage using the shared tile partition."""
         count = op.task_num
         layout = build_event_layout(count)
-        core = TaskAiCoreType.TASK_AICORE_VECTOR
         norm = range(layout.norm_base, layout.norm_base + count)
         projection = range(layout.projection_base, layout.projection_base + count)
         mix = range(layout.input_mix_base, layout.input_mix_base + count)
@@ -143,7 +141,6 @@ class _ForwardFill:
                      for i in range(count))
             signals = norm
         elif self.stage == TaskType.TASK_MHC_PROJECTION:
-            core = TaskAiCoreType.TASK_AICORE_CUBE
             waits, signals = norm, projection
         elif self.stage == TaskType.TASK_MHC_INPUT_MIX:
             waits, signals = norm, mix
@@ -153,7 +150,7 @@ class _ForwardFill:
             waits, signals = mix, layout.final
         else:
             raise ValueError(f"Unexpected forward stage {self.stage}")
-        writer.emit(core, self.stage, count, op.split_value, waits=waits, signals=signals)
+        writer.emit(*task_binding("HyperMegaMhc", self.stage.name), count, op.split_value, waits=waits, signals=signals)
         if self.stage == TaskType.TASK_RMS_NORM:
             _order_waves(writer, count, self.wave_size)
 

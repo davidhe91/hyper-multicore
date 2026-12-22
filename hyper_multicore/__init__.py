@@ -14,6 +14,7 @@
 # ============================================================================
 """Expose the full product from a source checkout without importing the build SDK."""
 
+from functools import lru_cache
 from pathlib import Path
 
 _root = Path(__file__).resolve().parents[1]
@@ -21,3 +22,21 @@ __path__.extend(str(_root / name) for name in ("sdk", "sdk/adapters"))
 __path__.extend(str(_root / "operators" / name / "python") for name in ("mega_gate", "mega_mhc", "mega_moe"))
 
 from .api import __all__, __getattr__  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+@lru_cache(maxsize=1)
+def _task_index():
+    """Read developer declarations only in a source checkout. Wheels embed the same index."""
+    # Delay the source-only parser until a registered graph is requested.
+    try:
+        import tomllib  # pylint: disable=import-outside-toplevel
+    except ModuleNotFoundError:
+        import tomli as tomllib  # pylint: disable=import-outside-toplevel
+    from ._wire import task_index  # pylint: disable=import-outside-toplevel
+
+    tasks = {}
+    for directory in map(Path, __path__):
+        if directory.name == "python":
+            with (directory.parent / "component.toml").open("rb") as stream:
+                tasks.update(task_index(tomllib.load(stream)["programs"]))
+    return tasks

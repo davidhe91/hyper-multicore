@@ -6,13 +6,15 @@ targets = ["arch22", "arch35"]
 requires = []
 exports = [{public_name="vector_double", module="torch.vector_double", symbol="vector_double"}]
 
+[native]
+wrapper = "vector_double"
+symbols = ["vector_double"]
+schemas = ["sdk_vector_double"]
+
 [sources]
-python = [
-    "__init__.py", "_loader.py", "_native_manifest.py", "_core_spec.py", "diagnostics", "scheduler",
-    "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/_checks.py", "torch/vector_double.py",
-]
+python = ["torch/vector_double.py"]
 torch = ["torch/csrc/vector_double.cpp"]
-include_dirs = ["ops/runtime", "torch/csrc", "ops/sdk_vector_double"]
+include_dirs = ["ops/sdk_vector_double"]
 
 [[programs]]
 entry = "forward"

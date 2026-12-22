@@ -17,7 +17,7 @@
 import torch
 
 from hyper_multicore.diagnostics import MegaKernelDiagnostics
-from hyper_multicore.torch._registration import _load_native
+from hyper_multicore.runtime import load_native as _load_native
 
 
 def _mega_gate_route(

@@ -47,7 +47,7 @@ PY
 | 文件或目录 | 由算子作者维护的内容 |
 | --- | --- |
 | `component.toml` | 组件、目标架构、公开符号、依赖、程序入口、端口、Host 与 Device 源文件。单独列出的头文件用 `sources.headers`，运行时资源用顶层 `runtime_files`（相对 `python/`） |
-| `product.toml` | `wrapper` 指向 `python/torch` 下的模块，`symbols` 提供绑定，`schemas` 用于装载检查。可用 `required_files` 声明运行时必需文件 |
+| `component.toml` 的 `[native]` | `wrapper` 指向 `python/torch` 下的模块，`symbols` 提供绑定，`schemas` 用于装载检查。可用 `required_files` 声明运行时必需文件 |
 | `native/<kernel>/op_host` | Schema、shape 推导、tiling、ACLNN API 和参数校验。清单中使用 `ops/<kernel>/op_host` |
 | `native/<kernel>/op_kernel` | Device 入口、worker 与自定义原语。清单中使用 `ops/<kernel>/op_kernel` |
 | `torch/csrc`、`python/torch` | 组件自己的 Torch Schema、实现和调用包装。SDK 提供装载器及公共 C++ 适配头 |
@@ -85,7 +85,11 @@ protocol = "shmem"
 自有原语放在本工程的 `native/` 下，通过 `sources.headers` 或 `sources.include_dirs` 纳入构建，
 无需给 SDK 添加 provider 或修改公共枚举。每个请求的架构至少需要一个可用程序。
 
-普通项目只需声明源文件和绑定。需要定制组装时，可在 `product.toml` 加入可选项。
+新建项目把绑定放进 `component.toml` 的 `[native]` 表。`sources.python` 只列组件自有文件。
+SDK 将公共装载器、调度器、诊断和 Torch 桥接文件纳入构建指纹，按声明选择通信运行时。
+复杂组件也可将整张表移到同目录的 `product.toml`，文件内直接写字段，不写 `[native]` 表头。
+两种声明只能选一种。使用单独的构建文件时还需在 `sources.python` 中显式列出所需运行模块。
+以下字段都可选。
 
 ```toml
 build_hook = "native_build.py"
@@ -100,6 +104,59 @@ required_sources = ["my_kernel/op_kernel/private.h"]
 - 构建脚本和 CMake 会在构建机上执行，只选可信组件。构建脚本进入指纹，部署 wheel 不携带这些脚本。
   组件短名、公开导出、Torch 包装符号、Schema、制品键和运行时资源路径必须唯一。命名空间可不同。
   旧版全局任务常量由各组件的 `_wire_*.inc` 提供，新程序用下文的局部编号和 `bind_dispatch`。
+
+## 双卡训练算子
+
+[peer_linear](examples/peer_linear) 是可复制到自有仓库的完整工程。两张卡各自持有权重，
+每张卡计算 `(peer_x @ weight + 1)²`。每个 rank 输入为 0 至 64 行、每行 16 个 FP16 元素，
+本地权重为 16×16 FP16 矩阵。两端行数可以不同，输出为对端行数的 FP32 矩阵。
+
+1. 在 [component.toml](examples/peer_linear/component.toml) 中声明一个混合核和三个局部任务。
+   Host 用 `hyper_multicore.runtime.task_binding(host_entry, name)` 取出核类型与任务编号，
+   按块用 `PlanWriter` 编排生产者和消费者。计算顺序、拆分规则和重算条件由算子决定。
+2. 每个混合块中，一个 Cube 调用公共 `HmcSdk::MatmulTile16`，两个 Vector 等待块内完成信号，
+   各处理八行。乘法输入是两个连续的 16×16 FP16 块，第二块为转置权重。设备把 FP32 投影写入独立区域，
+   再调用算子自己的激活原语。编译器按程序生成 `<host_entry>_dispatch.h`，任务名和编号无需写入 SDK 枚举。
+3. [Python 绑定](examples/peer_linear/python/torch/peer_linear.py) 按两端协商的方向使用 SHMEM Put 或 Get。
+   调用方在初始化两卡进程组后执行 `shmem.acquire()`，分配一块 `shmem.empty(64, 16, dtype=torch.float16)`，
+   以 `mailbox=` 传入。使用同一条流，所有 rank 以相同顺序执行前反向。最后同步、释放缓冲并调用 `shmem.release()`。
+4. 最多一块时保存投影，多块时反向重新执行 Cube 投影和 Vector 导数任务。
+   输入与权重梯度的矩阵乘由 PyTorch 执行，输入梯度通过 SHMEM 返回原 rank。通信在混合核之外。
+   `observe` 供示例验证读取投影、激活和两个梯度。计时用 NPU Event，包含该阶段的提交与同步开销。
+
+在已配置 CANN 的开发环境中，复制工程并构建。以下命令以 Atlas A3 系列为例，Ascend 950 使用 `ascend950`。
+工作路径须尚不存在。开发环境安装本目录的 SDK，运行环境仅安装生成的 wheel 及平台依赖。
+
+```bash
+cp -a /path/to/sdk/examples/peer_linear ./peer_linear
+hmc-sdk native --component ./peer_linear --workdir ./build-peer --soc-list ascend910_93
+```
+
+把 `build-peer/dist/*.whl` 和 `peer_linear/verify.py` 复制到干净的运行目录。分配两张卡并执行：
+
+```bash
+python -m pip install ./hyper_multicore-*.whl
+source "$(command -v hyper_multicore_set_env.bash)"
+python -m torch.distributed.run --standalone --nproc-per-node=2 verify.py ./dumps
+```
+
+验证脚本用 CPU 自动微分独立生成参考，比较输出和两个梯度，并在第二次前向复用通信区后检查旧上下文。
+它还检查空输入、非整块、互不相同的行数、通信方向与反向参与者不一致、非法形状及最后的引用计数。
+省略最后一个参数可跳过落盘。两卡样例不涵盖跨机时延或大型模型吞吐。
+
+## 公开接口与版本
+
+`sdk_api = "1"` 对应 `hmc_sdk.SDK_API_VERSION`。构建前拒绝未知主版本。
+同一主版本下，保留文档所列调用形式、参数含义、默认值和完成事件的责任归属。新增能力使用显式选择，
+缺省路径保持原行为。破坏性变更需要新的主版本和迁移说明。组件自己的 `version` 和任务版本单独维护。
+
+- 开发期使用 `hmc_sdk` 的公开导出和本文列出的命令。部署期通过 `hyper_multicore.runtime`
+  访问装载器、设备规格、任务绑定及 `PlanWriter`。通信从 `hyper_multicore.shmem` 引入，
+  需要管理进程级租约或传输选项时使用 `hyper_multicore.shmem.runtime`。
+- 只在同一程序、目标和任务表版本内复用计划。私有模块路径、生成头文件内容、内部对象布局和跨包二进制混用
+  不在兼容承诺内。完整包和选编包均从相同声明生成 Host 索引，训练时无需读取 TOML。
+- [客户端调用用例](tests/test_public_api.py) 约束已有调用和可选参数默认值。
+  发布前还需在安装态执行算子入口、Torch 注册与设备回放。程序升级时重新生成计划和设备分发表。
 
 ## 设备头文件
 
@@ -338,4 +395,14 @@ torch.testing.assert_close(x.grad, torch.full_like(x, 2.0))
 ```bash
 bash sdk/tests/verify_native.sh ascend910_93 /tmp/sdk-example
 bash sdk/tests/verify_native.sh ascend910_93 /tmp/sdk-experts ./operators/mega_moe
+```
+
+### 双卡隔离验收
+
+只导出 `sdk/` 即可运行。脚本从已安装的只读开发包构建外部工程，核对编译前后的文件摘要，
+再从另一个虚拟环境验证输出包只含样例内核，运行上述双卡测试。需要提前分配两张卡。
+从主仓执行时也可设置 `NPU_RUN="$PWD/tests/common/npu_run.py"`，只在运行设备用例时申请两张空闲卡。
+
+```bash
+bash sdk/tests/verify_training.sh ascend910_93 /tmp/hmc-peer-check
 ```

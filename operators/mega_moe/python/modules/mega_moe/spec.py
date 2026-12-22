@@ -25,8 +25,8 @@ from typing import TYPE_CHECKING, Any, Literal
 import torch
 import torch.distributed as dist
 
-from hyper_multicore._core_spec import get_device_core_spec
-from hyper_multicore._loader import query_npu_arch
+from hyper_multicore.runtime import get_device_core_spec
+from hyper_multicore.runtime import query_npu_arch
 from hyper_multicore.modules.mega_moe.topology import handshake_slots, routed_event_count
 from hyper_multicore.scheduler.config import ATOMIC_ADD_VALUE_LEN, EVENT_INVALID_ID, align_event_capacity
 from .numerics import SiTUGLUParameters, SwiGLUParameters

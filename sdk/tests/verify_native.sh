@@ -22,6 +22,15 @@ python -m venv --system-site-packages compiler
 python -m venv --system-site-packages runtime
 compiler/bin/python -m pip wheel --no-index --no-build-isolation --no-deps -w wheels ./sdk-src
 compiler/bin/python -m pip install --no-index --no-deps --force-reinstall wheels/*.whl
+site=$(compiler/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+installed=("$site/hmc_sdk" "$site/hmc_sdk_native")
+# Use only the installed development wheel and ensure it remains byte-identical.
+digest_sdk() {
+    find "${installed[@]}" -type f -print0 | sort -z | xargs -0 sha256sum
+}
+digest_sdk > "$root/sdk.before"
+trap 'chmod -R u+w "${installed[@]}"' EXIT
+chmod -R a-w "${installed[@]}"
 mkdir client
 cd client
 if [[ $# -eq 0 ]]; then
@@ -32,6 +41,8 @@ if [[ -n "${DEPS:-}" ]]; then
     args+=(--deps "$DEPS")
 fi
 ../compiler/bin/hmc-sdk native "${args[@]}" --workdir "$root/build" --soc-list "$soc" --jobs "${JOBS:-24}"
+digest_sdk > "$root/sdk.after"
+cmp "$root/sdk.before" "$root/sdk.after"
 cd "$root"
 runtime/bin/python -m pip install --no-index --no-deps --force-reinstall build/dist/*.whl
 source runtime/bin/activate

@@ -26,8 +26,8 @@ import torch
 from hyper_multicore import shmem
 from hyper_multicore.modules.mega_moe.route import _upload_route_tensor
 from hyper_multicore.scheduler.config import RuntimeConfigC
-from hyper_multicore.shmem._api import _put_sdma
-from hyper_multicore.shmem._comm.streams import PeerStreamBatch
+from hyper_multicore.shmem.runtime import put_sdma as _put_sdma
+from hyper_multicore.shmem.runtime import PeerStreamBatch
 
 _LINE_WORDS = 16
 _LAUNCH_MAGIC = 0x4D4F4F4E45505752

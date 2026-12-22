@@ -30,8 +30,9 @@ from typing import Any
 
 import torch
 
-from hyper_multicore import _collective, shmem
-from hyper_multicore.shmem import _lifecycle
+from hyper_multicore import shmem
+from hyper_multicore.shmem.runtime import collective as _collective
+from hyper_multicore.shmem import runtime as comm
 
 from hyper_multicore.modules.mega_moe.workspace import agree_symmetric_teardown
 
@@ -164,8 +165,8 @@ class SharedExpertPool:
         del spec, receive_capacity
         tensors, specs = self._allocations(dtype)
         return tuple(
-            _lifecycle._AllocationReplacement(  # pylint: disable=protected-access
-                tensor, _lifecycle._AllocationSpec(shape, tensor_dtype, 512)  # pylint: disable=protected-access
+            comm.AllocationReplacement(
+                tensor, comm.AllocationSpec(shape, tensor_dtype, 512)
             )
             for tensor, (shape, tensor_dtype) in zip(tensors, specs)
         )

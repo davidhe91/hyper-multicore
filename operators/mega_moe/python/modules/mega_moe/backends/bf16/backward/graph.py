@@ -14,7 +14,7 @@
 # ============================================================================
 """MoE-FFN backward compute graph."""
 
-from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
+from hyper_multicore.runtime import DEFAULT_CORE_SPEC
 from hyper_multicore.modules.mega_moe.backends.bf16.activation import build_activation_node
 from hyper_multicore.modules.mega_moe.numerics import SiTUGLUParameters, SwiGLUParameters
 from hyper_multicore.modules.mega_moe.probability import declare_probability_dataflow

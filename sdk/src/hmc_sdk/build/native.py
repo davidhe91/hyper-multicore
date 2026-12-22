@@ -66,8 +66,8 @@ def _components(projects):
         name = manifest["name"]
         if not name.isidentifier() or not name.isascii() or name in components:
             raise ValueError(f"Invalid or duplicate component name: {name}")
-        if not (project / "product.toml").is_file():
-            raise ValueError(f"Missing product.toml in {project}")
+        if ("native" in manifest) == (project / "product.toml").is_file():
+            raise ValueError(f"Declare exactly one of [native] and product.toml in {project}")
         components[name] = project
     if not components:
         raise ValueError("At least one component is required")

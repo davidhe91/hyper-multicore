@@ -10,5 +10,8 @@ graft scheduler
 graft shmem
 graft tasks
 graft tools
-global-exclude *.py[cod] *.so
 graft templates
+include CMakeLists.txt
+graft examples
+graft tests
+global-exclude *.py[cod] *.so *.o *.whl *.pt

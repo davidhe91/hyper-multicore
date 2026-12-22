@@ -26,11 +26,12 @@ from typing import Any
 
 import torch
 
-from hyper_multicore import _collective, shmem
+from hyper_multicore import shmem
+from hyper_multicore.shmem.runtime import collective as _collective
 from hyper_multicore.modules.mega_moe.rank_plan import event_workspace_bytes
 from hyper_multicore.scheduler.config import MIN_EVENT_CAPACITY
-from hyper_multicore.shmem import _lifecycle
-from hyper_multicore.shmem._lifecycle import _AllocationSpec
+from hyper_multicore.shmem import runtime as comm
+from hyper_multicore.shmem.runtime import AllocationSpec
 
 from .probability import PROBABILITY_PLANES, ProbabilityPlane
 from .spec import MegaMoeSpec, _resolve_receive_capacity, expert_event_layout, token_wave_tile_capacity
@@ -78,12 +79,12 @@ def _pull_source_rows(routed_slots: int, top_k: int, dtype: torch.dtype, *, inde
     return (groups + per_row - 1) // per_row
 
 
-def _push_receive_spec(rows: int, hidden_size: int, dtype: torch.dtype, *, mxfp8: bool) -> _AllocationSpec:
+def _push_receive_spec(rows: int, hidden_size: int, dtype: torch.dtype, *, mxfp8: bool) -> AllocationSpec:
     """Keep the MX data plane followed by one scale byte per 32 elements."""
     if mxfp8:
         elements = rows * hidden_size
-        return _AllocationSpec((elements + elements // 32,), torch.uint8, _WORKSPACE_ALIGNMENT)
-    return _AllocationSpec((rows, hidden_size), dtype, _WORKSPACE_ALIGNMENT)
+        return AllocationSpec((elements + elements // 32,), torch.uint8, _WORKSPACE_ALIGNMENT)
+    return AllocationSpec((rows, hidden_size), dtype, _WORKSPACE_ALIGNMENT)
 
 
 def _workspace_allocation_specs(
@@ -104,12 +105,12 @@ def _workspace_allocation_specs(
     dispatch_dtypes: tuple[str, str] = ("bf16", "bf16"),
     replay_dtype: str | None = None,
     compute_split: int | None = None,
-) -> tuple[tuple[str, _AllocationSpec], ...]:
+) -> tuple[tuple[str, AllocationSpec], ...]:
     """Return the single ordered physical Allocation description for a workspace."""
     if dispatch_mode == "pull":
         rows = _pull_source_rows(routed_slots, top_k, dtype, indexed=fuse_token_permute,
                                  packed_scales=ep_size > 1 and "mxfp8" in dispatch_dtypes)
-        data = ("source_buffer", _AllocationSpec((rows, hidden_size), dtype, _WORKSPACE_ALIGNMENT))
+        data = ("source_buffer", AllocationSpec((rows, hidden_size), dtype, _WORKSPACE_ALIGNMENT))
     else:
         # X and dY share one Push destination. Either BF16 transfer needs the full plane.
         compact = dispatch_dtypes == ("mxfp8", "mxfp8")
@@ -126,20 +127,20 @@ def _workspace_allocation_specs(
         route_bytes = ep_size * lines_per_peer * 64
     allocations = (
         data,
-        ("routed_buffer", _AllocationSpec((routed_slots, hidden_size), dtype, _WORKSPACE_ALIGNMENT)),
-        ("forward_event_counters", _AllocationSpec((event_bytes + route_bytes,), torch.uint8, _WORKSPACE_ALIGNMENT)),
-        ("backward_event_counters", _AllocationSpec((event_bytes,), torch.uint8, _WORKSPACE_ALIGNMENT)),
+        ("routed_buffer", AllocationSpec((routed_slots, hidden_size), dtype, _WORKSPACE_ALIGNMENT)),
+        ("forward_event_counters", AllocationSpec((event_bytes + route_bytes,), torch.uint8, _WORKSPACE_ALIGNMENT)),
+        ("backward_event_counters", AllocationSpec((event_bytes,), torch.uint8, _WORKSPACE_ALIGNMENT)),
     )
     if fuse_token_permute:
         if dispatch_mode == "pull":
             _, index_words = indexed_route_words(routed_slots, ep_size)
-            allocations += (("dispatch_indices", _AllocationSpec((index_words,), torch.int32, _WORKSPACE_ALIGNMENT)),)
+            allocations += (("dispatch_indices", AllocationSpec((index_words,), torch.int32, _WORKSPACE_ALIGNMENT)),)
         elif replay_dtype is not None:
             replay = _push_receive_spec(receive_capacity, hidden_size, dtype, mxfp8=replay_dtype == "mxfp8")
             allocations += (("input_replay_buffer", replay),)
     if apply_probs_before_fc2:
         # Cover every lossless destination before expert placement changes rows.
-        allocations += (("probability_workspace", _AllocationSpec(
+        allocations += (("probability_workspace", AllocationSpec(
             (PROBABILITY_PLANES, ep_size * routed_slots), torch.float32, _WORKSPACE_ALIGNMENT)),)
     return allocations
 
@@ -325,12 +326,12 @@ class MegaMoeWorkspace:
         spec: MegaMoeSpec,
         dtype: torch.dtype,
         receive_capacity: int,
-    ) -> tuple[_lifecycle._AllocationReplacement, ...]:  # pylint: disable=protected-access
+    ) -> tuple[comm.AllocationReplacement, ...]:
         """Project materialized symmetric fields into ordered restart replacements."""
         if self.completion_event is None:
             return ()
         targets = self._allocation_specs(spec, dtype, receive_capacity)
-        replacement = _lifecycle._AllocationReplacement  # pylint: disable=protected-access
+        replacement = comm.AllocationReplacement
         return tuple(replacement(getattr(self, field_name), target) for field_name, target in targets)
 
     def validate_restart_allocations(
@@ -338,7 +339,7 @@ class MegaMoeWorkspace:
         spec: MegaMoeSpec,
         dtype: torch.dtype,
         current_capacity: int,
-        replacements: tuple[_lifecycle._AllocationReplacement, ...],  # pylint: disable=protected-access
+        replacements: tuple[comm.AllocationReplacement, ...],
     ) -> bool:
         """Validate the read-only workspace state captured for restart preflight."""
         if self.in_use:

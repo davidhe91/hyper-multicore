@@ -1013,13 +1013,23 @@ time.sleep(30)
             VENDOR.prepare(self.root, self.root / "native", "arch22", sdk, request)
             hit = json.loads(request.read_text(encoding="utf-8"))
             self.assertTrue(hit["reused"])
+            # Each build has a fresh staging area. An existing copy would mask a false hit.
+            def reused(stage: str) -> bool:
+                """Check reuse in an isolated build directory."""
+                probe = self.root / stage / "request.json"
+                probe.parent.mkdir()
+                VENDOR.prepare(self.root, self.root / "native", "arch22", sdk, probe)
+                return json.loads(probe.read_text(encoding="utf-8"))["reused"]
+
             write(header, "changed")
-            VENDOR.prepare(self.root, self.root / "native", "arch22", sdk, request)
-            self.assertFalse(json.loads(request.read_text(encoding="utf-8"))["reused"])
+            self.assertFalse(reused("header-change"))
             write(header, "original")
+            declaration = write(self.root / "operators/probe/component.toml", "local_id = 42")
+            self.assertFalse(reused("contract-change"))
+            declaration.unlink()
+            self.assertTrue(reused("restored"))
             write(Path(hit["directory"]) / "vendor/kernel.o", "corrupted")
-            VENDOR.prepare(self.root, self.root / "native", "arch22", sdk, request)
-            self.assertFalse(json.loads(request.read_text(encoding="utf-8"))["reused"])
+            self.assertFalse(reused("damaged"))
 
     @contextmanager
     def staged_build(self) -> Iterator[tuple[SimpleNamespace, WORKSPACE.BuildOutputs]]:

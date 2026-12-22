@@ -21,7 +21,7 @@ from typing import Any
 
 import torch
 
-from hyper_multicore._core_spec import get_device_core_spec
+from hyper_multicore.runtime import get_device_core_spec
 from hyper_multicore.modules.mega_mhc_grad.common import MegaMhcGradCache
 from hyper_multicore.modules.mega_mhc_grad.function import hyper_mega_mhc_grad
 from hyper_multicore.torch import ops as multicore_ops

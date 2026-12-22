@@ -16,7 +16,7 @@
 
 import ctypes
 
-from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
+from hyper_multicore.runtime import DEFAULT_CORE_SPEC
 
 
 def _expand_gmm_string(csv: str, repeat: int = DEFAULT_CORE_SPEC.num_cube_cores) -> bytes:

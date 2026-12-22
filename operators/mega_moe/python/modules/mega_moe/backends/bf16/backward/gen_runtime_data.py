@@ -38,7 +38,7 @@ import os
 
 from hyper_multicore.modules.mega_moe.backends.bf16.activation import prepare_activation_tiling
 from hyper_multicore.modules.mega_moe.numerics import SiTUGLUParameters, SwiGLUParameters
-from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
+from hyper_multicore.runtime import DEFAULT_CORE_SPEC
 from hyper_multicore.modules.mega_moe.backends.bf16.backward.graph import (
     build_backward_graph,
 )

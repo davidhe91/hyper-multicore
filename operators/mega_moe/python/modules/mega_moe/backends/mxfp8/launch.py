@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from hyper_multicore._device import device_ub_bytes
-from hyper_multicore.torch.ops import _load_native
+from hyper_multicore.runtime import device_ub_bytes
+from hyper_multicore.runtime import load_native as _load_native
 
 from ...spec import MegaMoeSpec
 from .launch_contract import ROUTE_ABORT_VERSION, MxLaunchDescriptor, MxRowPlan, serialize_mx_launch_metadata

@@ -1,11 +1,22 @@
 # Copyright 2026 Huawei Technologies Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Exercise the exported native frontend without framework imports or a CANN installation."""
 
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 
@@ -40,7 +51,7 @@ def test_user_component_closure(tmp_path, comm):
     component, = plan["components"]
     hashes = dict(component["file_hashes"])
     assert "torch/csrc/cached_op_api.h" in hashes
-    assert "recipes/vector_double/product.toml" in hashes
+    assert "recipes/vector_double/component.toml" in hashes
     for filename in ("shmem/__init__.py", "shmem/_lifecycle.py", "shmem/_comm/options.py", "_automatic.py"):
         assert (filename in hashes) is comm
     assert not any("mega_moe" in name for name in hashes)
@@ -61,13 +72,14 @@ def test_native_headers_and_recipe_change_identity(tmp_path):
     before = _plan(root, tmp_path / "before")
     (path / "native/params.h").write_text("// v2")
     changed = _plan(root, tmp_path / "changed")
-    recipe = path / "product.toml"
-    recipe.write_text(recipe.read_text() + '\nrequired_files = ["torch/vector_double.py"]\n')
+    recipe = path / "component.toml"
+    recipe.write_text(recipe.read_text().replace("[native]", '[native]\nrequired_files = ["torch/vector_double.py"]'))
     after = _plan(root, tmp_path / "after")
     assert len({p["fingerprint"] for p in (before, changed, after)}) == 3
 
 
 def test_no_overwrite_or_implicit_project_discovery(tmp_path):
+    """The caller chooses a fresh destination and each component explicitly."""
     project = tmp_path / "project"
     initialize(project)
     with pytest.raises(FileExistsError):
@@ -110,7 +122,7 @@ def test_native_translation_units_and_runtime_resources(tmp_path):
     project = tmp_path / "project"
     initialize(project)
     manifest = project / "component.toml"
-    text = manifest.read_text().replace(', "ops/sdk_vector_double"]', ']')
+    text = manifest.read_text().replace('["ops/sdk_vector_double"]', '[]')
     manifest.write_text(text.replace("requires = []", 'requires = []\nruntime_files = ["params.json"]'))
     (project / "python/params.json").write_bytes(b'{"factor":2}')
     root = tmp_path / "clean"
@@ -121,3 +133,18 @@ def test_native_translation_units_and_runtime_resources(tmp_path):
     assert "ops/sdk_vector_double/op_kernel/sdk_vector_double.cpp" in inputs
     assert "ops/sdk_vector_double/op_host/sdk_vector_double_tiling.cpp" in inputs
     assert inputs["params.json"] == hashlib.sha256(b'{"factor":2}').hexdigest()
+
+
+def test_distinct_recipe_owners(tmp_path):
+    """Reject both conflicting declarations and an absent recipe before staging."""
+    project = tmp_path / "operator"
+    initialize(project)
+    product = project / "product.toml"
+    product.write_text('wrapper = "another"')
+    with pytest.raises(ValueError, match="exactly one"):
+        stage([project], tmp_path / "ambiguous")
+    product.unlink()
+    manifest = project / "component.toml"
+    manifest.write_text(manifest.read_text().replace("[native]", "[other]"))
+    with pytest.raises(ValueError, match="exactly one"):
+        stage([project], tmp_path / "missing")

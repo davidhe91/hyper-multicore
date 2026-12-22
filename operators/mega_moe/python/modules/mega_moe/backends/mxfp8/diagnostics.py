@@ -24,7 +24,7 @@ from typing import Any, Callable, Sequence
 
 from hyper_multicore.diagnostics.api import prepare_mega_kernel_diagnostics
 from hyper_multicore.diagnostics.common.graph import operator_stage_name
-from hyper_multicore.diagnostics.common.session import _get_active_session
+from hyper_multicore.runtime import active_session as _get_active_session
 
 from .launch_contract import MAX_GRAPH_BUFFERS, RUNTIME_INPUT_COUNT
 from .token_wave import read_token_wave_packets, token_wave_profile_records, uses_wave_input_replay

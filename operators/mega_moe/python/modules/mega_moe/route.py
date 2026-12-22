@@ -28,8 +28,8 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-from hyper_multicore._device import device_ub_bytes
-from hyper_multicore._loader import load_torch_npu
+from hyper_multicore.runtime import device_ub_bytes
+from hyper_multicore.runtime import load_torch_npu
 from hyper_multicore.torch import ops as multicore_ops
 
 from .heap_manager import _HeapCapacityError

@@ -20,10 +20,10 @@ revise_gmm_task_queue_bwd  — Backward GMM1/GMM4 expert interleave in cube_task
 """
 from __future__ import annotations
 
-from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
+from hyper_multicore.runtime import DEFAULT_CORE_SPEC
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
 from hyper_multicore.scheduler.config import RuntimeConfigC
-from hyper_multicore.shmem._comm.peers import rank_order
+from hyper_multicore.shmem.runtime import rank_order
 
 
 def revise_task_queue(cfg: RuntimeConfigC, tsv: TaskSplitValue,

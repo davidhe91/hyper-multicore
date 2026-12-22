@@ -28,7 +28,7 @@ import torch
 import torch.distributed as dist
 
 from hyper_multicore import shmem
-from hyper_multicore.shmem._transport import requested_transport
+from hyper_multicore.shmem.runtime import requested_transport
 from hyper_multicore.modules.mega_moe.numerics import (
     MegaMoeNumericsOptions, SiTUGLUParameters, SwiGLUParameters, validate_mxfp8_activation,
 )

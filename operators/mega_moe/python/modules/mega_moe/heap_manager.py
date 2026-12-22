@@ -27,9 +27,10 @@ from typing import Any, NoReturn, Protocol
 
 import torch
 
-from hyper_multicore import _collective, shmem
-from hyper_multicore.shmem import _lifecycle
-from hyper_multicore.shmem._comm.lease import RuntimeLease
+from hyper_multicore import shmem
+from hyper_multicore.shmem.runtime import collective as _collective
+from hyper_multicore.shmem import runtime as comm
+from hyper_multicore.shmem.runtime import RuntimeLease
 
 from .spec import (
     _DEFAULT_CAPACITY_FACTOR,
@@ -49,12 +50,12 @@ class RestartableSymmetricOwner(Protocol):
 
     def describe_restart_allocations(
         self, spec: MegaMoeSpec, dtype: torch.dtype, receive_capacity: int,
-    ) -> tuple[_lifecycle._AllocationReplacement, ...]:
+    ) -> tuple[comm.AllocationReplacement, ...]:
         """Describe replacements without changing the owner."""
 
     def validate_restart_allocations(
         self, spec: MegaMoeSpec, dtype: torch.dtype, current_capacity: int,
-        replacements: tuple[_lifecycle._AllocationReplacement, ...],
+        replacements: tuple[comm.AllocationReplacement, ...],
     ) -> bool:
         """Check the frozen preflight mapping and report materialization."""
 
@@ -518,7 +519,7 @@ class _HeapManager:
         self,
         layouts: list[_WorkspaceLayout],
     ) -> tuple[
-        tuple[_lifecycle._AllocationReplacement, ...],
+        tuple[comm.AllocationReplacement, ...],
         tuple[_RestartBinding, ...],
         _RestartAgreement,
     ]:
@@ -550,7 +551,7 @@ class _HeapManager:
     def _restart_preflight(
         self,
         layouts: list[_WorkspaceLayout],
-        replacements: tuple[_lifecycle._AllocationReplacement, ...],
+        replacements: tuple[comm.AllocationReplacement, ...],
         bindings: tuple[_RestartBinding, ...],
         agreement: _RestartAgreement,
     ) -> _RestartAgreement:
@@ -579,7 +580,7 @@ class _HeapManager:
 
     def _validate_restart_result(
         self,
-        result: _lifecycle._RestartResult,
+        result: comm.RestartResult,
         bindings: tuple[_RestartBinding, ...],
         layouts: list[_WorkspaceLayout],
     ) -> None:
@@ -601,7 +602,7 @@ class _HeapManager:
 
     def _bind_restart_result(
         self,
-        result: _lifecycle._RestartResult,
+        result: comm.RestartResult,
         bindings: tuple[_RestartBinding, ...],
         layouts: list[_WorkspaceLayout],
     ) -> None:
@@ -632,13 +633,13 @@ class _HeapManager:
             ) from error
 
         try:
-            result = shmem._restart(  # pylint: disable=protected-access
+            result = comm.restart(
                 heap_size_bytes=heap_bytes,
                 replacements=replacements,
                 preflight_hook=lambda: self._restart_preflight(layouts, replacements, bindings, agreement),
             )
         except Exception:
-            if not _lifecycle._runtime_is_healthy():  # pylint: disable=protected-access
+            if not comm.is_healthy():
                 self.state = "failed"
             raise
 

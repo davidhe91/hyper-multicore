@@ -20,9 +20,8 @@ import socket
 from typing import Any
 import torch
 import torch.distributed as dist
-from hyper_multicore import _collective
-from hyper_multicore._device import device_ub_bytes
-from hyper_multicore._loader import load_torch_npu, query_npu_arch
+from hyper_multicore.shmem.runtime import collective as _collective
+from hyper_multicore.runtime import device_ub_bytes, load_torch_npu, query_npu_arch
 from . import transport as moe_transport
 from .heap_manager import _get_heap_manager, _workspace_layout
 from .hot_replica.bf16.native import load_replica_capabilities

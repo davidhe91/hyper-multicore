@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import torch
 
-from hyper_multicore._core_spec import CoreSpec
+from hyper_multicore.runtime import CoreSpec
 
 
 MHC_STREAMS = 4

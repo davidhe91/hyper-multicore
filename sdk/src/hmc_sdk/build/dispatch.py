@@ -19,7 +19,7 @@ from types import MappingProxyType
 
 from hmc_sdk.contract._fields import digest
 from hmc_sdk.contract.component import ComponentSpec
-from hmc_sdk.contract.program import ProgramHandle, TaskDef, link_program
+from hmc_sdk.contract.program import ProgramHandle, ProgramSpec, TaskDef, link_program
 from hmc_sdk.core.writer import Plan, PlanWriter, TaskSpan
 
 Lowering = Callable[[TaskDef, PlanWriter, object], TaskSpan]
@@ -76,28 +76,39 @@ class DispatchTable:
     def device_header(self, compiled: ProgramPlan) -> str:
         """Emit static calls, leaving completion publishing to the declared owner."""
         self.handle.check_compatible(compiled.handle)
-        lines = [
-            "#pragma once",
-            f"struct {self.symbol} {{",
-            "  enum class Completion { Invalid, Worker, Provider, Ordered };",
-            "  template <bool OnVector, bool LocalOnly = false, class Implementation, class Task>",
-            "  __aicore__ static inline Completion Run(unsigned id, Implementation &impl, const Task &task) {",
-            "    switch (id) {",
-        ]
-        for key, task in self.tasks.items():
-            condition = "OnVector" if task.core == "vector" else "!OnVector"
-            if task.completion != "worker":
-                condition += " && !LocalOnly"
-            lines.extend([
-                f"      case {key}u:",
-                f"        if constexpr ({condition}) {{",
-                f"          impl.{task.device_impl}(task);",
-                f"          return Completion::{task.completion.title()};",
-                "        }",
-                "        return Completion::Invalid;",
-            ])
-        lines.extend(["      default: return Completion::Invalid;", "    }", "  }", "};", ""])
-        return "\n".join(lines)
+        return _device_header(self.symbol, self.tasks.values())
+
+
+def native_dispatch_header(program: ProgramSpec) -> str:
+    """Emit a scoped table for a native entry whose launch plan is compiled at run time."""
+    return _device_header(program.host_entry + "Dispatch", program.tasks)
+
+
+def _device_header(symbol: str, tasks: Iterable[TaskDef]) -> str:
+    """Generate a switch scoped to the target program and worker type."""
+    lines = [
+        "#pragma once",
+        f"struct {symbol} {{",
+        "  enum class Completion { Invalid, Worker, Provider, Ordered };",
+        "  template <bool OnVector, bool LocalOnly = false, class Implementation, class Task>",
+        "  __aicore__ static inline Completion Run(unsigned id, Implementation &impl, const Task &task) {",
+        "    switch (id) {",
+    ]
+    for task in tasks:
+        key = task.local_id
+        condition = "OnVector" if task.core == "vector" else "!OnVector"
+        if task.completion != "worker":
+            condition += " && !LocalOnly"
+        lines.extend([
+            f"      case {key}u:",
+            f"        if constexpr ({condition}) {{",
+            f"          impl.{task.device_impl}(task);",
+            f"          return Completion::{task.completion.title()};",
+            "        }",
+            "        return Completion::Invalid;",
+        ])
+    lines.extend(["      default: return Completion::Invalid;", "    }", "  }", "};", ""])
+    return "\n".join(lines)
 
 
 def bind_dispatch(component: ComponentSpec, entry: str, target: str,

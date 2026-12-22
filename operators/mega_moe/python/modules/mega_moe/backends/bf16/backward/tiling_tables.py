@@ -27,7 +27,7 @@ C++ source functions:
 # pylint: disable=line-too-long
 import copy
 
-from hyper_multicore._core_spec import DEFAULT_CORE_SPEC
+from hyper_multicore.runtime import DEFAULT_CORE_SPEC
 from hyper_multicore.scheduler.config import (
     SwiGluTilingDataC,
 )

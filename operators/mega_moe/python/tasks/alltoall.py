@@ -28,7 +28,7 @@ from hyper_multicore.tasks.utils import (
     ExpertTaskState,
     advance_tsv_vector, advance_tsv_vector_only,
 )
-from hyper_multicore.shmem._comm.options import (
+from hyper_multicore.shmem.runtime import (
     ShmemTaskPartition, ShmemTransferOptions, ShmemTransferEngine, set_transfer_engine,
 )
 
