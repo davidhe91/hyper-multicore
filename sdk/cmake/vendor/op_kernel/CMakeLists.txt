@@ -19,35 +19,38 @@ string(APPEND CANN_OP_COMMON_INCLUDE
 )
 
 npu_op_kernel_library(ascendc_kernels
-    SRC_BASE ${HP_MULTICORE_SOURCE_ROOT}
+    SRC_BASE ${HP_MULTICORE_SOURCE_ROOT}/units
     TILING_LIBRARY cust_optiling
 )
 
-if(HP_WITH_COMM)
-    set(HP_PROVIDER_INCLUDES
-        -I${HP_SHMEM_SDK_ROOT}/src
-        -I${HP_SHMEM_SDK_ROOT}/include
-        -I${HP_SHMEM_SDK_ROOT}/src/device
-        -I${HP_MULTICORE_SOURCE_ROOT}/shmem
-    )
-endif()
-
-npu_op_kernel_options(ascendc_kernels ALL OPTIONS
-    -I${HP_MULTICORE_SOURCE_ROOT}
-    -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc/include
-    -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc
-    -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc/include/utils
-    -I${CANN_OP_COMMON_INCLUDE}
-    ${HP_DEVICE_INCLUDES}
-    ${HP_PROVIDER_INCLUDES}
-    -Wno-macro-redefined
-    -Wno-ignored-attributes
-)
-
 foreach(kernel IN LISTS HP_KERNEL_TYPES)
+    set(owner "${HP_OWNER_${kernel}}")
+    set(unit "${HP_MULTICORE_SOURCE_ROOT}/units/${owner}")
+    set(includes "-I${unit}")
+    foreach(path IN LISTS HP_INCLUDES_${owner})
+        list(APPEND includes "-I${unit}/${path}")
+    endforeach()
+    list(FIND HP_COMM_OWNERS "${owner}" comm_index)
+    if(NOT comm_index EQUAL -1)
+        list(APPEND includes
+            -I${HP_SHMEM_SDK_ROOT}/src
+            -I${HP_SHMEM_SDK_ROOT}/include
+            -I${HP_SHMEM_SDK_ROOT}/src/device
+            -I${unit}/shmem
+        )
+    endif()
+    npu_op_kernel_options(ascendc_kernels ${kernel} OPTIONS
+        -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc/include
+        -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc
+        -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc/include/utils
+        -I${CANN_OP_COMMON_INCLUDE}
+        ${includes}
+        -Wno-macro-redefined
+        -Wno-ignored-attributes
+    )
     npu_op_kernel_sources(ascendc_kernels
         OP_TYPE ${kernel}
-        KERNEL_DIR ./${HP_KERNEL_DIR_${kernel}}
+        KERNEL_DIR ./${owner}/${HP_KERNEL_DIR_${kernel}}
         KERNEL_FILE ${HP_KERNEL_FILE_${kernel}}
         SOC_SERIES ${ASCEND_COMPUTE_UNIT})
 endforeach()

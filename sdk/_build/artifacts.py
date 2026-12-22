@@ -281,6 +281,8 @@ def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str,
 def _validate_product(root: Path, info: dict) -> None:
     """Keep full product requirements independent of the standalone kernel inventory."""
     product = from_metadata(info)
+    if "python_requires_dist" in info and info["python_requires_dist"] != product.python_dependencies:
+        raise RuntimeError("Runtime requirements differ from the component plan")
     _validate_vendor_resources(root, info.get("soc_list"), info.get("host_arch"), product)
     if product != FULL:
         if not (root / "__init__.py").is_file():
@@ -291,19 +293,24 @@ def _validate_product(root: Path, info: dict) -> None:
             for name in recipe.get("required_files", ()):
                 if not (root / name).is_file():
                     raise RuntimeError(f"Missing selected component file: {name}")
-        expected = {}
-        for soc in info["soc_list"]:
-            expected.setdefault(SOC_ARCHITECTURES[soc], []).append(soc)
-            config = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel/config" / soc
-            actual = {p.stem for p in config.glob("*.json")} - {"binary_info_config"}
-            required = product.kernels_for(SOC_ARCHITECTURES[soc])
-            if actual != required:
-                raise RuntimeError(f"Unexpected selected operator indexes: {soc}/{sorted(actual)}")
-        communication = {arch for arch in expected if "shmem" in product.requirements([arch])}
-        if set(info.get("providers", {}).get("comm", {})) != communication:
-            raise RuntimeError("Communication backends differ from the component plan")
-        if info.get("targets") != expected:
-            raise RuntimeError("Invalid standalone package layout")
+        _validate_selected_indexes(root, info, product)
+
+
+def _validate_selected_indexes(root: Path, info: dict, product) -> None:
+    """Compare per-target operator and communication indexes with the selected plan."""
+    expected = {}
+    for soc in info["soc_list"]:
+        expected.setdefault(SOC_ARCHITECTURES[soc], []).append(soc)
+        config = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel/config" / soc
+        actual = {p.stem for p in config.glob("*.json")} - {"binary_info_config"}
+        required = product.kernels_for(SOC_ARCHITECTURES[soc])
+        if actual != required:
+            raise RuntimeError(f"Unexpected selected operator indexes: {soc}/{sorted(actual)}")
+    communication = {arch for arch in expected if "shmem" in product.requirements([arch])}
+    if set(info.get("providers", {}).get("comm", {})) != communication:
+        raise RuntimeError("Communication backends differ from the component plan")
+    if info.get("targets") != expected:
+        raise RuntimeError("Invalid standalone package layout")
 
 
 def _validate_tiling(root: Path, info: dict) -> None:

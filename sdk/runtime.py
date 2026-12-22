@@ -28,6 +28,7 @@ _UNAVAILABLE = ()
 # Optional resources are selected by the component, never loaded on package import.
 _OPTIONAL = {
     "MulticoreModule": (".modules.module", "MulticoreModule"),
+    "RuntimeOwner": (".modules.module", "RuntimeOwner"),
     "device_ub_bytes": ("._device", "device_ub_bytes"),
     "PlanWriter": (".scheduler._core.writer", "PlanWriter"),
     "TilePartition": (".scheduler._core.graph", "TilePartition"),

@@ -115,6 +115,8 @@ def _inputs(root, name, manifest, product):
     _copy(root, "torch/csrc/cached_op_api.h", HERE / "adapters/torch/csrc/cached_op_api.h")
     _copy(root, "ops/runtime", HERE / "ops/runtime")
     _copy(root, "ops/runtime/core", SDK / "include/hmc_sdk/runtime")
+    _copy(root, "ops/hmc_sdk/runtime", SDK / "include/hmc_sdk/runtime")
+    _copy(root, "ops/hmc_sdk/local_tiles.h", SDK / "include/hmc_sdk/local_tiles.h")
     _copy(root, "scheduler/_core", SDK / "core")
     sources = manifest["sources"]
     inputs = set(sources.get("python", []) + sources.get("torch", []))
@@ -282,6 +284,13 @@ def _deployment_files(component):
     return runtime
 
 
+def _owned_hashes(component):
+    """Exclude files contributed by siblings to the same staged include directory."""
+    native = OPERATORS / component.name / "native"
+    return {key: digest for key, digest in component.file_hashes
+            if not key.startswith("ops/") or (native / key[4:]).is_file()}
+
+
 def _snapshots(root, names, comm):
     """Include build-only hooks in the fingerprint without shipping them to users."""
     components = []
@@ -290,7 +299,7 @@ def _snapshots(root, names, comm):
         component = load_component(root)
         if component.name != name:
             raise ValueError(f"Component name mismatch: {component.name} vs {name}")
-        hashes = dict(component.file_hashes)
+        hashes = _owned_hashes(component)
         runtime = _deployment_files(component)
         for path in _runtime_modules(root, name in comm, _product(name)):
             key = path.relative_to(root).as_posix()
@@ -304,6 +313,7 @@ def _snapshots(root, names, comm):
         hashes[recipe_path] = hashlib.sha256(recipe.read_bytes()).hexdigest()
         inputs = [recipe_path]
         shared = [root / "torch/csrc/cached_op_api.h", *list((root / "ops/runtime").rglob("*"))]
+        shared.extend((root / "ops/hmc_sdk").rglob("*"))
         if name in comm:
             shared.extend((root / "shmem/ccsrc").rglob("*"))
         for path in shared:
@@ -369,7 +379,9 @@ def _target_options(plan, lines):
         enabled = [p.host_entry for c in plan.components for p in c.programs if target.target in p.targets]
         excluded = sorted(inventory.difference(enabled))
         comm = any(item.name == "shmem" for item in target.providers)
+        owners = [c.name for c in plan.components if "shmem" in requirements(_declaration(c.name), (target.target,))]
         lines.extend([f'if(ASCEND_COMPUTE_UNIT STREQUAL "{soc}")',
+                      "  set(HP_COMM_OWNERS " + " ".join(owners) + ")",
                       "  set(HP_KERNEL_TYPES " + " ".join(enabled) + ")",
                       "  set(HP_EXCLUDED_TYPES " + " ".join(excluded) + ")",
                       "  set(HP_WITH_COMM " + ("ON" if comm else "OFF") + ")", "endif()"])
@@ -396,9 +408,11 @@ def _generate(plan, root):
     _target_options(plan, lines)
     for item in plan.components:
         for path in _product(item.name).get("device_includes", ()):
-            if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+            if not re.fullmatch(r"[A-Za-z0-9_./+-]+", path) or Path(path).is_absolute() or ".." in Path(path).parts:
                 raise ValueError(f"Invalid device include: {path}")
-            lines.append('list(APPEND HP_DEVICE_INCLUDES "-I${HP_MULTICORE_SOURCE_ROOT}/' + path + '")')
+            lines.append(f"list(APPEND HP_INCLUDES_{item.name} {path})")
+        for program in item.programs:
+            lines.append(f"set(HP_OWNER_{program.host_entry} {item.name})")
     for key, paths in _host_inputs(plan).items():
         values = " ".join('"$' + '{HP_MULTICORE_SOURCE_ROOT}/' + str(path) + '"' for path in paths)
         lines.append(f"set({key} {values})")

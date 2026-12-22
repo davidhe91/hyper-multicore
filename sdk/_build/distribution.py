@@ -50,14 +50,14 @@ SELECTED = bool(info and info.get("components"))
 
 def get_install_requires() -> list[str]:
     """Read runtime requirements without constraining framework distribution versions."""
-    requirements = [
-        line.strip()
-        for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    if SELECTED and not info["providers"]["comm"]:
-        return [item for item in requirements if not item.lower().startswith("pyyaml")]
-    return requirements
+    if info is not None and not SELECTED and not info.get("complete_package"):
+        raise RuntimeError("Wheel requires a complete component plan. Run bash build.sh.")
+    path = ROOT / ("sdk/tools/requirements.txt" if info is not None else "requirements.txt")
+    shared = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+              if line.strip() and not line.strip().startswith("#")]
+    if info is None:
+        return shared
+    return list(dict.fromkeys([*shared, *BUILD_HELPERS.from_metadata(info).python_dependencies]))
 
 
 class BuildPy(build_py):
@@ -75,8 +75,6 @@ class BuildPy(build_py):
                 shutil.rmtree(package_build)
         if info is None:
             super().run()
-        elif not SELECTED and not info.get("complete_package"):
-            raise RuntimeError("Wheel requires a complete component plan. Run bash build.sh.")
         if info is not None:
             shutil.copytree(payload, Path(self.build_lib) / "hyper_multicore", dirs_exist_ok=True)
 

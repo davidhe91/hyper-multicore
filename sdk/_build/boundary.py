@@ -50,7 +50,7 @@ def _surface(product, communication):
         public[""].add("tasks")
         public["tasks"] = _exports("tasks/__init__.py")
     if "module" not in capabilities:
-        public["runtime"].discard("MulticoreModule")
+        public["runtime"].difference_update({"MulticoreModule", "RuntimeOwner"})
     if "parameter_precision" not in capabilities:
         public["runtime"].discard("preserve_fp32_parameters")
     if communication:
@@ -154,6 +154,10 @@ def _check_aliases(tree, surface, path):
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute):
             continue
+        if "MulticoreModule" in surface.get("runtime", ()) and node.attr in {
+                "_resource_group", "_resource_member_token", "_resource_closed", "_resource_finalizer",
+                "_get_execution_resources", "_reject_execution_binding", "_RESOURCE_MANAGER"}:
+            raise ValueError(f"Private SDK resource access at {path}:{node.lineno}: {node.attr}")
         attributes = []
         base = node
         while isinstance(base, ast.Attribute):
@@ -206,7 +210,7 @@ def validate_project(project: Path, declaration: dict, product: dict, communicat
             if _PRIVATE.search(value):
                 raise ValueError(f"Private SDK source in {project}: {value}")
     _check_mounts(project, product)
-    _check_paths(project)
+    _check_paths(project, communication)
 
 
 def _check_mounts(project, product):
@@ -222,7 +226,7 @@ def _check_mounts(project, product):
                 raise ValueError(f"Unknown local asset: {relative}")
 
 
-def _check_paths(project):
+def _check_paths(project, communication):
     """Reject references to the internal SDK tree in build files and includes."""
     for path in project.rglob("*"):
         if path.suffix in {".py", ".cmake", ".sh", ".toml"}:
@@ -232,5 +236,8 @@ def _check_paths(project):
                 raise ValueError(f"Private SDK path in component: {path}")
         if path.suffix in {".h", ".hpp", ".cpp", ".asc", ".cuh", ".inl"}:
             for name in re.findall(r'^\s*#\s*include\s*[<"]([^">]+)', path.read_text(encoding="utf-8"), re.M):
+                if not communication and (name == "shmem.h" or name.startswith(
+                        ("shmem/", "hmc_sdk/comm/", "data_plane/", "aclshmem"))):
+                    raise ValueError(f"Undeclared shmem include in {path}: {name}")
                 if _PRIVATE.search(name) and (not name.startswith("hmc_sdk/") or ".." in Path(name).parts):
                     raise ValueError(f"Private SDK include in {path}: {name}")

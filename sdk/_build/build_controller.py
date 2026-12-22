@@ -28,6 +28,7 @@ import shutil
 import shlex
 import signal
 import sys
+import tempfile
 import threading
 import time
 from functools import partial
@@ -104,6 +105,23 @@ def adapter_environment(python: Path, *, isolated: bool = False) -> dict[str, st
     return env
 
 
+def _export_shared_asset(export, asset, destination, candidates):
+    """Keep two-argument exports valid when every target supplies the same file or tree."""
+    if destination.exists():
+        raise ValueError(f"Conflicting asset destination: {destination}")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        reference = None
+        for arch in candidates:
+            path = Path(temporary) / arch
+            export(asset, path, arch=arch)
+            files = [path] if path.is_file() else path.rglob("*")
+            digest = {item.relative_to(path): MANIFEST.file_sha256(item) for item in files if item.is_file()}
+            if reference is not None and reference != digest:
+                raise ValueError(f"Specify backend for target-dependent export: {asset}")
+            reference = digest
+        (Path(temporary) / candidates[0]).rename(destination)
+
+
 def _hook_context(owner, python, args, run, common, sdks, env, *, export=None, variant=None,
                   standard=None, output=None, host_arch=None):
     """Keep private workspace conventions and compiler environments inside the SDK."""
@@ -135,12 +153,18 @@ def _hook_context(owner, python, args, run, common, sdks, env, *, export=None, v
                                                            selected.get("LD_LIBRARY_PATH", "")])
         validate_elf(path, host_arch or platform.machine(), run.commands, selected)
 
-    def _export_headers(asset, destination):
-        if asset.partition(".")[0] not in component.requirements(args.architectures):
-            raise ValueError(f"Undeclared provider export for {owner}: {asset}")
+    def _export_headers(asset, destination, *, backend=None):
+        candidates = [arch for arch in args.architectures
+                      if asset.partition(".")[0] in component.requirements((arch,))]
+        if not candidates or (backend is not None and backend not in candidates):
+            raise ValueError(f"Undeclared provider export for {owner}: {asset} on {backend}")
         if not destination.resolve().is_relative_to(workspace.resolve()):
             raise ValueError(f"Header export outside component workspace: {destination}")
-        export(asset, destination)
+        if backend is None and len(candidates) > 1:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _export_shared_asset(export, asset, destination, candidates)
+        else:
+            export(asset, destination, arch=backend or candidates[0])
 
     return api.NativeBuildContext(tuple(args.soc_list.split(",")), workspace, tuple(targets), common / "host",
                                   _run_python, _check_library, MANIFEST.ArtifactLayout,
@@ -716,8 +740,9 @@ def assemble_payload(
         info["complete_package"] = True
     if "components" in manifest:
         info.update({k: manifest[k] for k in ("components", "targets", "providers", "requires_comm")})
-        info["plan_fingerprint"] = json.loads((common.parent / "plan.json").read_text(encoding="utf-8"))["fingerprint"]
         info["artifact_version"] = args.product.version(info["artifact_version"])
+    info["plan_fingerprint"] = json.loads((common.parent / "plan.json").read_text(encoding="utf-8"))["fingerprint"]
+    info["python_requires_dist"] = args.product.python_dependencies
     info["native_sha256"] = {p.relative_to(payload).as_posix(): MANIFEST.file_sha256(p) for p in payload.rglob("*.so")}
     info["payload_sha256"] = _payload_hashes(payload)
     HELPERS.validate_payload(payload, info)
@@ -801,6 +826,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 def main() -> None:
     """Expose default local-framework builds and the explicit complete release matrix."""
     args = parse_arguments()
+    load_module("context")  # Hooks may import the public types at module scope.
     try:
         HELPERS.validate_build_python()
     except ValueError as error:

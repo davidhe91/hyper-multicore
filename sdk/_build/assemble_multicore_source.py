@@ -104,7 +104,47 @@ def assemble(directory: Path, work: Path, arch: str, cache: Path) -> Path:
     missing = [path for path in required if not (source / path).is_file()]
     if missing:
         raise ValueError(f"Incomplete operator source closure: {missing}")
+    for component in plan["components"]:
+        _device_unit(source, component, arch, directory / "component")
     return source
+
+
+def _device_unit(source: Path, component: dict, arch: str, inputs: Path) -> None:
+    """Give each kernel only its owner's native sources, mounts and declared SDK headers."""
+    name = component["name"]
+    unit = source / "units" / name
+    for key, _ in component["file_hashes"]:
+        if key.startswith("ops/"):
+            path = Path(key).relative_to("ops")
+            _install_asset(source / path, unit / path)
+    for program in component["programs"]:
+        if program["tasks"]:
+            entry, = program["device_sources"]
+            header = Path(entry).relative_to("ops").with_name(program["host_entry"] + "_dispatch.h")
+            _install_asset(source / header, unit / header)
+    owner = Product((name,))
+    recipe = owner.recipes[name]
+    _localize_wire(unit / "runtime", recipe, inputs)
+    for mount in recipe.get("mounts", ()):
+        if arch in mount.get("targets", [arch]):
+            for path in mount["into"]:
+                _install_asset(source / path, unit / path)
+                if mount["asset"] == "runtime":
+                    _localize_wire(unit / path, recipe, inputs)
+    if "shmem" in owner.requirements((arch,)):
+        _install_asset(source / "shmem", unit / "shmem")
+        # Both include spellings must identify the same files for pragma-once headers.
+        shutil.copytree(unit / "shmem", unit / "hmc_sdk/comm", copy_function=os.link)
+
+
+def _localize_wire(runtime, recipe, inputs):
+    """Only the Host registry merges legacy constants from multiple components."""
+    table = runtime / "component_ids.inc"
+    wire = recipe.get("extensions", {}).get("wire")
+    if wire:
+        shutil.copyfile(inputs / wire, table)
+    else:
+        table.unlink(missing_ok=True)
 
 
 def _asset(pins, key):
@@ -191,14 +231,22 @@ def mount_assets(source: Path, arch: str, pins: dict, product: Product) -> None:
                 _mount_asset(source, name, mount, pins, arch, mounted)
 
 
-def export_headers(pins: dict, cache: Path, asset: str, target: Path) -> None:
-    """Provide a named header tree to the host adapter even on vendor cache hits."""
-    _, pin, path = _asset(pins, asset)
-    source = cache / pin["spec"]["lock"].split(".")[0] / "src"
+def export_headers(pins: dict, cache: Path, asset: str, target: Path, *, arch: str) -> None:
+    """Export the same locked provider result on builds and vendor cache hits."""
+    name, _, path = _asset(pins, asset)
     with tempfile.TemporaryDirectory() as directory:
-        tree = Path(directory) / "tree"
-        _export_git_tree(source, tree, pin["commit"], (path,))
-        shutil.copytree(tree / path, target)
+        tree = Path(directory)
+        prepared = set()
+
+        def _prepare(provider):
+            if provider not in prepared:
+                for dependency in pins[provider]["spec"].get("overlay", ()):
+                    _prepare(dependency)
+                materialize(provider, pins, cache, tree, arch)
+                prepared.add(provider)
+
+        _prepare(name)
+        _install_asset(tree / "providers" / name / path, target)
 
 
 def main() -> int:

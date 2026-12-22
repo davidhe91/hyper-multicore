@@ -18,7 +18,7 @@
 #include "kernel_operator.h"
 #include "common/mega_moe/activation.h"
 #include "grouped_matmul/grouped_matmul.cpp"
-#include "put_mem_signal/put_mem_signal_kernel.cpp"
+#include "common/mega_moe/put_mem_signal.hpp"
 #include "runtime/program_worker.h"
 #include "common/mega_moe/invocation_protocol.h"
 #include "common/mega_moe/runtime_reader.h"

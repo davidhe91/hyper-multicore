@@ -109,7 +109,8 @@ SDK 根据能力声明提供对应的部署接口、编译输入和校验，未�
 | --- | --- | --- |
 | 默认 | 无需额外声明 | `hyper_multicore.runtime`、`hyper_multicore.scheduler`、`hyper_multicore.diagnostics` 以及本组件的 Torch 绑定 |
 | native.capabilities | `parameter_precision` | 通过 runtime 的 `preserve_fp32_parameters` 保持参数精度 |
-| native.capabilities | `module` | 通过 runtime 的 `MulticoreModule` 管理执行资源 |
+| native.capabilities | `module` | 通过 runtime 的 `MulticoreModule` 和 `RuntimeOwner` 管理执行资源与通信租约 |
+| native.python_dependencies | 例如 `["PyYAML>=6.0"]` | 组件额外的 Python 运行依赖。按所选组件去重并写入 wheel，与是否启用通信无关 |
 | native.capabilities | `typed_tiling` | 通过 `hyper_multicore.tasks` 访问任务填充和类型化 tiling，在 arch35 构建配套 Host 库 |
 | 组件或程序的 requires | `shmem` | 提供单边通信运行时和设备原语。对应程序使用 `protocol = "shmem"` |
 
@@ -136,11 +137,21 @@ required_sources = ["my_kernel/op_kernel/private.h"]
 
 | 回调 | 执行条件与职责 |
 | --- | --- |
-| `common_artifacts(ctx)` | 公共阶段执行一次，缓存命中也执行。用 `ctx.export_headers("provider.symbol", ctx.workspace / "headers")` 导出已声明资源 |
+| `common_artifacts(ctx)` | 公共阶段执行一次，缓存命中也执行。用 `ctx.export_headers` 导出已声明资源 |
 | `shared_host(ctx)` | 编译各框架版本共享的主机库，写入 `ctx.host_output` |
 | `torch_definitions(ctx)` | 为当前框架返回 CMake 定义列表，可引用本组件工作区 |
 | `adapter(ctx)` | 每个框架和通信目标调用一次，使用 `ctx.variant` 和 `ctx.cxx_standard`，返回以 `variant_keys` 声明的键组成的字典 |
 | `capabilities(backend, socs)` | 按目标返回组件能力字典。重复的能力名会导致构建失败 |
+
+插件可从 `hmc_sdk.build.context` 导入 `NativeBuildContext` 和 `CommunicationTarget` 做类型检查。
+`build_api` 描述回调契约，独立于组件版本和清单的 `sdk_api`。不支持的主版本在执行回调前被拒绝。
+
+在 `common_artifacts` 中调用 `ctx.export_headers("provider.symbol", ctx.workspace / "headers")`。
+目的路径须在本组件工作区内且尚不存在。文件资源写到指定文件名，目录资源写到指定目录。
+导出内容与设备组装使用相同的提供方锁、覆盖层和目标补丁，命中 vendor 缓存也遵守此规则。
+组件私有挂载补丁只作用于挂载副本。若多个目标的导出内容不同，按目标分开导出，
+例如 `ctx.export_headers("gmm.kernel", ctx.workspace / "gmm35", backend="arch35")`。
+单目标或多目标内容相同时可以省略 `backend`。
 
 通信目标提供 `backend`、`npu_arch`、`includes`、`library_dir`、`libraries`、`device_output`，适配阶段另提供
 `adapter_output`。链接时按 `libraries` 的顺序传入 `-l<name>`，不在组件中写死通信库名。
@@ -205,7 +216,7 @@ python -m torch.distributed.run --standalone --nproc-per-node=2 verify.py ./dump
 缺省路径保持原行为。破坏性变更需要新的主版本和迁移说明。组件自己的 `version` 和任务版本单独维护。
 
 - 开发期使用 `hmc_sdk` 的公开导出和本文列出的命令。部署期通过 `hyper_multicore.runtime`
-  访问装载器、设备规格、任务绑定及 `PlanWriter`。通信从 `hyper_multicore.shmem` 引入，
+  访问装载器、`CoreSpec`、任务绑定及 `PlanWriter`。通过 `hyper_multicore.scheduler` 导入 `RuntimeConfigC`。通信从 `hyper_multicore.shmem` 引入，
   需要管理进程级租约或传输选项时使用 `hyper_multicore.shmem.runtime`。
 - `program_tasks(host_entry, target="arch35")` 返回该入口的名字、执行核类型、局部编号和完成责任。
   `task_binding(host_entry, name, target="arch35")` 返回核类型和局部编号。二者通过 `hyper_multicore.runtime`
@@ -222,6 +233,12 @@ python -m torch.distributed.run --standalone --nproc-per-node=2 verify.py ./dump
 使用单边通信原语的设备目标链接 `HmcSdk::device`，例如包含 `<hmc_sdk/comm/data_plane/rma.h>`。
 通信设备编译还需由调用方提供 CANN 和 SHMEM 的头文件与对应库。仅解析清单或使用不含通信的组件无需 SHMEM。
 Python wheel 的头文件目录是 `hmc_sdk/include`，不随包提供设备驱动或 CANN。
+
+在 CMake 和 `hmc-sdk native` 中使用相同的公开头名，如 `<hmc_sdk/runtime/runtime_storage_bounds_host.h>`。
+每个组件的设备源文件只能使用该组件在当前目标上声明的依赖。其他组件声明了 `shmem` 也不会提供通信头文件。
+`put_pipelined<T>(target, source, elements, peer)` 适用于可经 MTE 访问的对称内存，
+调用者独占配置的 UB 和事件 0、1。零元素不传输，非空输入在双缓冲写入完成后返回。
+调用者按协议执行 fence、发送完成通知，另行处理附加数据和零行任务的事件计数。
 
 ## 读取组件
 
@@ -332,6 +349,24 @@ validate_channel_owners([(2, 0, owner), (2, 1, owner)])
 `PeerStreamBatch` 使用调用方提供的流池和启动事件。同一对端在一轮中复用同一条流，每条活动流只等待一次启动事件。
 发布完成或部分提交失败时调用 `record_completion()` 并传入事件工厂。组件在回收或复用存储前等待返回的所有事件。
 这些本地事件不能替代远端读者的确认。
+
+### Torch 模块的执行资源
+
+在组件的 `native.capabilities` 中声明 `module`，从 `hyper_multicore.runtime` 导入
+`MulticoreModule` 和 `RuntimeOwner`。仅使用以下接口，无需访问资源组或全局管理器的内部字段。
+
+| 时机 | 组件职责 |
+| --- | --- |
+| 构造 | 向基类传入 `resource_specification`、`resource_compatibility_key`、`resource_scope_key`。规格中的字典提供顶层只读视图，嵌套值应保持稳定 |
+| 绑定前 | 串行复用可调用 `share_execution_resources(modules)`。从 `resource_specification`、`resources_shared` 读取配置，通过 `set_resource_compatibility_key(key)` 补齐首个输入才能确定的布局 |
+| 首次使用 | 定义 `resource_root()` 指定通信组，`resource_signature(tensor)` 返回各 rank 一致的静态签名。一个 rank 输入非法时调用 `reject_execution_binding(error)` 参与同一轮校验 |
+| 创建与访问 | `execution_resources(tensor)` 按设备和类型绑定并复用资源。`bound_resources` 仅查询。实现 `create_execution_resources(tensor, *, shared, active_specifications)` 返回支持 `lifecycle_signature()`、`can_close()`、`close()` 的对象 |
+| 租约 | 实现 `runtime_owner(resources)`，无额外租约时返回 `None`。一份租约始终返回同一对象，独立租约使用不同对象。持有者实现 `detach_runtime()`，失败时保留可重试状态 |
+
+各 rank 必须使用一致的通信根、绑定顺序和租约共享关系。最后一次反向及异步读写完成后，各 rank 按相同顺序
+调用模块的 `close()`。资源清理需支持重试。先关闭工作区，再释放已无工作区使用的租约。
+同一持有者只释放一次。对端失败时已成功的 rank 仍需参加重试协商，不能自行重新绑定。
+垃圾回收仅撤销本地成员资格，孤儿工作区在后续集体绑定时协商复用或回收。设备 trap 后需重启进程。
 
 ## 编排本地静态任务
 

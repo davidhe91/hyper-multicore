@@ -163,10 +163,19 @@ def test_readonly_installed_sdk(tmp_path, monkeypatch):
         initialize(client, shmem=True)
         assert 'requires = ["shmem"]' in (client / "component.toml").read_text()
         assert all(path.stat().st_mode & 0o200 for path in client.rglob("*"))
+        original = {path: path.stat().st_mode for path in (client, *client.rglob("*"))}
+        for path, mode in original.items():
+            path.chmod(mode & ~0o222)
         root = tmp_path / "fresh"
-        stage([client], root)
+        try:
+            stage([client], root)
+            assert all(path.stat().st_mode == mode & ~0o222 for path, mode in original.items())
+        finally:
+            for path, mode in original.items():
+                path.chmod(mode)
         assert (root / "sdk/src/hmc_sdk/__init__.py").is_file()
-        assert (root / "sdk").stat().st_mode & 0o200
+        assert all(path.stat().st_mode & 0o200 for path in root.rglob("*"))
+        shutil.rmtree(root)
         assert all(path.stat().st_mode == modes[path] & ~0o222 for path in paths)
     finally:
         for path, mode in modes.items():
@@ -287,3 +296,71 @@ def test_unregistered_extension_is_inert(tmp_path):
     root = tmp_path / "output/component"
     assert not (root / "ops/runtime/component_ids.inc").exists()
     assert "_wire_first.inc" not in (root / "_wire.py").read_text()
+
+
+@pytest.mark.parametrize("combined", [False, True])
+@pytest.mark.parametrize("header", ["shmem/data_plane/rma.h", "hmc_sdk/comm/data_plane/rma.h", "shmem.h"])
+def test_native_communication_requires_own_declaration(tmp_path, header, combined):
+    """A sibling selecting SHMEM must never supply implicit includes."""
+    project = _project(tmp_path / "local", "first")
+    (project / "native/query.hpp").write_text(f'#include <{header}>\n')
+    inputs = [project]
+    if combined:
+        inputs.append(Path(__file__).parents[1] / "examples/peer_linear")
+    _resolve(tmp_path, inputs, ["arch35"], ["shmem"] if combined else [], failure="Undeclared shmem include")
+
+
+def test_module_state_is_not_a_component_api(tmp_path):
+    """The module capability exposes the public binding contract only."""
+    project = _project(tmp_path / "client", "first")
+    with (project / "product.toml").open("a") as recipe:
+        recipe.write('capabilities = ["module"]\n')
+    (project / "python/torch/probe.py").write_text(
+        "from hyper_multicore.runtime import MulticoreModule\n"
+        "class Client(MulticoreModule):\n"
+        "    def setup(self):\n"
+        "        return self._resource_group.resources\n")
+    _resolve(tmp_path, [project], ["arch35"], failure="Private SDK resource access")
+
+
+def test_device_inputs_match_standalone_view(tmp_path):
+    """Compile one public client against both SDK and assembled headers, and probe missing dependencies."""
+    project = _project(tmp_path / "client", "first")
+    peer = Path(__file__).parents[1] / "examples/peer_linear"
+    _resolve(tmp_path, [project, peer], ["arch35"], ["shmem"])
+    staged = tmp_path / "checkout/sdk"
+    code = """from pathlib import Path
+from _hyper_multicore_bootstrap import load_module
+load_module('assemble_multicore_source').assemble(Path('output'), Path('assembly'), 'arch35', Path('cache'))
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=tmp_path, check=True,
+                   env={**os.environ, "PYTHONPATH": str(staged / "_build")})
+    units = tmp_path / "assembly/source/units"
+    local = units / "first"
+    remote = units / "peer_linear"
+    assert not (local / "sdk_peer_linear").exists()
+    assert not (remote / "sdk_first").exists()
+    assert not (local / "shmem").exists()
+    assert not (local / "hmc_sdk/comm").exists()
+    assert (remote / "shmem/data_plane/rma.h").samefile(remote / "hmc_sdk/comm/data_plane/rma.h")
+    for index, root in enumerate((local, staged / "src/hmc_sdk/include")):
+        program = tmp_path / f"client-{index}"
+        subprocess.run(["c++", "-std=c++17", "-I", str(root), str(Path(__file__).with_name("runtime_bounds.cpp")),
+                        "-o", str(program)], check=True)
+        subprocess.run([str(program)], check=True)
+
+
+def test_unselected_client_does_not_invalidate_plan(tmp_path):
+    """Source provenance can change without changing the selected compilation inputs."""
+    project = _project(tmp_path / "local", "first")
+    other = _project(tmp_path / "other", "second")
+    before = _resolve(tmp_path / "one", [project], ["arch35"])
+    checkout = tmp_path / "one/checkout"
+    shutil.copytree(other, checkout / "operators/second")
+    dest = tmp_path / "second-plan"
+    dest.mkdir()
+    request = {"components": ["first"], "targets": ["arch35"], "pins": {}, "variants": [], "toolchain": "host-test"}
+    subprocess.run([sys.executable, str(checkout / "sdk/plan.py"), str(dest), json.dumps(request)],
+                   env={**os.environ, "PYTHONPATH": str(checkout / "sdk/src")}, check=True)
+    after = json.loads((dest / "plan.json").read_text())
+    assert before["fingerprint"] == after["fingerprint"]

@@ -79,13 +79,16 @@ source /path/to/cann/set_env.sh
 source build/native/payload/hyper_multicore/lib/set_env.bash
 ```
 
-**安装模式**：安装目标 wheel 后，将完整 `tests/` 复制到源码树之外。
+**安装模式**：安装目标 wheel 后，在源码树之外准备测试目录。
+完整 UT 还需要同一版本的源码夹具。将它们放入归档，运行时只提取测试指定的文件。
 清除指向源码的 `PYTHONPATH`，在新的测试目录激活已安装包，避免从 checkout 导入生产代码。
 
 ```bash
-# 从源码根目录复制；测试目录不包含 hyper_multicore/ 源码包。
+# 从与目标 wheel 对应的源码根目录执行
 test_run_dir=$(mktemp -d)
-cp -R tests "$test_run_dir/"
+cp -R tests examples "$test_run_dir/"
+git archive --format=tar -o "$test_run_dir/hyper-multicore.tar" HEAD hyper_multicore sdk operators
+unset PYTHONPATH
 cd "$test_run_dir"
 source /path/to/cann/set_env.sh
 source "$(command -v hyper_multicore_set_env.bash)"
@@ -115,6 +118,21 @@ python -m pytest tests/ut/test_native_loading.py -q
 具体节点以 collect 输出为准。CPU 单测的 traceback 直接出现在当前 pytest 输出中。
 
 ### 构建系统定向回归
+
+在源码根目录单独执行 SDK 接口、依赖和原生组装测试。测试覆盖通信声明缺失时的单选及组合规划，
+以及 Host 与设备公开头文件的可见范围。通过 [SDK 隔离验收](../sdk/README.md#隔离验收)
+检查只读开发包的实际编译和独立安装。使用未安装开发 SDK 的环境，每次指定一个新工作目录。
+
+```bash
+python -m pytest -q sdk/tests
+bash sdk/tests/verify_native.sh ascend950 /tmp/hmc-gate-test operators/mega_gate
+```
+
+已安装带通信和模块能力的完整包时，可在测试目录用两张已分配的设备检查独立租约的关闭顺序。
+
+```bash
+python -m pytest -sv tests/torch/shmem/test_binding.py::test_binding_independent_module_owners
+```
 
 依赖源码的轻量构建检查使用独立入口；安装态适配加载检查由普通 pytest UT 执行。
 用例归属、编写要求和耗时约束见[构建检查规范](ut/build/README.md)。

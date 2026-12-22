@@ -9,7 +9,7 @@ kernel 执行中。框架在设备侧管理任务依赖，减少独立 kernel �
 当前提供 MegaMoE、MegaGate、MegaMHC，以及任务时间线和张量快照诊断工具。
 
 [Python 接口](hyper_multicore/README.md) · [构建与安装](docs/build.md) ·
-[系统架构](docs/architecture.md) · [模型接入](examples/README.md) · [开发入口](AGENTS.md)
+[仓外算子开发](sdk/README.md) · [系统架构](docs/architecture.md) · [模型接入](examples/README.md) · [开发入口](AGENTS.md)
 
 ## 主要能力
 

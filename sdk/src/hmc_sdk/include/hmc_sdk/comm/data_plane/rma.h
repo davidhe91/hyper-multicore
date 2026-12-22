@@ -63,6 +63,37 @@ ACLSHMEM_DEVICE __gm__ void *remote_ptr(__gm__ void *local_symmetric_address, in
 }
 
 /**
+ * @brief Copy a contiguous payload to a symmetric MTE peer without publishing a signal.
+ * @pre The worker owns the configured UB and EVENT_ID0/1 and has selected an MTE peer.
+ * @note Waits for both MTE3 writes. The caller fences before publishing completion.
+ */
+template <typename T>
+__aicore__ inline void put_pipelined(__gm__ T *target, __gm__ T *source, uint64_t elements, int32_t peer) {
+  if (elements == 0) return;
+  uint64_t ub_address;
+  uint64_t ub_bytes;
+  cann::device::mte_buffers(ub_address, ub_bytes);
+  auto *remote = reinterpret_cast<__gm__ T *>(remote_ptr(target, peer));
+  uint64_t block = ub_bytes / 2 / sizeof(T);
+  if (block == 0 || remote == nullptr) AscendC::Trap();
+  AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+  AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID1);
+  for (uint64_t offset = 0, index = 0; offset < elements; offset += block, ++index) {
+    AscendC::TEventID event = (index & 1) ? EVENT_ID0 : EVENT_ID1;
+    auto *buffer = reinterpret_cast<__ubuf__ T *>(ub_address + ((index & 1) ? 0 : ub_bytes / 2));
+    uint64_t bytes = (elements - offset < block ? elements - offset : block) * sizeof(T);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(event);
+    cann::device::copy_gm_to_ub(buffer, source + offset, bytes);
+    AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(event);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(event);
+    cann::device::copy_ub_to_gm(remote + offset, buffer, bytes);
+    AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(event);
+  }
+  AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID1);
+  AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+}
+
+/**
  * @brief Synchronize-copy local GM bytes to a symmetric address on one target Root PE.
  *
  * @param remote_dst Symmetric GM destination represented by its local address.

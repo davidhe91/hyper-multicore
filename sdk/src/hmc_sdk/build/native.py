@@ -41,6 +41,11 @@ def _roots():
 def _editable_copy(source, destination):
     """Only change permissions on new private copies, including templates from read-only wheels."""
     shutil.copytree(source, destination, ignore=_ignore)
+    _make_editable(destination)
+
+
+def _make_editable(destination):
+    """Keep read-only input permissions out of build and cleanup workspaces."""
     for path in (destination, *destination.rglob("*")):
         mode = path.stat().st_mode
         if not mode & stat.S_IWUSR:
@@ -95,11 +100,12 @@ def stage(projects: Iterable[Path], workdir: Path) -> list[str]:
     if assets == core.parents[1]:
         # Source and wheel use exactly the same asset inventory.
         runpy.run_path(str(assets / "_assets.py"))["copy_assets"](assets, sdk)
+        _make_editable(sdk)
     else:
         _editable_copy(assets, sdk)
-    shutil.copytree(core, sdk / "src/hmc_sdk", ignore=_ignore)
+    _editable_copy(core, sdk / "src/hmc_sdk")
     for name, path in projects.items():
-        shutil.copytree(path, root / "operators" / name, ignore=_ignore)
+        _editable_copy(path, root / "operators" / name)
     for name in ("LICENSE", "Third_Party_Open_Source_Software_Notice", "README.md"):
         shutil.copyfile(sdk / name, root / name)
     shutil.copyfile(sdk / "tools/requirements.txt", root / "requirements.txt")

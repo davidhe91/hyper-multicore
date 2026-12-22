@@ -122,7 +122,7 @@ def _backward(
     plan_tokens = int(schedule[0])
     executor = _executors[handle.item()]
     hidden = dy.reshape(-1, executor.hidden_size)
-    resources = executor._get_execution_resources(hidden)
+    resources = executor.execution_resources(hidden)
     plan = resources.plan_for_tokens(plan_tokens, hidden.device)
     invocation = SimpleNamespace(
         plan=plan, workspace=resources.workspace, weight_binding=None,

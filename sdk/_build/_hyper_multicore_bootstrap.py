@@ -29,12 +29,21 @@ def load_module(name: str) -> ModuleType:
     if PACKAGE not in sys.modules:
         _load(PACKAGE, folder / "__init__.py", [str(folder)])
         sys.modules[PACKAGE + "._bootstrap"] = sys.modules[__name__]
-    if name in {"native_manifest", "context"}:
+    if name == "context":
+        return public_context()
+    if name == "native_manifest":
         fullname = PACKAGE + "." + name
         if fullname not in sys.modules:
-            target = "_native_manifest.py" if name == "native_manifest" else "src/hmc_sdk/build/context.py"
-            _load(fullname, folder.parent / target)
+            _load(fullname, folder.parent / "_native_manifest.py")
     return importlib.import_module(PACKAGE + "." + name)
+
+
+def public_context() -> ModuleType:
+    """Load the public contract before hooks import it, including in a source checkout."""
+    if "hmc_sdk" not in sys.modules:
+        root = Path(__file__).resolve().parents[1] / "src/hmc_sdk"
+        _load("hmc_sdk", root / "__init__.py", [str(root)])
+    return importlib.import_module("hmc_sdk.build.context")
 
 
 def _load(name, path, search=None):

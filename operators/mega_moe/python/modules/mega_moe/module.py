@@ -34,7 +34,7 @@ from hyper_multicore.modules.mega_moe.numerics import (
 )
 from hyper_multicore.experimental import MegaMoeSchedulerOptions, MegaMoeTuningOptions
 
-from hyper_multicore.runtime import MulticoreModule
+from hyper_multicore.runtime import MulticoreModule, RuntimeOwner
 from .backends import get_backend
 from .backends.bf16.graph import forward_fx as _forward_fx
 from .backends.bf16.graph import register_executor as _register_fx_executor
@@ -333,21 +333,21 @@ class MegaMoeExperts(MulticoreModule):
     each forward. Serial layers may share a workspace before their first forward.
     """
 
-    def _resource_signature(self, tensor: Any) -> Any:
+    def resource_signature(self, tensor: Any) -> Any:
         """Compare static configuration without process-local group identities."""
-        configuration = tuple(sorted((name, value) for name, value in self._resource_group.specification.items()
+        configuration = tuple(sorted((name, value) for name, value in self.resource_specification.items()
                                      if name != "ep_group"))
-        return (super()._resource_signature(tensor), configuration,
-                self._resource_group.shared, self._pending_layout)
+        return (super().resource_signature(tensor), configuration,
+                self.resources_shared, self._pending_layout)
 
     @property
     def _backend(self):
         """Choose the private precision provider behind the common public contract."""
         return get_backend(self.precision)
 
-    def _register_runtime_release(self, manager: Any, resources: Any) -> None:
-        """Register the Heap Manager's sole Runtime reference for final cleanup."""
-        manager.runtime_release = resources.heap_manager.detach_runtime
+    def runtime_owner(self, resources: _MegaMoeExecutionResources) -> RuntimeOwner:
+        """All workspaces on the same heap share its one communication lease."""
+        return resources.heap_manager
 
     def __init__(
         self,
@@ -451,22 +451,22 @@ class MegaMoeExperts(MulticoreModule):
     @property
     def precision(self) -> str:
         """Return the precision fixed by this executor's resource configuration."""
-        return self._resource_group.specification["precision"]
+        return self.resource_specification["precision"]
 
     @property
     def activation(self) -> SwiGLUParameters | SiTUGLUParameters:
         """Return the immutable activation parameters fixed for this executor."""
-        return self._resource_group.specification["activation_parameters"]
+        return self.resource_specification["activation_parameters"]
 
     @property
     def apply_probs_before_fc2(self) -> bool:
         """Report the fixed position of routing-probability multiplication."""
-        return self._resource_group.specification["apply_probs_before_fc2"]
+        return self.resource_specification["apply_probs_before_fc2"]
 
     @property
     def token_reduction(self) -> str:
         """Return the Top-K summation policy for routed outputs and input gradients."""
-        return self._resource_group.specification["token_reduction"]
+        return self.resource_specification["token_reduction"]
 
     @classmethod
     def _resolve_specification(cls, specification: dict[str, Any]) -> dict[str, Any]:
@@ -549,7 +549,7 @@ class MegaMoeExperts(MulticoreModule):
             if not auto_tokens and local_num_tokens % split:
                 raise ValueError(f"local_num_tokens ({local_num_tokens}) must be divisible by {name} ({split}).")
 
-    def _root_group(self) -> Any:
+    def resource_root(self) -> Any:
         """Keep lifecycle coordination within this module's EP group."""
         return self._ep_group
 
@@ -595,11 +595,11 @@ class MegaMoeExperts(MulticoreModule):
                 prepared = self._backend.prepare_weights(self, expert_weights, hidden_states)
             except (AttributeError, TypeError, ValueError, RuntimeError) as error:
                 raise _InvalidExpertWeights(str(error)) from error
-            if self._resource_group.resources is None:
+            if self.bound_resources is None:
                 self._pending_layout = "EIO"
-                self._resource_group.compatibility_key = (self._base_compatibility_key, "EIO")
+                self.set_resource_compatibility_key((self._base_compatibility_key, "EIO"))
             return prepared
-        resources = self._resource_group.resources
+        resources = self.bound_resources
         if resources is None:
             layout = self._infer_weight_layout(shape1, shape2)
         else:
@@ -614,7 +614,7 @@ class MegaMoeExperts(MulticoreModule):
         self._validate_weight_storage(hidden_states, weight1, weight2, layout)
         if resources is None:
             self._pending_layout = layout
-            self._resource_group.compatibility_key = (self._base_compatibility_key, layout)
+            self.set_resource_compatibility_key((self._base_compatibility_key, layout))
         return expert_weights
 
     def _validate_forward_inputs(
@@ -635,13 +635,13 @@ class MegaMoeExperts(MulticoreModule):
             )
         hidden_flat = hidden_states.reshape(-1, self.hidden_size)
         _validate_topk_shapes(hidden_flat.shape[0], self.top_k, topk_ids, topk_weights)
-        if self._resource_group.specification["fuse_route_metadata"]:
+        if self.resource_specification["fuse_route_metadata"]:
             self._validate_fused_route(hidden_flat, topk_ids, topk_weights, tokens_per_expert)
         return hidden_flat, self._validate_tensors(hidden_flat, expert_weights)
 
     def _validate_fused_route(self, hidden, ids, probs, counts) -> None:
         """Validate once before the first binding vote or the active route generation."""
-        spec = self._resource_group.specification
+        spec = self.resource_specification
         bound = spec["device_route_token_bound"]
         if bound is not None and hidden.shape[0] > bound:
             raise ValueError("MegaMoE input exceeds device_route_token_bound")
@@ -659,7 +659,6 @@ class MegaMoeExperts(MulticoreModule):
         *, tokens_per_expert: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, Any, Any]:
         """Validate local inputs and converge failures through binding or routing."""
-        group = self._resource_group
         try:
             hidden_flat, weights = self._validate_forward_inputs(
                 hidden_states, topk_ids, topk_weights, expert_weights, tokens_per_expert,
@@ -676,16 +675,16 @@ class MegaMoeExperts(MulticoreModule):
                     raise _InvalidExpertWeights(str(error)) from error
             return hidden_flat, weights, shared_weights
         except (TypeError, ValueError) as error:
-            if group.specification["fuse_route_metadata"]:
+            if self.resource_specification["fuse_route_metadata"]:
                 self._reject_fused_input(hidden_states, error)
                 raise
             if self.ep_size == 1 or not isinstance(error, (_InvalidExpertWeights, _InvalidExpertWeightType)):
                 raise
             # Every rank must reach the existing binding/route collective before
             # rejecting a rank-local weight error; otherwise peers may hang.
-            if group.resources is None:
+            if self.bound_resources is None:
                 self._pending_layout = None
-                group.compatibility_key = (self._base_compatibility_key, None)
+                self.set_resource_compatibility_key((self._base_compatibility_key, None))
             return hidden_states.reshape(-1, self.hidden_size), None, None
 
     def forward(
@@ -725,7 +724,7 @@ class MegaMoeExperts(MulticoreModule):
             graph capture raises RuntimeError. Both transports require eager execution;
             trusted counts must match ``topk_ids`` without rebuilding the histogram.
         """
-        if weight_grad_buffers is not None and not self._resource_group.specification["fuse_backward_epilogue"]:
+        if weight_grad_buffers is not None and not self.resource_specification["fuse_backward_epilogue"]:
             raise ValueError("Weight gradient destinations require the fused MXFP8 backward epilogue")
         if routed_up_offload is not None and self.precision != "mxfp8":
             raise ValueError("Routed GMM1 output offload requires MXFP8 MegaMoE")
@@ -762,13 +761,12 @@ class MegaMoeExperts(MulticoreModule):
 
     def _reject_fused_input(self, hidden: torch.Tensor, error: Exception) -> None:
         """Join exactly one protocol for a rank-local validation failure."""
-        group = self._resource_group
         if self.ep_size == 1:
             return
-        if group.resources is None:
-            self._reject_execution_binding(error)
+        if self.bound_resources is None:
+            self.reject_execution_binding(error)
         else:
-            group.resources.reject_fused_route(hidden, error)
+            self.bound_resources.reject_fused_route(hidden, error)
 
     @contextmanager
     def _prepare_invocation(self, hidden_states, topk_ids, topk_weights, tokens_per_expert, expert_weights,
@@ -781,7 +779,7 @@ class MegaMoeExperts(MulticoreModule):
         weight_error = weights is None
         if torch.npu.is_current_stream_capturing():
             raise RuntimeError("MegaMoe push heap growth and dynamic tokens do not support graph capture")
-        resources = self._get_execution_resources(hidden_flat)
+        resources = self.execution_resources(hidden_flat)
         shared = {} if shared_expert_weights is None else {"shared_expert_weights": shared_expert_weights}
         shared_tilings = None
         tiling_error = None
@@ -821,7 +819,7 @@ class MegaMoeExperts(MulticoreModule):
                 route = replace(route, shared_tilings=shared_tilings, shared_weights=shared_weights)
             yield hidden_flat, weights, resources, route
 
-    def _create_execution_resources(
+    def create_execution_resources(
         self,
         tensor: torch.Tensor,
         *,
@@ -830,7 +828,7 @@ class MegaMoeExperts(MulticoreModule):
     ) -> _MegaMoeExecutionResources:
         """Create the plan and workspace owned by this resource group."""
         return self._backend.Resources(
-            self._resource_group.specification,
+            self.resource_specification,
             tensor,
             expert_weight_layout=self._require_pending_layout(),
             shared=shared,

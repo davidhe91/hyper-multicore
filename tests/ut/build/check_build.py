@@ -389,6 +389,43 @@ class BuildChecks(unittest.TestCase):
                     self.assertFalse(Path(env["TOOL_CALLS"]).exists())
                     self.assertFalse((root / "build/native/.build.lock").exists())
 
+    def test_header_export_applies_overlays_and_target_patches(self):
+        """File and directory exports must come from the exact same provider closure."""
+        def _export(source, target, commit, paths):
+            self.assertEqual((source, commit), (self.root / "base/src", "test") if paths == ("include/extra",)
+                             else (self.root / "bundle/src", "test"))
+            for path in paths:
+                write(target / path / "file.h", "before\n")
+
+        adapter = write(self.root / "header.patch", "--- a/include/extra/file.h\n+++ b/include/extra/file.h\n"
+                        "@@ -1 +1 @@\n-before\n+after\n")
+        pins = {
+            "base": {"spec": {"lock": "base", "paths": ["include/extra"]}, "commit": "test"},
+            "bundle": {"spec": {"lock": "bundle", "paths": ["include/core"], "overlay": ["base"],
+                                "exports": {"tree": "include", "file": "include/extra/file.h"}},
+                       "patches": [{"path": str(adapter), "sha256": hashlib.sha256(adapter.read_bytes()).hexdigest(),
+                                    "architectures": ["arch35"]}], "commit": "test"},
+        }
+        with (patch.object(ASSEMBLY.deps, "verify_git_dependency"),
+              patch.object(ASSEMBLY, "_export_git_tree", _export)):
+            for arch, expected in (("arch22", "before"), ("arch35", "after")):
+                root = self.root / arch
+                ASSEMBLY.export_headers(pins, self.root, "bundle.tree", root / "tree", arch=arch)
+                ASSEMBLY.export_headers(pins, self.root, "bundle.file", root / "file.h", arch=arch)
+                self.assertEqual((root / "tree/extra/file.h").read_bytes(), (root / "file.h").read_bytes())
+                self.assertEqual((root / "file.h").read_text().strip(), expected)
+
+    def test_python_dependencies_belong_to_selected_components(self):
+        """A local client can use YAML while an unrelated communication client need not."""
+        recipes = {"local": {"python_dependencies": ["PyYAML>=6.0"]}, "comm": {}}
+        products = BOOTSTRAP.load_module("products")
+        with patch.object(products, "recipe", side_effect=recipes.__getitem__):
+            self.assertEqual(products.Product(("comm",)).python_dependencies, [])
+            self.assertEqual(products.Product(("local", "comm")).python_dependencies, ["PyYAML>=6.0"])
+            recipes["comm"]["python_dependencies"] = "PyYAML"
+            with self.assertRaisesRegex(ValueError, "python_dependencies"):
+                _ = products.Product(("comm",)).python_dependencies
+
     def test_hook_context_is_scoped_to_its_component(self) -> None:
         """A combined build cannot lend another component its providers or export workspace."""
         args = BUILD.parse_arguments(["--soc-list", "ascend950"])
@@ -398,10 +435,13 @@ class BuildChecks(unittest.TestCase):
         def _context(name):
             return BUILD._hook_context(  # pylint: disable=protected-access
                 name, Path(sys.executable), args, _HandoffCommands({}), self.root / "payload", sdks, {},
-                export=lambda asset, path: exports.append((asset, path)))
+                export=lambda asset, path, arch: exports.append((asset, path, arch)))
 
         local = _context("mega_gate")
         owner = _context("mega_moe")
+        public = sys.modules["hmc_sdk.build.context"]
+        self.assertIsInstance(owner, public.NativeBuildContext)
+        self.assertIsInstance(owner.targets[0], public.CommunicationTarget)
         self.assertFalse(local.targets)
         self.assertEqual(owner.targets[0].device_output, self.root / "payload/relocated")
         self.assertEqual(owner.targets[0].libraries, ("hyper_multicore_shmem", "hyper_multicore_shmem_utils"))
@@ -410,8 +450,33 @@ class BuildChecks(unittest.TestCase):
             local.export_headers(asset, local.workspace / "headers")
         with self.assertRaisesRegex(ValueError, "outside component workspace"):
             owner.export_headers(asset, local.workspace / "headers")
+        with self.assertRaisesRegex(ValueError, "Undeclared provider"):
+            owner.export_headers(asset, owner.workspace / "headers", backend="arch22")
         owner.export_headers(asset, owner.workspace / "headers")
-        self.assertEqual(exports, [(asset, owner.workspace / "headers")])
+        self.assertEqual(exports, [(asset, owner.workspace / "headers", "arch35")])
+
+    def test_multi_target_header_identity(self):
+        """Two-argument exports remain valid only for target-independent results."""
+        def _export(asset, path, *, arch):
+            if asset == "gmm.kernel":
+                path.mkdir()
+                (path / "value.h").write_text("shared", encoding="utf-8")
+            else:
+                path.write_text(arch, encoding="utf-8")
+
+        args = BUILD.parse_arguments(["--soc-list", "ascend910_93,ascend950"])
+        ctx = BUILD._hook_context(  # pylint: disable=protected-access
+            "mega_moe", Path(sys.executable), args, _HandoffCommands({}), self.root / "payload", {}, {},
+            export=_export)
+        directory = ctx.workspace / "common/gmm"
+        ctx.export_headers("gmm.kernel", directory)
+        self.assertEqual((directory / "value.h").read_text(encoding="utf-8"), "shared")
+        header = ctx.workspace / "grad.h"
+        with self.assertRaisesRegex(ValueError, "Specify backend"):
+            ctx.export_headers("permute_grad.kernel", header)
+        self.assertFalse(header.exists())
+        ctx.export_headers("permute_grad.kernel", header, backend="arch22")
+        self.assertEqual(header.read_text(encoding="utf-8"), "arch22")
 
     def _assert_replica_artifacts(self, commands, record, sdks, common):
         """Check HotReplica common, adapter, and planner artifacts."""
@@ -454,7 +519,7 @@ class BuildChecks(unittest.TestCase):
             self.assertIn(f"-DSHMEM_OPS_LIB={common}/shmem/lib/{backend}/libhyper_multicore_shmem_ops.so",
                           binding)
 
-    @patch.object(ASSEMBLY, "export_headers", lambda pins, cache, name, target:
+    @patch.object(ASSEMBLY, "export_headers", lambda pins, cache, name, target, arch:
                   target.mkdir(parents=True, exist_ok=True))
     def test_backend_handoff_reaches_bindings_and_rejects_mismatch(self):
         """Share Torch once and compile every requested binding against its own SDK."""

@@ -1,3 +1,4 @@
+python_dependencies = ["PyYAML>=6.0"]
 capabilities = ["parameter_precision", "module", "typed_tiling"]
 device_includes = ["arch35/include", "arch35"]
 variant_keys = ["hot_replica"]

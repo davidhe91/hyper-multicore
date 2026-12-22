@@ -11,7 +11,7 @@ existing components into models through PyTorch APIs. Current components include
 and MegaMHC, alongside tools for task timelines and tensor snapshots.
 
 [Python APIs](hyper_multicore/README.md) · [Build and installation](docs/build.md) ·
-[Architecture](docs/architecture.md) · [Model integration](examples/README.md) · [Development entry](AGENTS.md)
+[External operator SDK](sdk/README.md) · [Architecture](docs/architecture.md) · [Model integration](examples/README.md) · [Development entry](AGENTS.md)
 
 Most detailed guides linked below are currently written in Chinese.
 

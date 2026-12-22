@@ -23,6 +23,7 @@ import torch
 import torch.distributed as dist
 
 from hyper_multicore import shmem
+from hyper_multicore.runtime import MulticoreModule
 from tests.torch.shmem._worker_utils import ACQUIRE_HINT, acquire_runtime
 
 
@@ -225,3 +226,82 @@ def test_binding_init_timeout_injection(capfd: pytest.CaptureFixture[str]) -> No
         assert "cann_detail=" not in line and "[SHM_SHMEM " not in line, line
         assert '"' not in line, f"expected a single-line Runtime message without quoting, got line={line!r}"
     dist.destroy_process_group()
+
+
+class _LeaseOwner:
+    """One real SHMEM reference for a set of independently allocated workspaces."""
+
+    def __init__(self) -> None:
+        """Acquire a reference on the current Root."""
+        shmem.acquire(heap_size_bytes=64 * 1024**2)
+
+    @staticmethod
+    def detach_runtime() -> None:
+        """Give back exactly one process reference."""
+        shmem.release()
+
+
+class _Workspace:
+    """Minimal component allocation exercising SDK close ordering."""
+
+    def __init__(self, scope: str) -> None:
+        """Allocate a small symmetric buffer."""
+        self.scope = scope
+        self.buffer = shmem.empty(32, dtype=torch.uint8)
+
+    def lifecycle_signature(self) -> str:
+        """Identify the allocation consistently across ranks."""
+        return self.scope
+
+    @staticmethod
+    def can_close() -> bool:
+        """This test issues no asynchronous transfer."""
+        return True
+
+    def close(self) -> None:
+        """Free the symmetric buffer before returning its Runtime reference."""
+        shmem.free(self.buffer)
+
+
+class _Client(MulticoreModule):
+    """External component consuming only public module hooks."""
+
+    def __init__(self, scope: str, owner: _LeaseOwner) -> None:
+        """Use one scope per independent allocation."""
+        super().__init__(resource_specification=scope, resource_compatibility_key=scope, resource_scope_key=scope)
+        self.owner = owner
+
+    def create_execution_resources(self, tensor: torch.Tensor, *, shared: bool,
+                                   active_specifications: tuple[str, ...]) -> _Workspace:
+        """Allocate only on first binding."""
+        assert tensor.device.type == "npu" and not shared
+        assert active_specifications == (self.resource_specification,)
+        return _Workspace(self.resource_specification)
+
+    def runtime_owner(self, resources: _Workspace) -> _LeaseOwner:
+        """Register the owner independently of workspace identity."""
+        assert resources.scope == self.resource_specification
+        return self.owner
+
+
+def test_binding_independent_module_owners() -> None:
+    """Check both close orders, including repeated close of an already retired member."""
+    torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
+    dist.init_process_group(backend="hccl")
+    try:
+        tensor = torch.empty(1, device="npu")
+        for reverse in (False, True):
+            first, second = _LeaseOwner(), _LeaseOwner()
+            clients = [_Client("a", first), _Client("b", second), _Client("c", first)]
+            for client in clients:
+                client.execution_resources(tensor)
+            counts = [shmem.debug_state()["reference_count"]]
+            for index in ((1, 2, 0) if reverse else (0, 2, 1)):
+                clients[index].close()
+                clients[index].close()
+                counts.append(shmem.debug_state()["reference_count"])
+            print(f"rank={dist.get_rank()} reverse={reverse} reference_counts={counts}", flush=True)
+            assert counts == ([2, 1, 1, 0] if reverse else [2, 2, 1, 0])
+            assert shmem.debug_state()["state"] == "Uninitialized"
+    finally:
+        dist.destroy_process_group()

@@ -194,6 +194,13 @@ ACLSHMEM_DEVICE void mte_put_nbi(__gm__ uint8_t *remote_dst, __gm__ const uint8_
 /** @brief Complete explicit MTE NBI operations previously issued by the calling AIV. */
 ACLSHMEM_DEVICE void mte_quiet() { aclshmemx_mte_quiet(); }
 
+/** @brief Return the calling worker's configured ping/pong storage. */
+ACLSHMEM_DEVICE void mte_buffers(uint64_t &ub_address, uint64_t &ub_bytes) {
+  auto *state = aclshmemi_get_state();
+  ub_address = static_cast<uint64_t>(state->mte_config.aclshmem_ub);
+  ub_bytes = state->mte_config.ub_size;
+}
+
 /**
  * @brief Query the CANN-owned MTE resources for one target Root PE.
  *
@@ -203,10 +210,8 @@ ACLSHMEM_DEVICE void mte_quiet() { aclshmemx_mte_quiet(); }
  * @return Whether the target supports MTE transport.
  */
 ACLSHMEM_DEVICE bool query_mte_resources(int32_t target_pe, uint64_t &ub_address, uint64_t &ub_bytes) {
-  auto *state = aclshmemi_get_state();
-  ub_address = static_cast<uint64_t>(state->mte_config.aclshmem_ub);
-  ub_bytes = state->mte_config.ub_size;
-  return (state->topo_list[target_pe] & ACLSHMEM_TRANSPORT_MTE) != 0;
+  mte_buffers(ub_address, ub_bytes);
+  return (aclshmemi_get_state()->topo_list[target_pe] & ACLSHMEM_TRANSPORT_MTE) != 0;
 }
 
 /** @brief Copy one contiguous byte range from GM to caller-owned UB. */

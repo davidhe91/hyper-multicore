@@ -66,15 +66,16 @@ class TestLifecycle(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _bind(self):
+    def _bind(self, owner=None, scope="scope"):
         """Lazily bind a module to mocked native resources."""
         member = module_api.MulticoreModule(
-            resource_specification="spec", resource_compatibility_key="key", resource_scope_key="scope")
+            resource_specification="spec", resource_compatibility_key="key", resource_scope_key=scope)
         resources = Mock()
         resources.can_close.return_value = True
         resources.lifecycle_signature.return_value = ("test",)
-        with patch.object(member, "_create_execution_resources", return_value=resources):
-            member._get_execution_resources(SimpleNamespace(device="cpu", dtype="float32"))
+        with (patch.object(member, "create_execution_resources", return_value=resources),
+              patch.object(member, "runtime_owner", return_value=owner)):
+            member.execution_resources(SimpleNamespace(device="cpu", dtype="float32"))
         return member, resources
 
     def test_rejected_binding_precedes_signature_check(self):
@@ -84,7 +85,7 @@ class TestLifecycle(unittest.TestCase):
         with patch.object(self.manager, "_exchange", side_effect=lambda value: [
                 value, ((), None, [], ("ValueError", "invalid route"))]) as exchange:
             with self.assertRaisesRegex(ValueError, "rank=1: ValueError: invalid route"):
-                member._get_execution_resources(SimpleNamespace(device="cpu", dtype="float32"))
+                member.execution_resources(SimpleNamespace(device="cpu", dtype="float32"))
         exchange.assert_called_once()
         self.assertIsNone(member._resource_group.resources)
         member.close()
@@ -113,7 +114,7 @@ class TestLifecycle(unittest.TestCase):
         self.assertIs(member._resource_group.resources, resources)
         self.assertTrue(member._resource_finalizer.alive)
         with self.assertRaisesRegex(RuntimeError, "closing"):
-            member._get_execution_resources(None)
+            member.execution_resources(None)
         resources.close.side_effect = None
         member.close()
         member.close()
@@ -224,22 +225,72 @@ class TestLifecycle(unittest.TestCase):
         Expectation: Peer resource/runtime failures retain retry ownership without double release.
         """
         for stage in (1, 2):
-            member, resources = self._bind()
-            release = self.manager.runtime_release = Mock()
-            self.assertFalse(self.manager._runtime_released)
+            owner = Mock()
+            member, resources = self._bind(owner)
+            release = owner.detach_runtime
             failures = Mock(side_effect=[None] * (stage - 1) + [("RuntimeError", "remote failed")])
             with patch.object(_collective, "exchange", side_effect=lambda value, failures=failures, **_kwargs: [
                     value, failures() if value is None else value]):
                 with self.assertRaisesRegex(RuntimeError, "remote failed"):
                     member.close()
             self.assertFalse(member._resource_closed)
-            self.assertIs(self.manager.runtime_release, release)
-            self.assertEqual(self.manager._runtime_released, stage == 2)
+            self.assertEqual(release.call_count, int(stage == 2))
             member.close()
             release.assert_called_once_with()
             self.assertEqual(resources.close.call_count, 3 - stage)
             self.assertFalse(self.manager._groups)
-            self.assertIsNone(self.manager.runtime_release)
+            self.assertFalse(self.manager._leases)
+
+    def test_distinct_leases_and_shared_owner(self):
+        """Each independent owner detaches exactly once, after its last workspace."""
+        for reverse in (False, True):
+            first, second = Mock(), Mock()
+            a, _ = self._bind(first)
+            b, _ = self._bind(second, "other")
+            c, _ = self._bind(first)
+            if reverse:
+                a, c = c, a
+                b.close()
+                second.detach_runtime.assert_called_once_with()
+            a.close()
+            first.detach_runtime.assert_not_called()
+            c.close()
+            first.detach_runtime.assert_called_once_with()
+            b.close()
+            b.close()
+            second.detach_runtime.assert_called_once_with()
+
+    def test_partial_release_retry(self):
+        """Automatic cleanup resumes at the failed owner and blocks new bindings."""
+        owners = [Mock() for _ in range(3)]
+        members = [self._bind(owner)[0] for owner in owners]
+        owners[1].detach_runtime.side_effect = [RuntimeError("retry"), None]
+        with self.assertRaisesRegex(RuntimeError, "retry"):
+            self.manager.close_groups()
+        with self.assertRaisesRegex(RuntimeError, "pending Runtime"):
+            self._bind()
+        self.manager.close_groups()
+        for member in members:
+            member.close()
+        self.assertEqual([o.detach_runtime.call_count for o in owners], [1, 2, 1])
+
+    def test_resource_scope_and_binding_contract(self):
+        """Different scopes never share and binding freezes compatibility."""
+        a, b = [module_api.MulticoreModule(resource_specification={"k": 1},
+                                          resource_compatibility_key="k", resource_scope_key=scope)
+                for scope in ("a", "b")]
+        with self.assertRaisesRegex(ValueError, "scope"):
+            module_api.MulticoreModule.share_execution_resources([a, b])
+        with self.assertRaises(TypeError):
+            a.resource_specification["k"] = 2
+        a.set_resource_compatibility_key("updated")
+        a.close()
+        b.close()
+        member, resources = self._bind()
+        self.assertIs(member.bound_resources, resources)
+        with self.assertRaisesRegex(RuntimeError, "first binding"):
+            member.set_resource_compatibility_key(None)
+        member.close()
 
     def test_retained_graph_and_partial_free(self):
         """A retained graph blocks close; retry never repeats a successful free."""
@@ -261,19 +312,19 @@ class TestLifecycle(unittest.TestCase):
 
     def test_orphan_pool_reuses_and_evicts_without_explicit_close(self):
         """Repeated model replacement reuses one slot and evicts incompatible orphans."""
-        member, resources = self._bind()
+        owner = Mock()
+        member, resources = self._bind(owner)
         for _ in range(8):
             del member
             member, _ = self._bind()
             self.assertIs(member._resource_group.resources, resources)
             self.assertEqual(len(self.manager._groups), 1)
-        self.manager.runtime_release = Mock()
         member._resource_group.compatibility_key = "different"
         del member
         replacement, _ = self._bind()
         resources.close.assert_called_once_with()
-        self.manager.runtime_release.assert_not_called()
-        release = self.manager.runtime_release
+        release = owner.detach_runtime
+        release.assert_not_called()
         replacement.close()
         release.assert_called_once_with()
 

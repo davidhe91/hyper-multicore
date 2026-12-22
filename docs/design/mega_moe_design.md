@@ -459,7 +459,9 @@ workspace，其余可回收的孤儿 workspace 当场释放。此协调不在已
 SHMEM Python 层通过进程级引用计数管理通信 runtime 的生命周期。MegaMoE 通过进程内的 Heap Manager
 持有一份 [RuntimeLease](../../sdk/src/hmc_sdk/providers/comm/lease.py)，由它配对调用 `shmem.acquire()` 和 `shmem.release()`。
 各执行资源组只提交 workspace 预留，不分别增减 runtime 引用。
-单个资源组关闭时释放自己的 workspace，资源池完成全部集体清理后再归还租约。
+显式关闭资源组时只回收该组的 workspace。共享同一 Heap Manager 的最后一个 workspace 完成集体清理后，
+由 SDK 调用该管理器的 `detach_runtime()` 归还租约。其他持有者的租约独立计数。
+各 rank 在最后一次反向结束后按相同顺序关闭。可恢复的释放失败需要重试，已归还的租约不会重复扣减。
 
 因此，替换不同配置的孤儿 workspace 不会触发通信 runtime 反复关闭和初始化。
 更大模型首次绑定时，Heap Manager 先核对布局能否满足显式堆上限，再在需要时使用独占引用重启 runtime。

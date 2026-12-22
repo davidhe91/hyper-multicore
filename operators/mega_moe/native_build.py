@@ -39,8 +39,8 @@ def common_artifacts(ctx: NativeBuildContext) -> None:
     for target in ctx.targets:
         if target.backend == "arch35":
             headers = ctx.workspace / "route-sort-headers"
-            ctx.export_headers("token_permute.forward", headers / "moe_init_routing_v2")
-            ctx.export_headers("common_headers.include", headers / "shared/common/include")
+            ctx.export_headers("token_permute.forward", headers / "moe_init_routing_v2", backend=target.backend)
+            ctx.export_headers("common_headers.include", headers / "shared/common/include", backend=target.backend)
         replica = _CAPABILITY["HOT_REPLICA_BF16_TARGETS"].get(target.backend)
         if replica and replica[0] in ctx.socs:
             output = target.device_output / "hot_replica"

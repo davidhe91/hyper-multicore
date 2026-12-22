@@ -553,7 +553,7 @@ class TestMegaMoeExperts(unittest.TestCase):
         self.assertIs(ordinary._resource_group, tuned._resource_group)
         self.assertIs(tuned._resource_group, peer._resource_group)
         binding = SimpleNamespace(dtype=torch.bfloat16)
-        self.assertEqual(ordinary._resource_signature(binding), tuned._resource_signature(binding))
+        self.assertEqual(ordinary.resource_signature(binding), tuned.resource_signature(binding))
 
     @arg_mark(plat_marks=["cpu_linux", "cpu_macos"], level_mark="level0",
               card_mark="allcards", essential_mark="essential")
@@ -822,7 +822,7 @@ class TestMegaMoeExperts(unittest.TestCase):
                 torch.Tensor, "is_npu", new_callable=PropertyMock, return_value=True, create=True
             ),
             patch.object(torch, "npu", Mock(is_current_stream_capturing=Mock(return_value=False)), create=True),
-            patch.object(experts, "_get_execution_resources", return_value=resources),
+            patch.object(experts, "execution_resources", return_value=resources),
             patch.object(
                 common_invocation, "prepare_topk_route", return_value=route
             ) as mock_prepare,
@@ -900,7 +900,7 @@ class TestMegaMoeExperts(unittest.TestCase):
         with (
             patch.object(torch.Tensor, "is_npu", new_callable=PropertyMock, return_value=True, create=True),
             patch.object(torch, "npu", Mock(is_current_stream_capturing=Mock(return_value=False)), create=True),
-            patch.object(experts, "_get_execution_resources", return_value=resources),
+            patch.object(experts, "execution_resources", return_value=resources),
             patch.object(common_invocation, "prepare_topk_route", side_effect=_prepare),
             patch.object(bf16_execution, "execute_mega_moe_with_permutation", return_value=hidden) as mock_execute,
             patch.object(bf16_execution, "restore_topk_output") as mock_restore,
@@ -939,7 +939,7 @@ class TestMegaMoeExperts(unittest.TestCase):
         with (
             patch.object(torch.Tensor, "is_npu", new_callable=PropertyMock, return_value=True, create=True),
             patch.object(torch, "npu", Mock(is_current_stream_capturing=Mock(return_value=False)), create=True),
-            patch.object(experts, "_get_execution_resources", return_value=resources),
+            patch.object(experts, "execution_resources", return_value=resources),
             patch.object(common_invocation, "prepare_topk_route", return_value=route),
             patch.object(bf16_execution, "execute_mega_moe_with_permutation", return_value=hidden) as execute,
             patch.object(bf16_execution, "restore_topk_output") as restore,
@@ -971,7 +971,7 @@ class TestMegaMoeExperts(unittest.TestCase):
                 torch.Tensor, "is_npu", new_callable=PropertyMock, return_value=True, create=True
             ),
             patch.object(
-                experts, "_create_execution_resources"
+                experts, "create_execution_resources"
             ) as mock_create_resources,
             self.assertRaisesRegex(ValueError, "expert_weights must have EIO shapes"),
         ):
@@ -983,7 +983,7 @@ class TestMegaMoeExperts(unittest.TestCase):
                                 torch.zeros((4, 15, 8), dtype=torch.bfloat16)),
             )
         with (patch.object(torch.Tensor, "is_npu", new_callable=PropertyMock, return_value=True, create=True),
-              patch.object(experts, "_create_execution_resources", mock_create_resources)):
+              patch.object(experts, "create_execution_resources", mock_create_resources)):
             for weights, error in ((None, ValueError),
                                    ((torch.zeros(4, 16, 16), torch.zeros(4, 8, 16)), TypeError)):
                 with self.assertRaises(error):
@@ -993,10 +993,10 @@ class TestMegaMoeExperts(unittest.TestCase):
 
     @arg_mark(plat_marks=["cpu_linux", "cpu_macos"], level_mark="level0",
               card_mark="allcards", essential_mark="essential")
-    @patch.object(MegaMoeExperts, "_register_runtime_release", return_value=None)
+    @patch.object(MegaMoeExperts, "runtime_owner", return_value=None)
     def test_shared_layers_create_once_and_close_after_last_owner(
         self,
-        mock_register_runtime_release: Mock,
+        mock_runtime_owner: Mock,
     ) -> None:
         """Feature: MegaMoe public API and resource lifecycle.
 
@@ -1026,14 +1026,14 @@ class TestMegaMoeExperts(unittest.TestCase):
         shared_group = layers[0]._resource_group
         with patch.object(
             MegaMoeExperts,
-            "_create_execution_resources",
+            "create_execution_resources",
             return_value=resources,
         ) as mock_create_resources:
             resolved = [
-                layer._get_execution_resources(input_tensor) for layer in layers
+                layer.execution_resources(input_tensor) for layer in layers
             ]
-        mock_register_runtime_release.assert_called_once()
-        self.assertIs(mock_register_runtime_release.call_args.args[-1], resources)
+        mock_runtime_owner.assert_called_once()
+        self.assertIs(mock_runtime_owner.call_args.args[-1], resources)
 
         self.assertTrue(shared_group.shared)
         self.assertEqual(len(shared_group.members), len(layers))

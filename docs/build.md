@@ -14,7 +14,17 @@
 
 ## 源码构建
 
-源码构建生成可安装的 wheel 和供源码验证的本地 native 资源（payload）。
+在训练环境中安装一个包含所需组件的运行包。同一命名空间下的多个 wheel 会相互覆盖。
+
+| 使用场景 | 构建入口 | 交付内容 |
+| --- | --- | --- |
+| 主仓完整构建 | `bash build.sh` | 当前框架的完整 wheel 和本地 native 资源（payload） |
+| 主仓选编 | `bash build.sh --component mega_gate,mega_mhc` | 与所选组件匹配的组合 wheel |
+| 仓外 Torch 组件 | `hmc-sdk native --component ./p --component ./q --soc-list ascend950 --workdir ./out` | 在 SDK 和工程之外新建工作目录，将 `out/dist/` 的一个 wheel 交付训练环境 |
+| 仓外本地 C ABI | [按计划构建、打包和验证](../sdk/README.md#仓外独立交付) | 组件自有 Python 接口和共享库，适用范围见 SDK 指南 |
+
+仓外开发安装[开发 SDK](../sdk/README.md)，部署只需要运行包及其框架、驱动、CANN 和运行依赖。
+`--soc-list` 选择设备目标，`--all` 选择框架版本矩阵。
 
 ### 环境准备
 
@@ -206,7 +216,9 @@ bash hyper_multicore/build.sh --soc-list ascend910b --jobs 24
 ```
 
 输出仍为 `build/native/payload/hyper_multicore/`；`--jobs` 默认取 `nproc`，`--clean` 清理所选 vendor 缓存。
-生成后按[激活本地 payload](#激活本地-payload)使用。
+生成后按[激活本地 payload](#激活本地-payload)使用。仅原生构建的 payload 需配套源码。
+切换到 wheel 交付时从仓库根目录重新执行 `bash build.sh --soc-list ascend910b --jobs 24`，
+按需调整目标。构建器会组装 Python 文件和注册信息，直接对仅原生的 payload 执行 `bdist_wheel` 会被拒绝。
 
 ### 构建参数
 
@@ -374,6 +386,17 @@ CANN 注册和查找索引按所选 SoC 保存，并指向对应架构的 kernel
 
 ### 查询构建记录与源码包
 
+运行包内的 `hyper_multicore/build_info.json` 分别记录构建来源、选择和交付内容。
+
+| 字段 | 核对内容 |
+| --- | --- |
+| `source_sha256` | 当前构建工作区纳入追溯的源码输入。主仓中未选组件的源码变化也可能影响该值 |
+| `plan_fingerprint` | 本次规划的组件、目标及其声明的输入。判断选编范围时结合目标和组件清单查看 |
+| `python_requires_dist` | 组件额外声明的 Python 依赖。完整安装依赖以 wheel 的 `Requires-Dist` 为准 |
+| `payload_sha256` | 包内运行文件的逐文件摘要，不包含记录自身 |
+
+vendor 缓存使用单独的编译输入摘要。源码摘要变化不能单独用来判断是否重编了设备内核。
+
 `build_info.json` 记录构建环境、来源和资源摘要，`adapters/manifest.json` 记录运行选择信息。
 其中 `device_ub_bytes` 来自构建所用 CANN 的平台配置，按 NpuArch 和完整 SoC 名称提供 UB 容量。
 制品缺少该表或设备未命中时，MegaMoE 使用通用路由 offsets。
@@ -458,8 +481,8 @@ ops-transformer 的 GMM 和 MHC 共用仓库，按各自锁定提交导出片段
 默认和全量构建共用 vendor 缓存，每个 CPU/设备架构组合保留一份。
 摘要覆盖锁定源码及补丁、vendor 构建脚本、SDK 头文件和链接库、CANN 实际路径及版本、
 所选工具、调用者 Python 和参与缓存计算的环境变量；`--jobs` 不参与缓存身份。
-`shmem/ccsrc/cann/` 和 `shmem/ccsrc/data_plane/` 按目录整体取摘要，文件新增、删除或修改均触发重编，
-包括未被当前 vendor 使用的文件。
+组件源文件和挂载资源按计划选取。公共编译输入包含 SDK 的设备头文件和通信后端源码。
+可从构建日志检查各目标是否命中 vendor 缓存。
 
 新快照在制品提交成功并复核输入后原子发布。
 `build_info.json` 的 `vendor_sources` 区分原始 vendor 来源和本次组包身份；激活脚本与最终制品每次重新生成。

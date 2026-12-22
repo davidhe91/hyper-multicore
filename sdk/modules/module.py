@@ -18,13 +18,38 @@ from __future__ import annotations
 
 import itertools
 import weakref
-from collections.abc import Callable, Iterable
-from typing import Any, Optional
+from collections.abc import Iterable
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Protocol
 
 import torch
 import torch.distributed as dist
 
 from .. import _automatic, _collective
+
+
+class RuntimeOwner(Protocol):
+    """One identity per process-local communication lease, shared by any number of groups."""
+
+    def detach_runtime(self) -> None:
+        """Release the lease or raise with ownership retained for a retry."""
+
+
+@dataclass
+class _Lease:
+    """Use a collective binding number on the wire, never a process-local pointer."""
+
+    owner: RuntimeOwner
+    number: int
+    closing: bool = False
+    released: bool = False
+
+    def release(self) -> None:
+        """A successful rank only rejoins agreement if another rank has to retry."""
+        if not self.released:
+            self.owner.detach_runtime()
+            self.released = True
 
 
 class _ExecutionResourceGroup:
@@ -41,7 +66,7 @@ class _ExecutionResourceGroup:
         """Initialize one unbound process-owned resource group."""
         self.identifier = identifier
         self.members = {member_token}
-        self.specification = specification
+        self.specification = MappingProxyType(specification) if isinstance(specification, dict) else specification
         self.compatibility_key = compatibility_key
         self.scope_key = scope_key
         self.resources = None
@@ -51,6 +76,7 @@ class _ExecutionResourceGroup:
         self.closing = False
         self.closed = False
         self.module_type = None
+        self.lease_number = None
 
 
 class _MulticoreResourceManager:
@@ -62,9 +88,16 @@ class _MulticoreResourceManager:
         self._next_member_token = itertools.count()
         self._next_binding_id = itertools.count()
         self._groups: dict[int, _ExecutionResourceGroup] = {}
-        self.runtime_release: Optional[Callable[[], None]] = None
-        self._runtime_released = False
+        self._leases: dict[int, _Lease] = {}
         self.device_failed = False
+
+    def bind(self, group: _ExecutionResourceGroup, binding: Any, owner: RuntimeOwner | None) -> None:
+        """Deduplicate only the same owner object, even when distinct owners compare equal."""
+        group.binding = binding
+        group.binding_id = next(self._next_binding_id)
+        if owner is not None:
+            lease = self._leases.setdefault(id(owner), _Lease(owner, group.binding_id))
+            group.lease_number = lease.number
 
     def recycle(self, target: _ExecutionResourceGroup, binding: Any, signature: Any,
                 *, error: Exception | None = None) -> None:
@@ -77,7 +110,8 @@ class _MulticoreResourceManager:
             error: Local validation failure to include in the first binding vote.
         """
         bound = self._bound_groups(self._groups.values())
-        manifest = tuple((group.binding_id, group.resources.lifecycle_signature()) for group in bound)
+        manifest = tuple((group.binding_id, group.lease_number, group.resources.lifecycle_signature())
+                         for group in bound)
         states = []
         for group in bound:
             idle = not group.members and not group.closing and group.resources.can_close()
@@ -107,6 +141,7 @@ class _MulticoreResourceManager:
         if reusable is not None:
             target.resources, reusable.resources = reusable.resources, None
             target.binding, target.binding_id = reusable.binding, reusable.binding_id
+            target.lease_number = reusable.lease_number
             reusable.closed = True
             self._groups.pop(reusable.identifier)
 
@@ -187,20 +222,21 @@ class _MulticoreResourceManager:
                 group.closed = True
                 group.members.clear()
                 self._groups.pop(group.identifier, None)
-        if self.runtime_release is not None and not any(group.resources is not None
-                                                        for group in self._groups.values()):
-            _automatic.collective_call(
-                lambda: self._release_runtime(self.runtime_release),
-                stage="multicore Runtime release",
-            )
-            self.runtime_release = None
-            self._runtime_released = False
+        self._release_idle_leases()
 
-    def _release_runtime(self, release: Callable[[], None]) -> None:
-        """Keep successful local release idempotent until every peer acknowledges it."""
-        if not self._runtime_released:
-            release()
-            self._runtime_released = True
+    def _release_idle_leases(self) -> None:
+        """Retire leases in collective acquisition order after their last workspace closes."""
+        live = {group.lease_number for group in self._groups.values() if group.resources is not None}
+        for key, lease in tuple(self._leases.items()):
+            if lease.number not in live:
+                lease.closing = True
+                _automatic.collective_call(lease.release, stage="multicore Runtime release")
+                del self._leases[key]
+
+    def require_bindable(self) -> None:
+        """Do not reattach a lease whose collective retirement is still pending."""
+        if any(lease.closing for lease in self._leases.values()):
+            raise RuntimeError("Finish pending Runtime release before binding new resources")
 
     @staticmethod
     def _bound_groups(groups: Iterable[_ExecutionResourceGroup]) -> list[_ExecutionResourceGroup]:
@@ -209,7 +245,11 @@ class _MulticoreResourceManager:
 
     def _validate_collective_close(self, bound: list[_ExecutionResourceGroup]) -> None:
         """Require matching idle resources on every rank before release."""
-        manifest = tuple((group.binding_id, group.resources.lifecycle_signature()) for group in bound)
+        manifest = tuple((group.binding_id, group.lease_number, group.resources.lifecycle_signature())
+                         for group in bound)
+        # Explicit close can select only a subset. All peers must also agree which leases survive.
+        active = tuple((group.binding_id, group.lease_number) for group in self._bound_groups(self._groups.values()))
+        manifest = (manifest, active, tuple(lease.number for lease in self._leases.values()))
         ready = all(group.resources.can_close() for group in bound)
         peers = self._exchange((manifest, ready))
         if any(peer[0] != manifest for peer in peers):
@@ -329,7 +369,8 @@ class MulticoreModule(torch.nn.Module):
         """Require compatible, single-member groups before merging them."""
         for member in members:
             group = member._resource_group  # pylint: disable=protected-access
-            if group.compatibility_key != first_group.compatibility_key:
+            if (group.compatibility_key != first_group.compatibility_key
+                    or group.scope_key != first_group.scope_key):
                 raise ValueError(
                     "shared multicore modules must have identical configuration and scope."
                 )
@@ -357,12 +398,35 @@ class MulticoreModule(torch.nn.Module):
             member_token,
         )
 
-    def _reject_execution_binding(self, error: Exception) -> None:
+    @property
+    def resource_specification(self) -> Any:
+        """Return the group specification. Dictionary keys are read-only for consumers."""
+        return self._resource_group.specification
+
+    @property
+    def resources_shared(self) -> bool:
+        """Whether compatible serial modules share this workspace."""
+        return self._resource_group.shared
+
+    @property
+    def bound_resources(self) -> Any:
+        """Inspect the current resources without creating or transferring ownership."""
+        return self._resource_group.resources
+
+    def set_resource_compatibility_key(self, key: Any) -> None:
+        """Finish a layout-dependent compatibility key before the first binding."""
+        group = self._resource_group
+        if self._resource_closed or group.closed or group.closing or group.resources is not None:
+            raise RuntimeError("Resource compatibility can only change before first binding")
+        group.compatibility_key = key
+
+    def reject_execution_binding(self, error: Exception) -> None:
         """Join the existing first-use exchange even without a valid input tensor."""
-        _automatic.register(_RESOURCE_MANAGER.close_groups, self._root_group())
+        _RESOURCE_MANAGER.require_bindable()
+        _automatic.register(_RESOURCE_MANAGER.close_groups, self.resource_root())
         _RESOURCE_MANAGER.recycle(self._resource_group, None, None, error=error)
 
-    def _get_execution_resources(self, tensor: Any) -> Any:
+    def execution_resources(self, tensor: Any) -> Any:
         """Create or return resources bound to ``tensor`` device and dtype."""
         if _RESOURCE_MANAGER.device_failed:
             raise RuntimeError("NPU device trap requires a process restart")
@@ -373,20 +437,18 @@ class MulticoreModule(torch.nn.Module):
         group = self._resource_group
         binding = self._execution_binding(tensor)
         if group.resources is None:
+            _RESOURCE_MANAGER.require_bindable()
             group.module_type = type(self)
-            _automatic.register(_RESOURCE_MANAGER.close_groups, self._root_group())
-            _RESOURCE_MANAGER.recycle(group, binding, self._resource_signature(tensor))
+            _automatic.register(_RESOURCE_MANAGER.close_groups, self.resource_root())
+            _RESOURCE_MANAGER.recycle(group, binding, self.resource_signature(tensor))
         if group.resources is None:
             active_specs = _RESOURCE_MANAGER.active_specifications(group.scope_key)
-            group.resources = self._create_execution_resources(
+            group.resources = self.create_execution_resources(
                 tensor,
                 shared=group.shared,
                 active_specifications=active_specs,
             )
-            group.binding = binding
-            group.binding_id = next(_RESOURCE_MANAGER._next_binding_id)  # pylint: disable=protected-access
-            if _RESOURCE_MANAGER.runtime_release is None:
-                self._register_runtime_release(_RESOURCE_MANAGER, group.resources)
+            _RESOURCE_MANAGER.bind(group, binding, self.runtime_owner(group.resources))
         elif binding != group.binding:
             raise ValueError(
                 "multicore resources are bound to the first input device/dtype "
@@ -394,18 +456,18 @@ class MulticoreModule(torch.nn.Module):
             )
         return group.resources
 
-    def _resource_signature(self, tensor: Any) -> Any:
+    # Existing device replay runners use the original spelling.
+    _get_execution_resources = execution_resources
+
+    def resource_signature(self, tensor: Any) -> Any:
         """Identify a collective first binding without rank-local device indices."""
         return type(self).__module__, type(self).__qualname__, str(tensor.dtype)
 
-    def _register_runtime_release(
-        self,
-        manager: _MulticoreResourceManager,
-        resources: Any,
-    ) -> None:
-        """Optionally register a final release for resources with a shared Runtime."""
+    def runtime_owner(self, resources: Any) -> RuntimeOwner | None:
+        """Return the stable owner of one lease, or None for resources needing no final release."""
+        del resources
 
-    def _root_group(self) -> Any:
+    def resource_root(self) -> Any:
         """Return the communication dependency used by these resources."""
         return dist.group.WORLD
 
@@ -417,7 +479,7 @@ class MulticoreModule(torch.nn.Module):
         except AttributeError as error:
             raise TypeError("multicore modules require a Torch tensor input.") from error
 
-    def _create_execution_resources(
+    def create_execution_resources(
         self,
         tensor: Any,
         *,
@@ -430,7 +492,7 @@ class MulticoreModule(torch.nn.Module):
     def close(self) -> None:
         """Release this member, closing shared resources only after the last member.
 
-        Call in the same order on all WORLD ranks after the last backward.
+        Call in the same order on all communication Root ranks after the last backward.
         Recoverable failures retain ownership for retry; partially closed modules
         cannot execute again. Native communication failures may require restart.
         """

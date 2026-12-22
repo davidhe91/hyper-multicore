@@ -43,7 +43,7 @@ def bind_runtime(root: Path, declarations: Iterable[dict]) -> None:
     index = runpy.run_path(str(Path(__file__).resolve().parents[1] / "_wire.py"))["task_index"]
     tasks = index(program for item in declarations for program in item["programs"])
     optional = {"device_ub_bytes": "_device.py", "MulticoreModule": "modules/module.py",
-                "preserve_fp32_parameters": "modules/_precision.py"}
+                "RuntimeOwner": "modules/module.py", "preserve_fp32_parameters": "modules/_precision.py"}
     missing = tuple(name for name, path in optional.items() if not (root / path).is_file())
     source = source.replace("_UNAVAILABLE = ()", f"_UNAVAILABLE = {missing!r}")
     template.write_text(source.replace("_TASKS = None", f"_TASKS = {tasks!r}"), encoding="utf-8")
@@ -97,6 +97,17 @@ class Product:
     def communication(self) -> bool:
         """Whether any declared target uses communication."""
         return "shmem" in self.requirements({t for item in self.declarations for t in item["targets"]})
+
+    @property
+    def python_dependencies(self) -> list[str]:
+        """Collect explicitly declared runtime requirements of selected components."""
+        dependencies = set()
+        for name, options in self.recipes.items():
+            entries = options.get("python_dependencies", [])
+            if not isinstance(entries, list) or not all(isinstance(item, str) and item.strip() for item in entries):
+                raise ValueError(f"Invalid python_dependencies for {name}")
+            dependencies.update(entries)
+        return sorted(dependencies)
 
     def uses(self, capability: str) -> bool:
         """Whether at least one selected component needs a runtime feature."""
