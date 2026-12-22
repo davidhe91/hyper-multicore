@@ -24,6 +24,7 @@ from enum import Enum
 import struct
 from typing import Any, Literal
 
+from hyper_multicore._wire import task_labels
 from hyper_multicore.scheduler.config import (
     EVENT_INVALID_ID,
     INVALID_PROFILE_DESC_ID,
@@ -84,20 +85,10 @@ TASK_TYPE_NAMES = {
     106: "SwiGLUGrad",
     147: "SiTUGLU",
     148: "SiTUGLUGrad",
-    107: "MhcPost",
-    108: "MhcNormCast",
-    109: "MhcProjection",
-    110: "MhcMapping",
     111: "RmsNorm",
-    112: "MhcInputMix",
     113: "RmsNormGrad",
-    114: "MhcGradPrevA",
-    115: "MhcGradMapping",
-    116: "MhcGradPhiRms",
-    117: "MhcGradPrevXAndPost",
-    118: "MhcPostGrad",
-    119: "MhcGradPrevAAndMapping",
     141: "ShmemGetMem",
+    **task_labels(TaskType),
 }
 CORE_TYPE_NAMES = {
     1: "AIC",
@@ -887,19 +878,28 @@ def _duration_trace_event(
     }
 
 
-def _separate_task_spans(
-    events: list[dict[str, Any]], span_descriptors: frozenset[int], cycle_frequency_mhz: float,
-) -> list[dict[str, Any]]:
-    """Display nested spans on the same track without double-counting the enclosing task."""
-    def task_key(event):
-        args = event["args"]
-        return event["pid"], event["tid"], args.get("invocation_id"), args["task_id"]
+def _task_key(event):
+    """Associate each nested span with one invocation of its enclosing task."""
+    args = event["args"]
+    return event["pid"], event["tid"], args.get("invocation_id"), args["task_id"]
+
+
+def _nested_task_spans(events, span_descriptors):
+    """Group detached records before splitting enclosing task intervals."""
 
     spans = {}
     for event in events:
         args = event["args"]
         if event["ph"] == "X" and args["desc_id"] in span_descriptors:
-            spans.setdefault(task_key(event), []).append(event)
+            spans.setdefault(_task_key(event), []).append(event)
+    return spans
+
+
+def _separate_task_spans(
+    events: list[dict[str, Any]], span_descriptors: frozenset[int], cycle_frequency_mhz: float,
+) -> list[dict[str, Any]]:
+    """Display nested spans on the same track without double-counting the enclosing task."""
+    spans = _nested_task_spans(events, span_descriptors)
     if not spans:
         return events
 
@@ -910,7 +910,7 @@ def _separate_task_spans(
         if event["ph"] != "X" or args["desc_id"] < TASK_TYPE_DESC_BASE:
             result.append(event)
             continue
-        intervals = spans.get(task_key(event))
+        intervals = spans.get(_task_key(event))
         if intervals is None:
             result.append(event)
             continue

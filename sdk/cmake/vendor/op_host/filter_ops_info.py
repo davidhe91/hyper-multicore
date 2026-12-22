@@ -12,26 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Remove the MXFP8 device registrations from one generated arch22 ops-info file."""
+"""Remove generated device registrations excluded by the selected target."""
 
 from pathlib import Path
 import re
 import sys
 
 
-_MX_OP_SECTIONS = re.compile(
-    r"^\[HyperMegaMoeMxfp8(?:Grad)?\][ \t]*\n.*?(?=^\[|\Z)",
-    re.MULTILINE | re.DOTALL,
-)
-
-
-def _filter_device_ops(path: Path) -> None:
-    """Leave other generated operator sections intact."""
+def _filter_device_ops(path: Path, excluded: list[str]) -> None:
+    """Preserve every other section, including unrelated CANN defaults."""
+    names = "|".join(map(re.escape, excluded))
+    pattern = re.compile(r"^\[(?:" + names + r")\][ \t]*\n.*?(?=^\[|\Z)", re.MULTILINE | re.DOTALL)
     content = path.read_text(encoding="utf-8")
-    filtered = _MX_OP_SECTIONS.sub("", content)
+    filtered = pattern.sub("", content)
     if content != filtered:
         path.write_text(filtered, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    _filter_device_ops(Path(sys.argv[1]))
+    _filter_device_ops(Path(sys.argv[1]), sys.argv[2:])

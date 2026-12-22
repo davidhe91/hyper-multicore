@@ -35,7 +35,7 @@ from .soc_selection import ARCHITECTURES
 SCRIPTS = (
     "build.sh", "_build/assemble_multicore_source.py", "_build/merge_multicore_vendors.py",
     "_build/vendor_cache.py", "_build/soc_selection.py", "_build/prepare_dependencies.py",
-    "_build/dependencies.lock.json",
+    "_build/dependencies.lock.json", "_build/products.py", "native/compute/providers.json", "plan.py",
     "cmake/hardening.cmake",
     "shmem/_build/shmem_sdk.sh",
 )

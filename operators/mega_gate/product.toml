@@ -1,6 +1,18 @@
-recipe = "routing"
+wheel_label = "gate"
+build_hook = "native_build.py"
 wrapper = "gate"
 symbols = ["_mega_gate_route", "_mega_gate_route_grad"]
 schemas = ["mega_gate_route", "mega_gate_route_out", "mega_gate_route_grad"]
 runtime_headers = ["aiv_pipeline_worker.h", "cycle_trace_recorder.h", "task_tensor_dump.h", "runtime_config.hpp", "runtime_storage_bounds.h"]
 api_sources = ["hyper_mega_gate_grad/op_host/op_api/linear_index/linear_index.cpp"]
+required_sources = [
+    "hyper_mega_gate/op_kernel/route_pipeline.h",
+    "hyper_mega_gate/op_kernel/runtime/aiv_pipeline_worker.h",
+    "hyper_mega_gate/op_host/hyper_mega_gate_route_def.cpp",
+    "hyper_mega_gate/op_kernel/hyper_mega_gate_route.cpp",
+    "hyper_mega_gate_grad/op_kernel/route_grad_pipeline.h",
+    "hyper_mega_gate_grad/op_kernel/runtime/aiv_pipeline_worker.h",
+    "hyper_mega_gate_grad/op_host/hyper_mega_gate_route_grad_def.cpp",
+    "hyper_mega_gate_grad/op_host/op_api/linear_index/linear_index.cpp",
+    "hyper_mega_gate_grad/op_kernel/hyper_mega_gate_route_grad.cpp",
+]

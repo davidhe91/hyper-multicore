@@ -48,14 +48,14 @@ hp_generate_op_definitions()
 
 foreach(hp_soc IN LISTS HP_MULTICORE_REGISTERED_SOCS)
     set(hp_ops_ini "${ASCEND_AUTOGEN_PATH}/aic-${hp_soc}-ops-info.ini")
-    if(HP_EXPERT_UTILITIES AND (hp_soc STREQUAL "ascend910b" OR hp_soc STREQUAL "ascend910_93"))
+    if(HP_EXCLUDED_TYPES)
         # CANN generates default device entries even for schemas without an AddConfig for this SoC.
         execute_process(
-            COMMAND "${ASCEND_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/filter_mxfp8_ops_info.py" "${hp_ops_ini}"
+            COMMAND "${ASCEND_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/filter_ops_info.py" "${hp_ops_ini}" ${HP_EXCLUDED_TYPES}
             RESULT_VARIABLE hp_filter_result
         )
         if(NOT hp_filter_result STREQUAL "0")
-            message(FATAL_ERROR "Failed to filter MXFP8 from ${hp_ops_ini}: ${hp_filter_result}")
+            message(FATAL_ERROR "Failed to filter unselected entries from ${hp_ops_ini}: ${hp_filter_result}")
         endif()
     endif()
     if(NOT hp_soc STREQUAL ASCEND_COMPUTE_UNIT)

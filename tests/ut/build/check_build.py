@@ -120,7 +120,7 @@ class BuildChecks(unittest.TestCase):
         write(ops / "common/mega_moe/adapters/arch35/backward_epilogue.h")
         write(ops / "common/mega_moe/transport_task.h", '#include "data_plane/dual_qp_rma.h"\n')
         # pylint: disable-next=protected-access
-        for operator in (*ASSEMBLY._HYPER_OPERATORS, "hyper_mega_mhc", "hyper_mega_mhc_grad"):
+        for operator in BUILD.FULL.kernels_for("arch35"):
             write(ops / operator / "op_kernel/task.h")
         for name in ("device.h", "signal.h"):
             write(shmem / "cann" / name)
@@ -129,20 +129,20 @@ class BuildChecks(unittest.TestCase):
         dual = '#include "data_plane/rma.h"\n#include "data_plane/dual_qp_split.h"\n'
         write(shmem / "data_plane/dual_qp_rma.h", dual)
         write(shmem / "data_plane/dual_qp_split.h", "stripe fixture\n")
-        nn, transformer, mhc = (self.root / name for name in ("nn", "transformer", "mhc"))
-        # pylint: disable-next=protected-access
-        for root, paths in ((nn, ASSEMBLY._OPS_NN_PATHS),
-                            # pylint: disable-next=protected-access
-                            (transformer, ASSEMBLY._OPS_TRANSFORMER_PATHS),
-                            # pylint: disable-next=protected-access
-                            (mhc, ASSEMBLY._OPS_TRANSFORMER_MHC_PATHS)):
-            for relative in paths:
-                path = root / relative
-                write(path if path.suffix == ".h" else path / "fixture.h")
         output = self.root / "assembled"
-        with patch.object(ASSEMBLY, "_MULTICORE_OPS", ops), patch.object(ASSEMBLY, "_SHMEM_CCSRC", shmem):
-            # pylint: disable-next=protected-access
-            ASSEMBLY._compose_hyper_multicore_ops(output, nn, transformer, mhc)
+        shutil.copytree(ops, output)
+        pins = ASSEMBLY.provider_pins(BUILD.FULL.requirements(["arch22"]))
+        for name, pin in pins.items():
+            for relative in pin["spec"]["paths"]:
+                path = output / "providers" / name / relative
+                write(path if path.suffix == ".h" else path / "fixture.h")
+        for name in ("situ_glu", "situ_glu_grad"):
+            write(output / f"providers/situ/activation/{name}/op_kernel/{name}.hpp")
+        with patch.object(ASSEMBLY, "_REPO_ROOT", self.root):
+            shutil.copytree(shmem, self.root / "sdk/src/hmc_sdk/include/hmc_sdk/comm")
+            ASSEMBLY.materialize("shmem", pins, self.root, output, "arch22")
+        for callback in BUILD.FULL.hooks("assemble"):
+            callback(output, "arch22", pins)
         self.assertTrue((output / "common/mega_moe/adapters/arch35/moe_token_permute_grad.h").is_file())
         self.assertEqual((output / "shmem/data_plane/dual_qp_rma.h").read_text(), dual)
         self.assertEqual((output / "shmem/data_plane/dual_qp_split.h").read_text(), "stripe fixture\n")
@@ -209,7 +209,6 @@ class BuildChecks(unittest.TestCase):
                     "torch_cxx11_abi": True, "cann_version": "test"}
         all_names = ",".join(sorted(BUILD.FULL.components))
         self.assertEqual(BUILD.parse_arguments(["--component", all_names]).product, BUILD.FULL)
-        from itertools import combinations
         for name in [",".join(items) for size in (1, 2, 3)
                      for items in combinations(sorted(BUILD.FULL.components), size)]:
             product = BUILD.select(name)
@@ -256,7 +255,7 @@ class BuildChecks(unittest.TestCase):
         self.assertFalse(args.product.communication)
         self.assertLess(set(args.product.kernels), set(full.kernels))
         with patch.object(BUILD, "adapter_environment") as adapter_env:
-            BUILD.build_shared_host_planner(Path(sys.executable), "aarch64", args, SimpleNamespace(), self.root)
+            BUILD.build_shared_host(Path(sys.executable), "aarch64", args, SimpleNamespace(), self.root)
             adapter_env.assert_not_called()
         for options in (["--component", "unknown"], ["--component", "mega_gate", "--native-only"]):
             with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -415,6 +414,8 @@ class BuildChecks(unittest.TestCase):
             self.assertIn(f"-DSHMEM_OPS_LIB={common}/shmem/lib/{backend}/libhyper_multicore_shmem_ops.so",
                           binding)
 
+    @patch.object(ASSEMBLY, "export_headers", lambda pins, cache, name, target, paths:
+                  (target / paths[0]).mkdir(parents=True, exist_ok=True))
     def test_backend_handoff_reaches_bindings_and_rejects_mismatch(self):
         """Share Torch once and compile every requested binding against its own SDK."""
         previous_common = None
@@ -450,7 +451,7 @@ class BuildChecks(unittest.TestCase):
                     self.assertFalse((common / "stale-selection").exists())
                 write(common / "stale-selection")
                 previous_common = common
-                BUILD.build_shared_host_planner(Path(sys.executable), identity["host_arch"], args, run, common)
+                BUILD.build_shared_host(Path(sys.executable), identity["host_arch"], args, run, common)
                 _, record = BUILD.build_framework(Path(sys.executable), identity, common, sdks, args, run)
                 self._assert_framework_artifacts(commands, record, sdks, common)
                 if len(sdks) == 2:
@@ -816,7 +817,7 @@ time.sleep(30)
                 self.assertIn(f"-DSOC_TYPE={backend}", Path(fixture.env["TOOL_CALLS"]).read_text(encoding="utf-8"))
 
     def vendor_fixture(self, compile_soc: str, series: list[str]) -> Path:
-        """Build the smallest complete six-operator vendor with shared host fixtures."""
+        """Build a complete target inventory with shared host fixtures."""
         vendor = self.root / compile_soc / "hyper_multicore_nn"
         for name in ("op_api/lib/libcust_opapi.so", "op_impl/ai_core/tbe/op_tiling/liboptiling.so",
                      "op_impl/ai_core/tbe/op_tiling/lib/linux/aarch64/libcust_opmaster_rt2.0.so",
@@ -826,8 +827,8 @@ time.sleep(30)
         for soc in series:
             write(tbe / f"config/{soc}/aic-{soc}-ops-info.json", "{}")
         index = {}
-        for operator in ("hyper_mega_moe", "hyper_mega_moe_grad", "hyper_mega_mhc", "hyper_mega_mhc_grad",
-                         "hyper_mega_gate_route", "hyper_mega_gate_route_grad"):
+        arch = SOC_SELECTION.SOC_ARCHITECTURES[compile_soc]
+        for operator in sorted(BUILD.FULL.kernels_for(arch)):
             relative = f"{compile_soc}/{operator}/kernel"
             write(tbe / f"kernel/{relative}.o")
             write(tbe / f"kernel/{relative}.json", "{}")

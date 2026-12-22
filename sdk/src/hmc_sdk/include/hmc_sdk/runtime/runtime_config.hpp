@@ -473,7 +473,7 @@ __aicore__ inline bool areWorkerQueuesValid(__gm__ uint8_t *tiling, uint64_t cub
 }
 
 // Call after validating the header, before accessing dynamic metadata or scratch.
-__aicore__ inline bool isRuntimeTailValid(__gm__ uint8_t *tiling, uint64_t runtime_bytes, uint64_t local_experts) {
+__aicore__ inline bool isRuntimeTailValid(__gm__ uint8_t *tiling, uint64_t runtime_bytes, uint64_t group_count) {
   uint64_t capacity = getRuntimeTaskCapacity(tiling);
   uint64_t events = getRuntimeEventCapacity(tiling);
   uint64_t prefix = sizeof(RuntimeHeader) + events * (INT32_T_SIZE + sizeof(EventDesc)) +
@@ -482,7 +482,7 @@ __aicore__ inline bool isRuntimeTailValid(__gm__ uint8_t *tiling, uint64_t runti
   if (prefix >= RUNTIME_ADDRESS_SPACE_BYTES || runtime_bytes < prefix) {
     return false;
   }
-  if (local_experts != 0 && getDynamicGroupSize(tiling) != local_experts) {
+  if (group_count != 0 && getDynamicGroupSize(tiling) != group_count) {
     return false;
   }
   uint64_t required = prefix + getGroupedMatmulGroupListBytes(tiling) + ATOMIC_ADD_VALUE_LEN * INT32_T_SIZE;
@@ -539,7 +539,7 @@ __aicore__ inline bool isRuntimeHeaderValid(__gm__ uint8_t *runtime, uint64_t ru
 
 // Check byte and index bounds before reading variable-sized arrays.
 __aicore__ inline bool isRuntimeStorageValid(__gm__ uint8_t *tiling, uint64_t runtime_bytes,
-                                             uint64_t event_bytes, uint32_t ep_size = 1, uint64_t local_experts = 0) {
+                                             uint64_t event_bytes, uint32_t ep_size = 1, uint64_t group_count = 0) {
   if (runtime_bytes >= RUNTIME_ADDRESS_SPACE_BYTES || !isRuntimeHeaderValid(tiling, runtime_bytes)) {
     return false;
   }
@@ -549,7 +549,7 @@ __aicore__ inline bool isRuntimeStorageValid(__gm__ uint8_t *tiling, uint64_t ru
       !isReadyHandshakeStorageValid(tiling, event_bytes, events, ep_size)) {
     return false;
   }
-  return isRuntimeTailValid(tiling, runtime_bytes, local_experts) && areTaskIndexCountsValid(tiling, capacity);
+  return isRuntimeTailValid(tiling, runtime_bytes, group_count) && areTaskIndexCountsValid(tiling, capacity);
 }
 
 template <AscendC::HardEvent event>

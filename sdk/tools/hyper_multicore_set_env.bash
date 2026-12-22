@@ -54,7 +54,7 @@ if [[ ${_hp_multicore_status} -ne 0 ]]; then
     return 1
 fi
 if [[ ! -f "${_hp_multicore_set_env}" ]]; then
-    echo "[HP-NATIVE-PAYLOAD-MISSING] the installed wheel does not contain multicore/HyperMegaMoe." >&2
+    echo "[HP-NATIVE-PAYLOAD-MISSING] the installed wheel does not contain the native vendor payload." >&2
     echo "Expected activation script: ${_hp_multicore_set_env}" >&2
     echo "Check the wheel build warning or install a wheel built with multicore enabled." >&2
     unset _hp_multicore_python _hp_multicore_set_env _hp_multicore_status

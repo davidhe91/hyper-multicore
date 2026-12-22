@@ -3,7 +3,8 @@ name = "mega_moe"
 version = "1"
 sdk_api = "1"
 targets = ["arch22", "arch35"]
-requires = ["shmem", "gmm", "swiglu", "situ"]
+requires = ["shmem", "gmm", "permute_grad", "swiglu", "situ"]
+runtime_files = ["_wire_moe.inc"]
 exports = [
     {public_name="MegaMoeExperts", module="modules.mega_moe.module", symbol="MegaMoeExperts"},
     {public_name="MegaMoeRecomputeOptions", module="modules.mega_moe.recompute", symbol="MegaMoeRecomputeOptions"},
@@ -15,7 +16,8 @@ exports = [
 [sources]
 headers = ["torch/csrc/mxfp8_byte_tensor_list.h", "ops/common/grouped_matmul_task_options.h", "ops/common/shmem_task_options.h", "ops/common/swiglu_task_options.h"]
 python = [
-    "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py", "_automatic.py", "_collective.py", "_device.py",
+    "_wire.py",
+    "_capability_replica.py", "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py", "_automatic.py", "_collective.py", "_device.py",
     "modules/__init__.py", "modules/_precision.py", "modules/module.py", "modules/mega_moe", "experimental",
     "diagnostics", "scheduler", "tasks", "shmem/__init__.py", "shmem/_api.py", "shmem/_debug.py", "shmem/_lifecycle.py",
     "shmem/_ordering.py", "shmem/_runtime.py", "shmem/_transport.py", "shmem/_comm",
@@ -84,7 +86,7 @@ device_entry = "hyper_mega_moe_mxfp8"
 device_sources = ["ops/hyper_mega_moe_mxfp8/op_kernel/hyper_mega_moe_mxfp8.cpp"]
 ports = []
 targets = ["arch35"]
-requires = ["blaze", "mx_quant", "mx_grad", "token_permute"]
+requires = ["blaze", "mx_quant", "mx_grad", "token_permute", "common_headers"]
 
 [[programs]]
 entry = "mxfp8_grad"
@@ -96,4 +98,4 @@ device_entry = "hyper_mega_moe_mxfp8_grad"
 device_sources = ["ops/hyper_mega_moe_mxfp8_grad/op_kernel/hyper_mega_moe_mxfp8_grad.cpp"]
 ports = []
 targets = ["arch35"]
-requires = ["blaze", "mx_quant", "mx_grad", "token_permute"]
+requires = ["blaze", "mx_quant", "mx_grad", "token_permute", "common_headers"]

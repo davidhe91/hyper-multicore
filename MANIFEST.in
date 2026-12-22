@@ -2,7 +2,7 @@ include operators/full.toml
 include README.md README.en.md LICENSE Third_Party_Open_Source_Software_Notice
 include build.sh requirements.txt requirements-build.txt sdk/tools/hyper_multicore_build_info
 include .clang-format .codespellrc .pylintrc .gitattributes .pre-commit-config.yaml .markdownlint.jsonc
-recursive-include hyper_multicore *.yaml *.py *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.cmake CMakeLists.txt CPPLINT.cfg *.patch *.json *.ini *.md *.txt
+recursive-include hyper_multicore *.inc *.yaml *.py *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.cmake CMakeLists.txt CPPLINT.cfg *.patch *.json *.ini *.md *.txt
 recursive-include operators *.py *.py.in *.toml *.yaml *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.inc *.cmake *.patch *.json *.ini *.txt
 recursive-include sdk *.py *.py.in *.toml *.yaml *.sh *.bash *.asc *.cpp *.cc *.h *.hpp *.cmake *.patch *.json *.ini *.txt
 include sdk/LICENSE sdk/Third_Party_Open_Source_Software_Notice sdk/README.md sdk/MANIFEST.in sdk/tools/MANIFEST.in

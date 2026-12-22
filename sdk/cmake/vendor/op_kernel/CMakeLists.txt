@@ -25,8 +25,6 @@ npu_op_kernel_library(ascendc_kernels
 
 if(HP_WITH_COMM)
     set(HP_PROVIDER_INCLUDES
-        -I${HP_MULTICORE_SOURCE_ROOT}/arch35/include
-        -I${HP_MULTICORE_SOURCE_ROOT}/arch35
         -I${HP_SHMEM_SDK_ROOT}/src
         -I${HP_SHMEM_SDK_ROOT}/include
         -I${HP_SHMEM_SDK_ROOT}/src/device
@@ -40,15 +38,13 @@ npu_op_kernel_options(ascendc_kernels ALL OPTIONS
     -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc
     -I${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/asc/include/utils
     -I${CANN_OP_COMMON_INCLUDE}
+    ${HP_DEVICE_INCLUDES}
     ${HP_PROVIDER_INCLUDES}
     -Wno-macro-redefined
     -Wno-ignored-attributes
 )
 
 foreach(kernel IN LISTS HP_KERNEL_TYPES)
-    if(HP_ARCH35_${kernel} AND NOT EXISTS "${HP_MULTICORE_SOURCE_ROOT}/arch35/sources.json")
-        continue()
-    endif()
     npu_op_kernel_sources(ascendc_kernels
         OP_TYPE ${kernel}
         KERNEL_DIR ./${HP_KERNEL_DIR_${kernel}}

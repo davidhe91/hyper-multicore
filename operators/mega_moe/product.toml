@@ -1,10 +1,27 @@
-installed_headers = ["common/mega_moe/*.h"]
+device_includes = ["arch35/include", "arch35"]
+variant_keys = ["hot_replica"]
+forbidden_identities = ["aclnnMegaMoe", "aclnnHyperMegaMoE", "HyperMegaMoE"]
+wheel_label = "moe"
+build_hook = "native_build.py"
+installed_headers = ["common/*.h", "common/mega_moe/*.h"]
 torch_extension = "ops/common/mega_moe/utilities.cmake"
-recipe = "experts"
-replica_builder = "python/modules/mega_moe/hot_replica/build.py"
 required_files = ["modules/mega_moe/presets/aiv_bound.yaml"]
 wrapper = "moe"
 symbols = ["moe_token_permute_out", "moe_token_permute_from_mapping_out", "mega_moe_unpermute_grad_out", "mega_moe", "mega_moe_grad", "mega_moe_with_diagnostic_buffer", "mega_moe_grad_with_diagnostic_buffer", "moe_token_permute_grad", "zero_empty_expert_gradients", "route_offsets", "prepare_route", "bounded_route", "bounded_indexed_route", "mx_route_buffers", "mx_shared_forward_buffers", "mx_push_forward_buffers", "mx_push_backward_buffers", "bf16_forward_buffers", "bf16_backward_buffers"]
 schemas = ["mega_moe", "mega_moe_grad", "mega_moe_transport_version"]
 adapter_check = "torch/_moe_checks.py"
 tiling_dirs = ["hyper_mega_moe_mxfp8/op_host", "hyper_mega_moe_mxfp8_grad/op_host"]
+required_sources = [
+    "hyper_mega_moe/op_host/hyper_mega_moe_def.cpp",
+    "hyper_mega_moe/op_kernel/hyper_mega_moe.cpp",
+    "hyper_mega_moe/op_kernel/swi_glu/swi_glu.cpp",
+    "hyper_mega_moe/op_kernel/grouped_matmul/grouped_matmul.cpp",
+    "hyper_mega_moe_grad/op_host/hyper_mega_moe_grad_def.cpp",
+    "hyper_mega_moe_grad/op_kernel/hyper_mega_moe_grad.cpp",
+    "hyper_mega_moe_grad/op_kernel/swi_glu_grad/swi_glu_grad.cpp",
+    "common/mega_moe/transport_task.h",
+    "common/mega_moe/mxfp8_worker.h",
+    "common/mega_moe/op_host/mxfp8_schema.h",
+    "hyper_mega_moe_mxfp8/op_host/hyper_mega_moe_mxfp8_def.cpp",
+    "hyper_mega_moe_mxfp8_grad/op_host/hyper_mega_moe_mxfp8_grad_def.cpp",
+]

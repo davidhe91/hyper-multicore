@@ -81,29 +81,41 @@ class BuildPy(build_py):
             shutil.copytree(payload, Path(self.build_lib) / "hyper_multicore", dirs_exist_ok=True)
 
     @staticmethod
-    def _full_product(root: Path) -> None:
-        """Keep the installed import tree stable without shipping the development SDK."""
-        product = ROOT / "sdk"
-        sdk = ROOT / "sdk/src/hmc_sdk"
+    def _copy_modules(product: Path, root: Path) -> None:
+        """Copy declared runtime data and Python sources, rejecting ambiguous owners."""
         sources = [product, product / "adapters", ROOT / "hyper_multicore"]
         sources.extend(ROOT / "operators" / name / "python" for name in BUILD_HELPERS.FULL.components)
+        resources = {item for component in BUILD_HELPERS.FULL.declarations
+                     for item in component.get("runtime_files", ())}
         for source in sources:
             for item in source.rglob("*"):
                 path = item.relative_to(source)
                 if source == product and len(path.parts) > 1 and path.parts[0] not in {
                         "tasks", "modules", "diagnostics", "scheduler", "shmem", "ops"}:
                     continue
-                if (item.suffix not in {".py", ".yaml"} or "_build" in path.parts
+                if ((item.suffix not in {".py", ".yaml"} and path.as_posix() not in resources) or "_build" in path.parts
                         or path.as_posix() in {"plan.py", "setup.py", "_assets.py", "api.py", "__init__.py"}):
                     continue
                 destination = root / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.exists():
+                    raise ValueError(f"Duplicate installed file: {path}")
                 shutil.copyfile(item, destination)
+
+    @staticmethod
+    def _full_product(root: Path) -> None:
+        """Keep the installed import tree stable without shipping the development SDK."""
+        product = ROOT / "sdk"
+        sdk = ROOT / "sdk/src/hmc_sdk"
+        BuildPy._copy_modules(product, root)
         shutil.copyfile(ROOT / "hyper_multicore/api.py", root / "__init__.py")
         for directory, name in (("core", "scheduler/_core"), ("providers/comm", "shmem/_comm"),
                                 ("include/hmc_sdk/runtime", "ops/runtime/core")):
             shutil.copytree(sdk / directory, root / name, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("__pycache__"))
+        with (root / "ops/runtime/component_ids.inc").open("x", encoding="utf-8") as stream:
+            for path in sorted(root.glob("_wire_*.inc")):
+                stream.write(path.read_text(encoding="utf-8") + "\n")
         for path in (sdk / "providers/compute").glob("*.py"):
             if path.name != "__init__.py":
                 shutil.copyfile(path, root / "tasks" / path.name)

@@ -40,7 +40,6 @@ from .soc_selection import DEFAULT_SOC_LIST, SOC_ARCHITECTURES, SUPPORTED_SOCS
 COMPONENT_VERSION = "0.5.0"
 PYTHON_REQUIRES = ">=3.10"
 _MANIFEST = load_module("native_manifest")
-TYPED_MXFP8_TILER_LIBRARY = "lib/libhyper_multicore_qbmm_tiling.so"
 REQUIRED_LIBRARIES = (
     "lib/vendors/hyper_multicore_nn/op_api/lib/libcust_opapi.so",
 )
@@ -82,7 +81,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def source_files(root: Path):
+def source_files(root: Path) -> Iterator[Path]:
     """Exclude local packaging products without dropping the SDK's Python build package."""
     for directory in ("hyper_multicore", "sdk", "scripts", "operators"):
         for path in sorted((root / directory).rglob("*")):
@@ -242,7 +241,7 @@ def _kernel_index_resources(kernel_root: Path, index: Path, device_arch: str) ->
 
 
 def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str,
-                               operators=FULL.kernels) -> None:
+                               operators=FULL) -> None:
     """Apply the vendor build's required runtime-resource checks at packaging time."""
     if (
         not isinstance(soc_list, list)
@@ -261,7 +260,8 @@ def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str,
     for soc in soc_list:
         indexes = [vendor / f"kernel/config/{soc}/binary_info_config.json"]
         required = [*host_libraries, vendor / f"config/{soc}/aic-{soc}-ops-info.json", *indexes]
-        for operator in operators:
+        inventory = operators.kernels_for(SOC_ARCHITECTURES[soc])
+        for operator in inventory:
             index = vendor / f"kernel/config/{soc}/{operator}.json"
             required.append(index)
             indexes.append(index)
@@ -280,12 +280,11 @@ def _validate_vendor_resources(root: Path, soc_list: list[str], host_arch: str,
 def _validate_product(root: Path, info: dict) -> None:
     """Keep full product requirements independent of the standalone kernel inventory."""
     product = from_metadata(info)
-    operators = product.kernels
-    _validate_vendor_resources(root, info.get("soc_list"), info.get("host_arch"), operators)
+    _validate_vendor_resources(root, info.get("soc_list"), info.get("host_arch"), product)
     if product != FULL:
         if not (root / "__init__.py").is_file():
             raise RuntimeError("Invalid standalone package layout")
-        if not product.communication and ((root / "shmem").exists() or (root / "host").exists()):
+        if "shmem" not in product.requirements(info.get("targets", {})) and (root / "shmem").exists():
             raise RuntimeError("Invalid standalone package layout")
         for recipe in product.recipes.values():
             for name in recipe.get("required_files", ()):
@@ -299,12 +298,11 @@ def _validate_product(root: Path, info: dict) -> None:
             required = product.kernels_for(SOC_ARCHITECTURES[soc])
             if actual != required:
                 raise RuntimeError(f"Unexpected selected operator indexes: {soc}/{sorted(actual)}")
+        communication = {arch for arch in expected if "shmem" in product.requirements([arch])}
+        if set(info.get("providers", {}).get("comm", {})) != communication:
+            raise RuntimeError("Communication backends differ from the component plan")
         if info.get("targets") != expected:
             raise RuntimeError("Invalid standalone package layout")
-    if product.experts and "ascend950" in info["soc_list"]:
-        tiler = root / TYPED_MXFP8_TILER_LIBRARY
-        if not tiler.is_file() or not tiler.stat().st_size:
-            raise RuntimeError(f"Missing native payload file: {TYPED_MXFP8_TILER_LIBRARY}")
 
 
 def validate_payload(root: Path, info: dict) -> None:
@@ -327,6 +325,8 @@ def validate_payload(root: Path, info: dict) -> None:
     try:
         manifest = _MANIFEST.read_manifest(root)
         _MANIFEST.check_integrity(root, info, manifest)
+        for validate in from_metadata(info).hooks("validate_payload"):
+            validate(root, info, _MANIFEST, manifest["variants"])
     except (OSError, ValueError, KeyError) as error:
         raise RuntimeError(str(error)) from error
     expected_version = (

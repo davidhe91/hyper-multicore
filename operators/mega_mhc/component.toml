@@ -4,10 +4,12 @@ version = "1"
 sdk_api = "1"
 targets = ["arch22", "arch35"]
 requires = ["rms_norm", "sinkhorn"]
+runtime_files = ["_wire_mhc.inc", "_task_labels_mhc.json"]
 exports = [{public_name="MegaMhc", module="modules.mega_mhc", symbol="MegaMhc"}]
 
 [sources]
 python = [
+    "_wire.py",
     "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py",
     "modules/__init__.py", "modules/_precision.py", "modules/mega_mhc", "modules/mega_mhc_grad",
     "modules/mega_mhc_common.py", "diagnostics", "scheduler",

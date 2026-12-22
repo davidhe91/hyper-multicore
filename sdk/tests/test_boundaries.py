@@ -1,5 +1,17 @@
 # Copyright 2026 Huawei Technologies Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Check source boundaries in an exported SDK with no surrounding checkout."""
 
 import ast
@@ -36,7 +48,8 @@ def test_sdk_dependencies_are_one_way():
             if top == "hmc_sdk":
                 assert module.split(".")[0] in layers[owner], (path, name)
             elif top not in sys.stdlib_module_names:
-                assert (owner, top) in {("contract", "tomllib"), ("contract", "tomli"), ("build", "wheel")}, (path, name)
+                allowed = {("contract", "tomllib"), ("contract", "tomli"), ("build", "wheel")}
+                assert (owner, top) in allowed, (path, name)
 
 
 def test_device_headers_are_self_contained():
@@ -64,3 +77,16 @@ def test_native_assets_do_not_reference_an_operator_checkout():
                 continue
             source = path.read_text(encoding="utf-8")
             assert not re.search(r"(?:products/|operators/mega_|hyper_multicore.modules.mega_)", source), path
+
+
+def test_no_component_dispatch_in_native_or_runtime_code():
+    """Cover packaging, CMake, Host, Device and shell entry points as well as SDK Python."""
+    sdk = ROOT.parents[1]
+    forbidden = re.compile(r"mega_?(?:moe|gate|mhc)|hot_?replica|dsv3|TASK_(?:MHC|GATE)_"
+                           r"|Mhc(?:Post|Grad|Input|Mapping|Projection)|HP_EXPERT", re.I)
+    for path in sdk.rglob("*"):
+        if path.relative_to(sdk).parts[0] in {"build", "dist", "tests"} or "__pycache__" in path.parts:
+            continue
+        if path.suffix not in {".h", ".hpp", ".cpp", ".asc", ".py", ".in", ".bash", ".sh", ".cmake", ".txt"}:
+            continue
+        assert not forbidden.search(path.read_text(encoding="utf-8")), path

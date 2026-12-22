@@ -1,11 +1,26 @@
 # Copyright 2026 Huawei Technologies Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Build trusted, standalone CANN/Torch projects from the installed SDK."""
 
+from argparse import Namespace
+from collections.abc import Iterable
 from pathlib import Path
 import os
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -23,10 +38,19 @@ def _roots():
     return core, assets
 
 
-def initialize(destination: Path, *, shmem: bool = False):
+def _editable_copy(source, destination):
+    """Only change permissions on new private copies, including templates from read-only wheels."""
+    shutil.copytree(source, destination, ignore=_ignore)
+    for path in (destination, *destination.rglob("*")):
+        mode = path.stat().st_mode
+        if not mode & stat.S_IWUSR:
+            path.chmod(mode | stat.S_IWUSR)
+
+
+def initialize(destination: Path, *, shmem: bool = False) -> None:
     """Copy a complete editable project without downloading or importing a framework."""
     _, assets = _roots()
-    shutil.copytree(assets / "templates/vector_double", destination, ignore=_ignore)
+    _editable_copy(assets / "templates/vector_double", destination)
     if shmem:
         file = destination / "component.toml"
         text = file.read_text(encoding="utf-8")
@@ -34,6 +58,7 @@ def initialize(destination: Path, *, shmem: bool = False):
 
 
 def _components(projects):
+    """Validate short names and project roots before creating the work tree."""
     components = {}
     for path in projects:
         project = path.resolve(strict=True)
@@ -58,7 +83,7 @@ def _ignore(folder, entries):
     return ignored | ({"templates"} if Path(folder).name == "hmc_sdk_native" else set())
 
 
-def stage(projects, workdir):
+def stage(projects: Iterable[Path], workdir: Path) -> list[str]:
     """Make one private, self-contained build tree. Never overwrite the caller's files."""
     core, assets = _roots()
     projects = _components(projects)
@@ -71,7 +96,7 @@ def stage(projects, workdir):
         # Source and wheel use exactly the same asset inventory.
         runpy.run_path(str(assets / "_assets.py"))["copy_assets"](assets, sdk)
     else:
-        shutil.copytree(assets, sdk, ignore=_ignore)
+        _editable_copy(assets, sdk)
     shutil.copytree(core, sdk / "src/hmc_sdk", ignore=_ignore)
     for name, path in projects.items():
         shutil.copytree(path, root / "operators" / name, ignore=_ignore)
@@ -83,7 +108,7 @@ def stage(projects, workdir):
     return sorted(projects)
 
 
-def build_native(args):
+def build_native(args: Namespace) -> None:
     """Use the repository's planner, dependency locks, compilers and wheel checks."""
     root = args.workdir.resolve()
     names = stage(args.component, root)

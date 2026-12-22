@@ -57,12 +57,11 @@ endforeach()
 
 set(CANN_ROOT "$ENV{ASCEND_HOME_PATH}")
 include("${HP_SELECTED_SOURCES}")
-if(HP_TORCH_EXTENSION)
-    include("${HP_TORCH_EXTENSION}")
-else()
-    set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch" "${HP_COMPONENT_DIR}/ops")
-    add_library(hyper_multicore_torch SHARED ${HP_TORCH_SOURCES})
-endif()
+set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch" "${HP_COMPONENT_DIR}/ops")
+add_library(hyper_multicore_torch SHARED ${HP_TORCH_SOURCES})
+foreach(extension IN LISTS HP_TORCH_EXTENSIONS)
+    include("${extension}")
+endforeach()
 hp_apply_torch_cxx_standard(
     hyper_multicore_torch "${TORCH_CXX_STANDARD}")
 # Match the active op-plugin compatibility headers.

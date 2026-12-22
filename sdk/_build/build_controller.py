@@ -30,6 +30,8 @@ import signal
 import sys
 import threading
 import time
+from functools import partial
+
 from . import artifacts as HELPERS, framework_environments as FRAMEWORK
 from . import vendor_cache as VENDOR
 from . import command_runner as CONSOLE, build_workspace as WORKSPACE
@@ -117,10 +119,8 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
     env = adapter_environment(python, isolated=run.isolated)
     definitions = [f"-DHP_MULTICORE_VENDOR_ROOT={common / 'lib/vendors/hyper_multicore_nn'}"]
     product = getattr(args, "product", FULL)
-    if product.experts:
-        architectures = sorted({str(sdk["npu_arch"]) for sdk in sdks.values()})
-        definitions.extend([f"-DHP_ROUTE_SORT_HEADERS={common.parent / 'route-sort-headers'}",
-                            f"-DHP_MULTICORE_NPU_ARCHS={';'.join(architectures)}"])
+    for definitions_for in product.hooks("torch_definitions"):
+        definitions.extend(definitions_for(common, sdks))
     definitions.append(f"-DHP_SELECTED_SOURCES={common.parent / 'selected.cmake'}")
     compile_adapter(python, directory / "torch", payload, "torch", definitions, args, run, env, identifier)
     validate_elf(payload / "libhyper_multicore_torch.so", identity["host_arch"], run.commands, env)
@@ -133,28 +133,15 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
                         [f"-DSHMEM_OPS_LIB={common / sdk['shmem_root'] / 'libhyper_multicore_shmem_ops.so'}",
                          f"-DHP_SHMEM_SOC_TYPE={sdk['sdk_soc_type']}"],
                         args, run, selected_env, identifier + "-" + backend)
-        planner = None
-        replica_target = MANIFEST.HOT_REPLICA_BF16_TARGETS.get(backend)
-        if product.replica_builder and replica_target is not None and replica_target[0] in args.soc_list.split(","):
-            with run.commands.scope("HotReplica"):
-                replica_output = output / "hot_replica"
-                device_root = common / f"shmem/lib/{backend}/hot_replica"
-                standard = (directory / "torch/torch_cxx_standard.txt").read_text().strip()
-                run.commands(
-                    [str(python), str(product.replica_builder), "--phase", "adapter",
-                     "--device-root", str(device_root),
-                     "--sdk-root", str(Path(sdk["install_root"]) / "shmem"), "--cxx-standard", standard,
-                     "--output-dir", str(replica_output)],
-                    label=f"compile-{identifier}-hot_replica-{backend}", env=selected_env)
-                link_env = {**selected_env, "LD_LIBRARY_PATH": os.pathsep.join(
-                    [str(replica_output), str(device_root),
-                     selected_env.get("LD_LIBRARY_PATH", "")])}
-                validate_elf(replica_output / "_hot_replica_shared_bridge.so", identity["host_arch"],
-                             run.commands, link_env)
-                planner = common / MANIFEST.HOT_REPLICA_HOST_PLANNER
-                paths[replica_target[1]] = MANIFEST.hot_replica_bf16_paths(identifier, backend)
+        for adapter in product.hooks("adapter"):
+            additions = adapter(python, args, run, common, sdk, backend, selected_env, identifier,
+                                directory, output, identity, validate_elf)
+            if ((paths.keys() | identity.keys()) & additions.keys()
+                    or not additions.keys() <= set(product.variant_keys)):
+                raise ValueError("Duplicate or undeclared adapter artifact")
+            paths.update(additions)
         with run.commands.scope("Load"):
-            load_backend(python, payload, common, sdk, backend, run, selected_env, identifier, planner, product.replica_builder)
+            load_backend(python, payload, common, sdk, backend, run, selected_env, identifier)
         validate_elf(output / "hyper_multicore_shmem_torch.so", identity["host_arch"], run.commands, selected_env)
     record = {**identity, **paths, "id": identifier,
               "native_build_identity": {k: identity[k] for k in ("build_commit", "source_sha256", "build_fingerprint")}}
@@ -192,7 +179,7 @@ def compile_adapter(python: Path, work: Path, output: Path, kind: str, extra: li
 
 
 def load_backend(python: Path, payload: Path, common: Path, sdk: dict, backend: str,
-                 run: BuildContext, env: dict[str, str], identifier: str, planner: Path | None, builder: Path | None) -> None:
+                 run: BuildContext, env: dict[str, str], identifier: str) -> None:
     """Validate each dependency chain in a separate process without device initialization."""
     code = (
         "import ctypes,importlib.util,sys,torch,torch_npu; "
@@ -201,17 +188,11 @@ def load_backend(python: Path, payload: Path, common: Path, sdk: dict, backend: 
         "spec=importlib.util.spec_from_file_location('hyper_multicore_shmem_torch',sys.argv[5]); "
         "module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
         "assert module._debug_state()['backend_soc_type']==sys.argv[6], 'SHMEM backend mismatch'\n"
-        "if sys.argv[7]:\n"
-        "    sys.path.insert(0, sys.argv[8])\n"
-        "    from pathlib import Path\n"
-        "    from planner.receive import load_replica_planner\n"
-        "    load_replica_planner(Path(sys.argv[7]))\n"
     )
     root = common / sdk["shmem_root"]
     run.commands([str(python), "-c", code, *[str(root / path) for path in MANIFEST.SHMEM_DEPENDENCIES],
                   str(payload / "libhyper_multicore_torch.so"),
-                  str(payload / "shmem" / backend / "hyper_multicore_shmem_torch.so"), sdk["sdk_soc_type"],
-                  str(planner) if planner is not None else "", str(builder.parent) if builder else ""],
+                  str(payload / "shmem" / backend / "hyper_multicore_shmem_torch.so"), sdk["sdk_soc_type"]],
                  label=f"load-{identifier}-{backend}", env=env)
 
 
@@ -406,24 +387,36 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
     common = directory / "payload"
     env = FRAMEWORK.cann_tool_environment(python, isolated=False)
     product = getattr(args, "product", FULL)
-    if not product.communication:
-        return load_module("selected").build_selected(args, run, directory, identities, env), {}
     selected = load_module("selected")
     plan, pins = selected.prepare_plan(args, run, directory, identities, env)
-    recipes = [recipe.get("recipe", "native") for recipe in product.recipes.values()]
-    env.update(HP_COMPONENT_SOURCE=str(directory / "component"), HP_PRODUCT_COMPONENTS=",".join(recipes),
-               HP_REQUIRED_KERNELS=" ".join(product.kernels),
-               HP_REQUIRED_APIS=" ".join(item["host_entry"] for item in product.programs if "targets" not in item),
+    comm = {item["target"]: args.architectures[item["target"]] for item in plan["targets"]
+            if any(provider["name"] == "shmem" for provider in item["providers"])}
+    forbidden = [name for recipe in product.recipes.values() for name in recipe.get("forbidden_identities", ())]
+    env.update(HP_COMPONENT_SOURCE=str(directory / "component"), HP_PRODUCT_COMPONENTS=",".join(product.components),
+               HP_FORBIDDEN_IDENTITIES="|".join(forbidden),
+               HP_REQUIRED_APIS=" ".join(plan["host_entries"]),
                HP_SELECTED_SOURCES=str(directory / "selected.cmake"), HP_PRODUCT_PLAN=plan["fingerprint"])
+    for arch in args.architectures:
+        env["HP_KERNELS_" + arch] = " ".join(sorted(product.kernels_for(arch)))
+    run.commands([str(python), str(ROOT / "sdk/_build/assemble_multicore_source.py"), "--prepare"],
+                 label="prepare-providers", env=env)
     message(f"Common CANN tools: Python {python}; using caller environment")
     env.update(PYTHON_BIN=str(python), HP_NATIVE_STAGE="common", HP_COMPONENT_ROOT=str(common),
                HP_NATIVE_WORK_ROOT=str(directory / "work"), HP_SHMEM_WORK_ROOT=str(NATIVE / "sdk" / platform.machine()),
                HP_SHMEM_HANDOFF=str(directory / "sdk.json"))
-    if not product.experts:
-        run.commands(["bash", str(ROOT / "sdk/shmem/build.sh"), "--soc-list", args.soc_list,
-                      "--jobs", str(args.jobs)], label="communication-provider", env=env)
-        sdks = _communication_backends(directory, args.architectures)
-        return selected.build_selected(args, run, directory, identities, env, sdks, (plan, pins)), sdks
+    env["HP_COMM_SOCS"] = ",".join(soc for values in comm.values() for soc in values)
+    sdks = _compile_vendors(args, run, directory, env, comm)
+    export = partial(selected.assembly.export_headers, pins, NATIVE / "deps")
+    for artifacts in product.hooks("common_artifacts"):
+        artifacts(python, args, run, common, sdks, env, validate_elf, shmem_environment, export)
+    if product != FULL:
+        selected.stage_python(plan, directory, common)
+    run.events.append({"stage": "common", "compiled": True, "socs": args.soc_list})
+    return common, sdks
+
+
+def _compile_vendors(args, run, directory, env, comm):
+    """Use one vendor pipeline, with an optional communication SDK on each target."""
     origin = _source_identity(ROOT)
     env.update(HP_VENDOR_CACHE_ROOT=str(NATIVE), HP_VENDOR_ORIGIN=json.dumps(origin))
     if getattr(args, "clean", False):
@@ -434,58 +427,22 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
                "--soc-list", args.soc_list]
     prepared = json.loads(run.commands(command + ["--phase", "prepare", "--jobs", str(args.jobs)],
                                        label="common-prepare", env=env, capture=True))
-    sdks = _communication_backends(directory, args.architectures)
-    env.update(HP_OPS_NN_SOURCE=prepared["ops_nn_source"],
-               HP_OPS_TRANSFORMER_SOURCE=prepared["ops_transformer_source"],
-               HP_OPS_TENSOR_SOURCE=prepared.get("ops_tensor_source", ""),
-               HP_VENDOR_HOST_IDENTITY=prepared["host_input_identity"])
+    sdks = _communication_backends(directory, comm) if comm else {}
+    env["HP_VENDOR_HOST_IDENTITY"] = prepared["host_input_identity"]
     build_vendors(command, prepared["pending"], args.jobs, run, env)
-    if "arch35" in sdks:
-        run.commands([str(python), str(ROOT / "sdk/_build/assemble_multicore_source.py"),
-                      "--route-sort-headers", "--ops-transformer-source", prepared["ops_transformer_source"],
-                      "--work-dir", str(directory / "route-sort-headers")], label="route-sort-headers", env=env)
     run.commands(command + ["--phase", "merge"], label="common-merge", env=env)
-    if "arch35" in sdks:
-        tiler = common / HELPERS.TYPED_MXFP8_TILER_LIBRARY
-        run.commands(["bash", str(ROOT / "sdk/tools/build_qbmm_tiling.sh"), str(tiler)],
-                     label="compile-mxfp8-host-tiler", env=env)
-        validate_elf(tiler, platform.machine(), run.commands, env)
     run.vendor_requests = [json.loads(p.read_text())
                            for p in sorted((directory / "work").glob("vendor-request-*.json"))]
     for request in run.vendor_requests:
         run.events.append({"stage": "vendor", **{k: request[k] for k in
                           ("soc", "reused", "lookup_seconds", "compile_seconds") if k in request}})
-    for backend, (soc, _) in MANIFEST.HOT_REPLICA_BF16_TARGETS.items():
-        if not product.replica_builder or soc not in args.soc_list.split(","):
-            continue
-        sdk = sdks[backend]
-        replica_output = common / f"shmem/lib/{backend}/hot_replica"
-        replica_env = shmem_environment(env, common, sdk)
-        run.commands([str(python), str(product.replica_builder), "--phase", "common",
-                      "--npu-arch", str(sdk["npu_arch"]),
-                      "--sdk-root", str(Path(sdk["install_root"]) / "shmem"),
-                      "--output-dir", str(replica_output)],
-                     label=f"compile-hot_replica-device-{backend}", env=replica_env)
-        validate_elf(replica_output / "libhmc_hot_replica_kernels.so", platform.machine(), run.commands, replica_env)
-    if product != FULL:
-        selected.stage_python(plan, directory, common)
-    run.events.append({"stage": "common", "compiled": True, "socs": args.soc_list})
-    return common, sdks
+    return sdks
 
 
-def build_shared_host_planner(
-    python: Path, host_arch: str, args: argparse.Namespace, run: BuildContext, common: Path,
-) -> None:
-    """Build the Python ABI extension once for the entire wheel."""
-    product = getattr(args, "product", FULL)
-    if not product.replica_builder or "ascend910_93" not in args.soc_list.split(","):
-        return
-    planner = common / MANIFEST.HOT_REPLICA_HOST_PLANNER
-    env = adapter_environment(python, isolated=run.isolated)
-    run.commands([str(python), str(product.replica_builder),
-                  "--phase", "planner", "--output-dir", str(planner.parent)],
-                 label="compile-shared-hot_replica-planner", env=env)
-    validate_elf(planner, host_arch, run.commands, env)
+def build_shared_host(python: Path, host_arch: str, args: argparse.Namespace, run: BuildContext, common: Path) -> None:
+    """Build each selected host contribution once per wheel."""
+    for callback in getattr(args, "product", FULL).hooks("shared_host"):
+        callback(python, host_arch, args, run, common, adapter_environment(python, isolated=run.isolated), validate_elf)
 
 
 def compiler_budgets(count: int, jobs: int) -> list[int]:
@@ -611,7 +568,7 @@ def build_adapters(
     identities: list[dict], common: Path, sdk: dict[str, dict], transaction: SourceGuard,
 ) -> tuple[list[Path], list[dict]]:
     """Compile framework variants within the shared job budget and preserve matrix order."""
-    build_shared_host_planner(pythons[0], identities[0]["host_arch"], args, run, common)
+    build_shared_host(pythons[0], identities[0]["host_arch"], args, run, common)
     count = len(identities)
     budgets = compiler_budgets(count, args.jobs) if args.all else [args.jobs]
     message(f"Adapter schedule: {len(budgets)} concurrent framework variants; "
@@ -637,7 +594,7 @@ def _adapter_manifest(args, identity, records, backends):
         "variants": [
             {k: record[k] for k in
              ("id", "torch_release", "pta_release", "torch_cxx11_abi", "torch_so", "shmem_so",
-              *(key for _, key in MANIFEST.HOT_REPLICA_BF16_TARGETS.values())) if k in record}
+              *getattr(args, "product", FULL).variant_keys) if k in record}
             for record in records
         ],
         "validated_runtime_pairs": [],
@@ -646,8 +603,27 @@ def _adapter_manifest(args, identity, records, backends):
     if getattr(args, "product", FULL) != FULL:
         manifest.pop("architectures")
         manifest.update(schema_version=3, components=list(args.product.components), targets=args.architectures,
-                        providers={"comm": backends}, requires_comm=args.product.communication)
+                        providers={"comm": backends}, requires_comm=bool(backends),
+                        comm_targets=sorted(backends))
     return manifest
+
+
+def _backend_inventory(args, architectures):
+    """Merge opt-in component capabilities without overriding an existing provider."""
+    backends = {
+        name: {k: sdk[k] for k in ("shmem_root", "kernel_root", "npu_arch", "sdk_soc_type", "soc_list")}
+        for name, sdk in architectures.items()
+    }
+    for callback in getattr(args, "product", FULL).hooks("capabilities"):
+        for name, backend in backends.items():
+            features = callback(name, backend["soc_list"])
+            if not features:
+                continue
+            current = backend.setdefault("capabilities", {})
+            if current.keys() & features.keys():
+                raise ValueError("Conflicting backend capabilities")
+            current.update(features)
+    return backends
 
 
 def assemble_payload(
@@ -660,12 +636,7 @@ def assemble_payload(
     shutil.copytree(common, payload)
     for output, record in zip(outputs, records):
         shutil.copytree(output, payload / "adapters" / record["id"])
-    backends = {
-        name: {k: sdk[k] for k in ("shmem_root", "kernel_root", "npu_arch", "sdk_soc_type", "soc_list")}
-        for name, sdk in architectures.items()
-    }
-    if getattr(args, "product", FULL).replica_builder and "ascend910_93" in backends.get("arch22", {}).get("soc_list", ()):
-        backends["arch22"]["capabilities"] = {"bf16_replica_partials": True, "bf16_pull_runtime_rows": True}
+    backends = _backend_inventory(args, architectures)
     manifest = _adapter_manifest(args, identities[0], records, backends)
     write_json(payload / "adapters/manifest.json", manifest)
     info = {

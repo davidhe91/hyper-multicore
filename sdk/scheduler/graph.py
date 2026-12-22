@@ -15,31 +15,24 @@
 """Product operation identifiers and compatibility exports for graph callers."""
 from enum import Enum
 
+from hyper_multicore._wire import legacy_enum
 from hyper_multicore.scheduler._core.graph import ComputeGraph, OperatorNode, SplitSpec, TensorEffect, TensorSpec
 
 __all__ = ["ComputeGraph", "OperatorNode", "OpType", "SplitSpec", "TensorEffect", "TensorSpec"]
 
 
-class OpType(Enum):
-    """Operator kinds supported by the multicore compute graph."""
-
-    ALLTOALL    = "alltoall"
-    BARRIER     = "barrier"
-    AIV_PIPELINE = "aiv_pipeline"
-    GMM         = "gmm"
-    BMM         = "bmm"
-    REDUCE      = "reduce"
-    QUANTIZE    = "quantize"
-    SWIGLU_QUANT = "swiglu_quant"
-    SWIGLU_GRAD_QUANT = "swiglu_grad_quant"
-    SWIGLU      = "swiglu"
-    SWIGLU_GRAD = "swiglu_grad"
-    SITU_GLU = "situ_glu"
-    SITU_GLU_GRAD = "situ_glu_grad"
-    MHC_POST    = "mhc_post"
-    MHC_NORM_CAST = "mhc_norm_cast"
-    MHC_PROJECTION = "mhc_projection"
-    MHC_MAPPING = "mhc_mapping"
-    MHC_INPUT_MIX = "mhc_input_mix"
-    MHC_PIPELINE = "mhc_pipeline"
-    RMS_NORM = "rms_norm"
+OpType = legacy_enum(Enum, "OpType", "OP", {
+    "ALLTOALL": "alltoall",
+    "BARRIER": "barrier",
+    "AIV_PIPELINE": "aiv_pipeline",
+    "GMM": "gmm",
+    "BMM": "bmm",
+    "REDUCE": "reduce",
+    "QUANTIZE": "quantize",
+    "SWIGLU_QUANT": "swiglu_quant",
+    "SWIGLU_GRAD_QUANT": "swiglu_grad_quant",
+    "SWIGLU": "swiglu",
+    "SWIGLU_GRAD": "swiglu_grad",
+    "SITU_GLU": "situ_glu",
+    "SITU_GLU_GRAD": "situ_glu_grad",
+}, trailing={"RMS_NORM": "rms_norm"})

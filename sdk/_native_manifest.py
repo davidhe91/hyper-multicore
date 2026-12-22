@@ -22,6 +22,8 @@ from importlib import metadata, util
 import json
 from pathlib import Path
 import re
+import runpy
+import sys
 
 SHMEM_DEPENDENCIES = (
     "shmem/libhyper_multicore_shmem_utils.so",
@@ -30,11 +32,27 @@ SHMEM_DEPENDENCIES = (
 )
 SHMEM_RESOURCES = (*SHMEM_DEPENDENCIES,
                    "shmem/aclshmem_bootstrap_uid.so", "shmem/aclshmem_bootstrap_config_store.so")
-HOT_REPLICA_HOST_PLANNER = "host/_replica_host.so"
 NATIVE_PAYLOAD_DIRS = ("lib", "shmem/lib", "adapters", "host")
-HOT_REPLICA_BF16_TARGETS = {
-    "arch22": ("ascend910_93", "hot_replica"),
-}
+
+
+def _capabilities():
+    """Use package-owned validators only, never code from an input manifest or payload path."""
+    package = sys.modules.get(__package__)
+    roots = getattr(package, "__path__", ()) if __package__ == "hyper_multicore" else ()
+    files = [path for root in roots for path in sorted(Path(root).glob("_capability_*.py"))]
+    return tuple(runpy.run_path(str(path)) for path in files)
+
+
+_CAPABILITIES = _capabilities()
+_VARIANT_KEYS = tuple(key for extension in _CAPABILITIES for key in extension["VARIANT_KEYS"])
+
+
+def __getattr__(name):  # pylint: disable=invalid-name
+    """Resolve private legacy aliases only for installed capability modules."""
+    for extension in _CAPABILITIES:
+        if name in extension.get("LEGACY_NAMES", ()):
+            return extension[name]
+    raise AttributeError(name)
 
 
 def framework_package(package: str) -> dict:
@@ -114,16 +132,6 @@ def variant_selection_key(variant: dict) -> tuple[str, tuple[str, str, bool]]:
     return identifier, key
 
 
-def hot_replica_bf16_paths(identifier: str, backend: str) -> dict[str, str]:
-    """Describe one architecture's BF16 replica bank and Torch bridge."""
-    return {
-        "soc": HOT_REPLICA_BF16_TARGETS[backend][0],
-        "kernels": f"shmem/lib/{backend}/hot_replica/libhmc_hot_replica_kernels.so",
-        "bridge": f"adapters/{identifier}/shmem/{backend}/hot_replica/_hot_replica_shared_bridge.so",
-        "planner": HOT_REPLICA_HOST_PLANNER,
-    }
-
-
 def validate_adapter_paths(root: Path, variant: dict, backends: dict) -> None:
     """Require the shared Torch adapter and one binding for each packaged backend."""
     expected_torch = f"adapters/{variant['id']}/libhyper_multicore_torch.so"
@@ -136,30 +144,8 @@ def validate_adapter_paths(root: Path, variant: dict, backends: dict) -> None:
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Missing adapter resource: {expected}")
 
-    for backend, (_, key) in HOT_REPLICA_BF16_TARGETS.items():
-        replica = variant.get(key)
-        if replica is not None:
-            _validate_replica_adapter(root, variant["id"], backend, backends.get(backend, {}), replica)
-
-
-def _validate_replica_adapter(root: Path, identifier: str, backend: str, architecture: dict, replica: dict) -> None:
-    """Check the replica payload, including the supported older manifest layouts."""
-    expected = hot_replica_bf16_paths(identifier, backend)
-    if isinstance(replica, dict):
-        # Older compatible adapters can omit the native planner and package the A3 allocator instead.
-        legacy_planner = f"adapters/{identifier}/shmem/{backend}/hot_replica/_replica_host.so"
-        if replica.get("planner") == legacy_planner:
-            expected["planner"] = legacy_planner
-        elif "planner" not in replica:
-            expected.pop("planner")
-            if backend == "arch22" and "allocator" in replica:
-                expected["allocator"] = f"adapters/{identifier}/shmem/arch22/hot_replica/_a3_allocator.so"
-    if replica != expected or expected["soc"] not in architecture.get("soc_list", []):
-        raise ValueError("Invalid HotReplica adapter capability or artifact paths")
-    for key in (key for key in expected if key != "soc"):
-        path = resource_path(root, expected[key])
-        if not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"Missing HotReplica artifact: {key}")
+    for extension in _CAPABILITIES:
+        extension["validate"](root, variant, backends, resource_path)
 
 
 def validate_architecture(root: Path, name: str, backend: dict) -> None:
@@ -196,6 +182,19 @@ def validate_architectures(root: Path, backends: dict) -> None:
         raise ValueError("Duplicate SHMEM backend architecture or SoC")
 
 
+def _validate_comm_targets(root, manifest, targets, backends):
+    """Check the communication subset independently of local-only architectures."""
+    if bool(backends) is not manifest.get("requires_comm", bool(backends)):
+        raise ValueError("Communication providers disagree with selected components")
+    expected = manifest.get("comm_targets", sorted(targets) if backends else [])
+    if sorted(backends) != expected or not set(backends) <= targets.keys():
+        raise ValueError("Communication target inventory mismatch")
+    if backends:
+        validate_architectures(root, backends)
+        if any(backend["soc_list"] != targets[arch] for arch, backend in backends.items()):
+            raise ValueError("Communication providers disagree with device targets")
+
+
 def _selected_targets(root: Path, manifest: dict) -> None:
     """Check local kernels independently of communication provider availability."""
     targets = manifest.get("targets")
@@ -209,12 +208,7 @@ def _selected_targets(root: Path, manifest: dict) -> None:
             or not isinstance(targets, dict) or not targets or not isinstance(providers["comm"], dict)):
         raise ValueError("Invalid standalone adapter manifest")
     backends = providers["comm"]
-    if bool(backends) is not manifest.get("requires_comm", "mega_moe" in components):
-        raise ValueError("Communication providers disagree with selected components")
-    if backends:
-        validate_architectures(root, backends)
-        if {arch: backend["soc_list"] for arch, backend in backends.items()} != targets:
-            raise ValueError("Communication providers disagree with device targets")
+    _validate_comm_targets(root, manifest, targets, backends)
     kernel = root / "lib/vendors/hyper_multicore_nn/op_impl/ai_core/tbe/kernel"
     _check_kernel_indexes(kernel, targets)
 
@@ -326,7 +320,7 @@ def validate_variant_provenance(record: dict, variant: dict) -> None:
             or release(record["pta_version"]) != variant["pta_release"]):
         raise ValueError(f"Adapter branch disagrees with actual build: {variant['id']}")
     paths = ("torch_release", "pta_release", "torch_cxx11_abi", "torch_so", "shmem_so",
-             *(key for _, key in HOT_REPLICA_BF16_TARGETS.values()))
+             *_VARIANT_KEYS)
     if any(record.get(key) != variant.get(key) for key in paths):
         raise ValueError(f"Adapter provenance mismatch: {variant['id']}")
 

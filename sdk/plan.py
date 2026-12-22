@@ -18,6 +18,7 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -26,11 +27,19 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib
 
+from _wire import records
+from _build.products import requirements
+from _build.soc_selection import ARCHITECTURES
 from hmc_sdk import FrameworkVariant, Provider, load_component, resolve
 
 HERE = Path(__file__).resolve().parent
 OPERATORS = HERE.parent / "operators"
 SDK = HERE.parent / "sdk/src/hmc_sdk"
+
+
+def _declaration(name):
+    with (OPERATORS / name / "component.toml").open("rb") as stream:
+        return tomllib.load(stream)
 
 
 def _product(name):
@@ -79,6 +88,17 @@ def _copy(root, name, source):
         raise ValueError(f"Conflicting component file: {name}")
 
 
+def _project_tasks(root, name):
+    """Merge common task writers with local lowering implementations."""
+    _copy(root, "tasks", HERE / "tasks")
+    for path in (SDK / "providers/compute").glob("*.py"):
+        if path.name != "__init__.py":
+            _copy(root, "tasks/" + path.name, path)
+    local = OPERATORS / name / "python/tasks"
+    if local.is_dir():
+        _copy(root, "tasks", local)
+
+
 def _inputs(root, name, manifest, product):
     """Project explicit source files even when they have no enclosing include directory."""
     sources = manifest["sources"]
@@ -86,6 +106,8 @@ def _inputs(root, name, manifest, product):
     inputs.difference_update({"__init__.py", "torch/ops.py", "torch/_checks.py"})
     inputs.update(path for path in sources["include_dirs"] if path not in {"ops/runtime", "torch/csrc"})
     inputs.update(manifest.get("runtime_files", ()))
+    if "scheduler" in inputs or any(path.startswith("scheduler/") for path in inputs):
+        inputs.add("_wire.py")
     for field in ("host", "device", "patches"):
         inputs.update(sources.get(field, ()))
     for program in manifest["programs"]:
@@ -102,13 +124,7 @@ def _inputs(root, name, manifest, product):
         _copy(root, "ops/runtime/core", headers)
     if "tasks" in inputs:
         inputs.remove("tasks")
-        _copy(root, "tasks", HERE / "tasks")
-        for path in (SDK / "providers/compute").glob("*.py"):
-            if path.name != "__init__.py":
-                _copy(root, "tasks/" + path.name, path)
-        local = OPERATORS / name / "python/tasks"
-        if local.is_dir():
-            _copy(root, "tasks", local)
+        _project_tasks(root, name)
     for path in sorted(inputs):
         _copy(root, path, _source(name, path))
     if "shmem/ccsrc" in inputs:
@@ -117,7 +133,40 @@ def _inputs(root, name, manifest, product):
         _copy(root, "scheduler/_core", SDK / "core")
 
 
-def _project(work, names):
+def _claim(owners, names, component, kind):
+    for name in names:
+        if not name.isidentifier() or name in owners:
+            raise ValueError(f"Invalid or duplicate {kind} {name}: {component}, {owners.get(name)}")
+        owners[name] = component
+
+
+def _claim_resources(manifest, resources, name):
+    """Reserve each runtime path before any copied file can shadow it."""
+    for path in manifest.get("runtime_files", ()):
+        key = Path(path).as_posix()
+        if key in resources or key.startswith(("recipes/", "adapters/", "lib/", "host/")) or key in {
+                "component.toml", "__init__.py", "build_info.json", "torch/ops.py", "torch/_checks.py"}:
+            raise ValueError(f"Conflicting runtime file: {key}")
+        resources[key] = name
+
+
+def _legacy_header(root):
+    """Validate private wire constants and emit the C++ compatibility table."""
+    definitions = sorted(root.glob("_wire_*.inc"))
+    if definitions:
+        constants = records(definitions)
+        base = (HERE / "ops/runtime/runtime_config.hpp").read_text(encoding="utf-8")
+        for key, value in re.findall(r"\b((?:TASK|DYNAMIC)_\w+)\s*=\s*(\d+)", base):
+            group = constants[key.partition("_")[0]]
+            if key in group or int(value) in group.values():
+                raise ValueError(f"Component conflicts with reserved id: {key}")
+        header = root / "ops/runtime/component_ids.inc"
+        with header.open("x", encoding="utf-8") as stream:
+            for path in definitions:
+                stream.write(path.read_text(encoding="utf-8") + "\n")
+
+
+def _project(work, names, targets=tuple(ARCHITECTURES)):
     """Assemble shared Python bindings once, then fingerprint every component."""
     root = work / "component"
     root.mkdir()
@@ -125,14 +174,32 @@ def _project(work, names):
     schemas = []
     bindings = ["from ._registration import _load_native"]
     checks = []
+    symbols = {"_load_native": "runtime"}
+    registrations = {}
+    variants = dict.fromkeys(("id", "torch_release", "pta_release", "torch_cxx11_abi", "torch_so", "shmem_so"),
+                             "adapter")
+    extensions = {}
+    resources = {}
+    reserved = {"MegaKernelDiagnostics", "prepare_mega_kernel_diagnostics", "validate_mega_kernel_diagnostic_contract",
+                "EXPORTS", "__all__", "__getattr__", "import_module", "Any"}
+    comm = set()
     for name in names:
-        with (OPERATORS / name / "component.toml").open("rb") as stream:
-            manifest = tomllib.load(stream)
+        manifest = _declaration(name)
         product = _product(name)
+        _claim_resources(manifest, resources, name)
+        _claim(symbols, product["symbols"], name, "wrapper symbol")
+        _claim(registrations, product["schemas"], name, "schema")
+        _claim(variants, product.get("variant_keys", ()), name, "adapter key")
+        if not product["wrapper"].isidentifier():
+            raise ValueError(f"Invalid wrapper for {name}")
+        if "torch_extension" in product:
+            extension = product["torch_extension"]
+            if extension in extensions:
+                raise ValueError(f"Duplicate Torch extension: {extension}")
+            extensions[extension] = name
         _inputs(root, name, manifest, product)
-        if product.get("recipe", "native") not in {"native", "routing", "sinkhorn", "experts"}:
-            raise ValueError(f"Unknown native recipe for {name}")
-        if "shmem" in manifest.get("requires", ()):
+        if "shmem" in requirements(manifest, targets):
+            comm.add(name)
             for source in sorted((HERE / "shmem").glob("*.py")):
                 _copy(root, "shmem/" + source.name, source)
             _copy(root, "shmem/_comm", SDK / "providers/comm")
@@ -142,7 +209,7 @@ def _project(work, names):
         if "adapter_check" in product:
             checks.append(Path(product["adapter_check"]).name)
         for item in manifest["exports"]:
-            if item["public_name"] in exports:
+            if item["public_name"] in exports or item["public_name"] in reserved:
                 raise ValueError(f"Duplicate public export: {item['public_name']}")
             exports[item["public_name"]] = (item["module"], item["symbol"])
         schemas.extend(product["schemas"])
@@ -157,6 +224,12 @@ def _project(work, names):
             stream.write('    import runpy, pathlib\n')
             stream.write(f'    checks = pathlib.Path(__file__).with_name("{check}")\n')
             stream.write('    runpy.run_path(str(checks))["check_adapter"]()\n')
+    _legacy_header(root)
+    return _snapshots(root, names, comm)
+
+
+def _snapshots(root, names, comm):
+    """Include build-only hooks in the fingerprint without shipping them to users."""
     components = []
     for name in names:
         shutil.copyfile(OPERATORS / name / "component.toml", root / "component.toml")
@@ -165,7 +238,10 @@ def _project(work, names):
             raise ValueError(f"Component name mismatch: {component.name} vs {name}")
         hashes = dict(component.file_hashes)
         runtime = set(component.runtime_files)
-        if "shmem" in component.requires:
+        if (root / "_wire.py").exists():
+            runtime.add("_wire.py")
+            hashes["_wire.py"] = hashlib.sha256((root / "_wire.py").read_bytes()).hexdigest()
+        if name in comm:
             for path in [*(root / "shmem").rglob("*.py"), *(root / filename for filename in
                                                                ("_automatic.py", "_collective.py", "_device.py"))]:
                 relative = path.relative_to(root).as_posix()
@@ -175,8 +251,18 @@ def _project(work, names):
         recipe_path = f"recipes/{name}/product.toml"
         _copy(root, recipe_path, recipe)
         hashes[recipe_path] = hashlib.sha256(recipe.read_bytes()).hexdigest()
+        inputs = [recipe_path]
+        hook = _product(name).get("build_hook")
+        if hook:
+            source = OPERATORS / name / hook
+            if not source.resolve().is_relative_to((OPERATORS / name).resolve()) or source.suffix != ".py":
+                raise ValueError(f"Invalid build hook: {hook}")
+            staged = f"recipes/{name}/{hook}"
+            _copy(root, staged, source)
+            hashes[staged] = hashlib.sha256(source.read_bytes()).hexdigest()
+            inputs.append(staged)
         components.append(replace(component, runtime_files=tuple(sorted(runtime)),
-                                  build_inputs=(recipe_path,),
+                                  build_inputs=tuple(inputs),
                                   file_hashes=tuple(sorted(hashes.items()))))
     (root / "component.toml").unlink()
     return components
@@ -187,8 +273,9 @@ def _host_inputs(plan):
 
     host = [Path(name).relative_to("ops") for _, name in plan.host_sources]
     api = [path for path in host if path.parent.name == "op_api"]
-    products = [_product(component.name) for component in plan.components]
-    api.extend(Path(path) for item in products for path in item.get("api_sources", ()))
+    products = list(map(_product, (component.name for component in plan.components)))
+    for product in products:
+        api.extend(map(Path, product.get("api_sources", ())))
     headers = [path.with_suffix(".h") for path in api if path.name.startswith("aclnn_")]
     host_dirs = sorted({path.parent.parent for path in headers})
     providers = []
@@ -209,34 +296,54 @@ def _host_inputs(plan):
     }
 
 
-def _generate(plan, root):
-    """Translate the validated closure into CANN and Torch source lists."""
-    enabled = any("shmem" in component.requires for component in plan.components)
-    lines = ["set(HP_WITH_COMM ON)"] if enabled else []
-    if any(_product(item.name).get("recipe") == "experts" for item in plan.components):
-        lines.append("set(HP_EXPERT_UTILITIES ON)")
-    for key, paths in _host_inputs(plan).items():
-        values = " ".join('"$' + '{HP_MULTICORE_SOURCE_ROOT}/' + str(path) + '"' for path in paths)
-        lines.append(f"set({key} {values})")
-    lines.append("set(HP_KERNEL_TYPES " + " ".join(plan.host_entries) + ")")
-    for program in (item for component in plan.components for item in component.programs):
-        source, = program.device_sources
-        kernel = Path(source).relative_to("ops")
-        if program.targets == ("arch35",):
-            lines.append(f"set(HP_ARCH35_{program.host_entry} ON)")
-        lines.append(f"set(HP_KERNEL_DIR_{program.host_entry} {kernel.parent})")
-        lines.append(f"set(HP_KERNEL_FILE_{program.host_entry} {kernel.name})")
+def _target_options(plan, lines):
+    """Emit independent kernel and provider choices for each CANN invocation."""
+    inventory = {program["host_entry"] for component in plan.components
+                 for program in _declaration(component.name)["programs"]}
+    for target in plan.targets:
+        soc = ARCHITECTURES[target.target]["compile_soc"]
+        enabled = [p.host_entry for c in plan.components for p in c.programs if target.target in p.targets]
+        excluded = sorted(inventory.difference(enabled))
+        comm = any(item.name == "shmem" for item in target.providers)
+        lines.extend([f'if(ASCEND_COMPUTE_UNIT STREQUAL "{soc}")',
+                      "  set(HP_KERNEL_TYPES " + " ".join(enabled) + ")",
+                      "  set(HP_EXCLUDED_TYPES " + " ".join(excluded) + ")",
+                      "  set(HP_WITH_COMM " + ("ON" if comm else "OFF") + ")", "endif()"])
+
+
+def _torch_sources(plan, root, lines):
+    """Validate and append all contributions to the common Torch adapter."""
     lines.append('set(HP_COMPONENT_DIR "${CMAKE_CURRENT_LIST_DIR}/component")')
     extensions = [item["torch_extension"] for item in map(_product, (c.name for c in plan.components))
                   if "torch_extension" in item]
-    if extensions:
-        extension, = extensions
-        if not (root / extension).is_file() or not (root / extension).resolve().is_relative_to(root.resolve()):
+    for extension in extensions:
+        if (Path(extension).is_absolute() or ".." in Path(extension).parts
+                or not (root / extension).is_file() or not (root / extension).resolve().is_relative_to(root.resolve())):
             raise ValueError(f"Invalid Torch extension: {extension}")
-        lines.append('set(HP_TORCH_EXTENSION "${HP_COMPONENT_DIR}/' + extension + '")')
+        lines.append('list(APPEND HP_TORCH_EXTENSIONS "${HP_COMPONENT_DIR}/' + extension + '")')
     torch = ['"${HP_COMPONENT_DIR}/' + path + '"' for component in plan.components
              for path in component.sources.torch]
     lines.append("set(HP_TORCH_SOURCES " + " ".join(torch) + ")")
+
+
+def _generate(plan, root):
+    """Translate the validated closure into CANN and Torch source lists."""
+    lines = []
+    _target_options(plan, lines)
+    for item in plan.components:
+        for path in _product(item.name).get("device_includes", ()):
+            if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+                raise ValueError(f"Invalid device include: {path}")
+            lines.append('list(APPEND HP_DEVICE_INCLUDES "-I${HP_MULTICORE_SOURCE_ROOT}/' + path + '")')
+    for key, paths in _host_inputs(plan).items():
+        values = " ".join('"$' + '{HP_MULTICORE_SOURCE_ROOT}/' + str(path) + '"' for path in paths)
+        lines.append(f"set({key} {values})")
+    for program in (item for component in plan.components for item in component.programs):
+        source, = program.device_sources
+        kernel = Path(source).relative_to("ops")
+        lines.append(f"set(HP_KERNEL_DIR_{program.host_entry} {kernel.parent})")
+        lines.append(f"set(HP_KERNEL_FILE_{program.host_entry} {kernel.name})")
+    _torch_sources(plan, root, lines)
     (root.parent / "selected.cmake").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -245,11 +352,13 @@ def main() -> None:
     work = Path(sys.argv[1])
     request = json.loads(sys.argv[2])
     root = work / "component"
-    components = _project(work, request["components"])
+    components = _project(work, request["components"], request["targets"])
     providers = []
     for name, pin in request["pins"].items():
         identity = json.dumps(pin, sort_keys=True).encode()
-        providers.append(Provider(name, pin["commit"], hashlib.sha256(identity).hexdigest(), ("arch22", "arch35")))
+        providers.append(Provider(name, pin["commit"], hashlib.sha256(identity).hexdigest(),
+                                  tuple(pin.get("architectures", ARCHITECTURES)),
+                                  tuple(pin.get("spec", {}).get("overlay", ()))))
     variants = [FrameworkVariant(**item) for item in request["variants"]]
     plan = resolve(components, request["targets"], lock=providers, variants=variants,
                    toolchain=request["toolchain"])

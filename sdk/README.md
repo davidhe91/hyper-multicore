@@ -58,17 +58,48 @@ PY
 2. 需要队列时在组件内声明任务与原语，使用下文的 `bind_dispatch`、`PlanWriter` 和设备头。存量训练组件也可使用
    `scheduler` 与 `tasks` 的运行时适配。选择策略、动态路由、重计算、梯度和资源退出顺序由组件负责。
    `hmc_sdk` 仅供开发和构建，部署代码从 `hyper_multicore` 包内的相对路径使用已选能力。
-3. 需要单边通信时在组件级 `requires` 加入 `"shmem"`。构建器提供对应架构的 SHMEM、通信头及 Python 绑定。
+3. 需要单边通信时在组件或程序的 `requires` 加入 `"shmem"`。构建器提供对应架构的 SHMEM、通信头及 Python 绑定。
    设备端可包含 `shmem/data_plane/rma.h`。主机端从 `hyper_multicore` 导入 `shmem`，
    由模型在初始化进程组并选定设备后申请资源，按参与 rank 一致的顺序释放。
    该依赖不启用专家专用的路由工具或副本功能。
 4. 修改源代码后在新的工作目录构建。检查 `build/native/logs/build-plan.json` 和生成 wheel 的 `build_info.json`。
    多架构应使用相同的 Host 契约。仅支持某个目标的 Device 入口在程序级声明 `targets`。
-   普通工程省略 `recipe`。已有训练组件使用专用组装规则，单独声明一个计算依赖无法自动生成其数值逻辑。
+   组件级依赖覆盖全部目标，程序级依赖只进入该程序支持的目标。
 
 已有组件目录也能直接作为 `--component` 输入，无需修改目录名。例如将完整的 `mega_moe/` 拷到训练项目，
 只用 SDK 与这个组件便能构建其运行包。创建新算子无需复制该目录。若只需一个本地 C ABI 动态库及其 Python 包装，
 可使用下文的 `plan/build/package/verify` 流程。该流程与 CANN/Torch 训练 wheel 的清单要求不同。
+
+### 声明构建依赖与扩展
+
+例如仅有一个程序需要共享分组矩阵乘原语与单边通信时，在这个 `[[programs]]` 表内填写以下字段。
+
+```toml
+targets = ["arch35"]
+requires = ["gmm", "shmem"]
+protocol = "shmem"
+```
+
+公共原语的版本和补丁由 SDK 锁定。构建器在目标私有源码树的 `providers/gmm/gmm/grouped_matmul/op_kernel/`
+提供适配后的文件，在 `shmem/` 提供通信头。组件仍负责调用、描述符、分片及反向逻辑。
+自有原语放在本工程的 `native/` 下，通过 `sources.headers` 或 `sources.include_dirs` 纳入构建，
+无需给 SDK 添加 provider 或修改公共枚举。每个请求的架构至少需要一个可用程序。
+
+普通项目只需声明源文件和绑定。需要定制组装时，可在 `product.toml` 加入可选项。
+
+```toml
+build_hook = "native_build.py"
+torch_extension = "ops/my_kernel/extension.cmake"
+required_sources = ["my_kernel/op_kernel/private.h"]
+```
+
+- `native_build.py` 可以定义 `assemble(source_root, arch, pins)`。每个待编译目标调用一次，输入为隔离的
+  `ops` 目录、架构名及当前依赖锁。只在本组件目录中组装文件。缓存命中时复用已验证结果。
+- 将扩展脚本放入已声明的源目录。可通过 `target_sources(hyper_multicore_torch PRIVATE ...)`
+  或 `target_compile_definitions` 为共享目标增加编译输入，禁止重复创建目标。
+- 构建脚本和 CMake 会在构建机上执行，只选可信组件。构建脚本进入指纹，部署 wheel 不携带这些脚本。
+  组件短名、公开导出、Torch 包装符号、Schema、制品键和运行时资源路径必须唯一。命名空间可不同。
+  旧版全局任务常量由各组件的 `_wire_*.inc` 提供，新程序用下文的局部编号和 `bind_dispatch`。
 
 ## 设备头文件
 

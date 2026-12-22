@@ -38,7 +38,8 @@ class _Record(c.Structure):
     _fields_ = [("key", c.c_uint64), ("block_dim", c.c_uint32), ("size", c.c_uint32),
                 ("workspace_count", c.c_uint32), ("workspaces", c.c_uint64 * 8), ("data", c.c_uint8 * 512)]
 
-    def descriptor(self):
+    def descriptor(self) -> dict:
+        """Copy populated fields from the native tiling record."""
         return {"tiling_key": self.key, "tiling_data": bytes(self.data[:self.size]), "block_dim": self.block_dim,
                 "workspaces": list(self.workspaces[:self.workspace_count])}
 
@@ -66,7 +67,8 @@ def _library():
 class _Tiler:
     """Keep the CANN registry and parsed operator state alive for a device."""
 
-    def __init__(self, lib, soc, cubes, opp_path):
+    def __init__(self, lib: c.CDLL, soc: str, cubes: int, opp_path: str) -> None:
+        """Open the platform tiler for one device configuration."""
         self.lib = lib
         host = Path(opp_path) / f"built-in/op_impl/ai_core/tbe/op_host/lib/linux/{machine()}/libophost_nn.so"
         status = c.c_int()
@@ -75,7 +77,8 @@ class _Tiler:
             raise RuntimeError(f"CANN typed tiler initialization returned {status.value}")
         self._release = finalize(self, self.lib.hmc_qbmm_tiler_destroy, self.handle)
 
-    def tile(self, request, deterministic, level):
+    def tile(self, request: _Request, deterministic: bool, level: int) -> dict:
+        """Request one native descriptor."""
         record = _Record()
         status = self.lib.hmc_qbmm_tiler_run(self.handle, c.byref(request), deterministic, level, c.byref(record))
         if status:
@@ -104,10 +107,11 @@ def _announce(device, fallback):
     if fallback:
         _LOG.warning("CANN typed MXFP8 descriptor failed on %s. Using compile tiling for the affected shape.", device)
     else:
-        _LOG.info("Shared expert MXFP8 tiling uses the CANN typed provider on %s", device)
+        _LOG.info("MXFP8 tiling uses the CANN typed provider on %s", device)
 
 
-def tile(device, cubes, layout, m, n, k, output_bytes, context):
+def tile(device: str, cubes: int, layout: str, m: int, n: int, k: int,
+         output_bytes: int, context: tuple) -> dict | None:
     """Return CANN's descriptor for the live shape or request the compile fallback."""
     opp_path, custom_opp_path, deterministic, level = context
     if not opp_path:
@@ -127,6 +131,6 @@ def tile(device, cubes, layout, m, n, k, output_bytes, context):
             return None
 
 
-def announce_result(device, valid):
+def announce_result(device: str, valid: bool) -> None:
     """Log the selected provider after checking the returned descriptor."""
     _announce(device, fallback=not valid)

@@ -3,7 +3,7 @@
 #ifndef HYPER_MULTICORE_OPS_COMMON_SHMEM_TASK_OPTIONS_H_
 #define HYPER_MULTICORE_OPS_COMMON_SHMEM_TASK_OPTIONS_H_
 #include <cstdint>
-#include "../runtime/runtime_config.hpp"
+#include "runtime/runtime_config.hpp"
 
 namespace MulticoreRuntime {
 // Mirrors the option definitions in providers/comm/options.py.

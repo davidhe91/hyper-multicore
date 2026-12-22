@@ -14,9 +14,11 @@
 # ============================================================================
 """Resolve named component sets from declarations, without importing the components."""
 
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import runpy
 
 try:
     import tomllib
@@ -32,6 +34,16 @@ def _read(path):
         return tomllib.load(stream)
 
 
+def requirements(declaration: dict, targets: Iterable[str]) -> set[str]:
+    """Return the provider names needed by this component on the requested targets."""
+    active = set(targets)
+    needed = set(declaration.get("requires", ()))
+    for program in declaration["programs"]:
+        if active.intersection(program.get("targets", declaration["targets"])):
+            needed.update(program.get("requires", ()))
+    return {key.partition("@")[0] for key in needed}
+
+
 @dataclass(frozen=True)
 class Product:
     """The full facade is opt-in. Standalone installations have no default inventory."""
@@ -40,45 +52,57 @@ class Product:
     wheel_label: str = ""
 
     @property
-    def declarations(self):
+    def declarations(self) -> tuple[dict, ...]:
+        """Read selected component declarations."""
         return tuple(_read(OPERATORS / name / "component.toml") for name in self.components)
 
     @property
-    def recipes(self):
+    def recipes(self) -> dict[str, dict]:
+        """Read component-owned native build options."""
         return {name: _read(OPERATORS / name / "product.toml") for name in self.components}
 
-    @property
-    def providers(self):
-        return {key for item in self.declarations for key in item.get("requires", ())}
+    def requirements(self, targets: Iterable[str]) -> set[str]:
+        """Include requirements only from programs in the active target closure."""
+        return {name for item in self.declarations for name in requirements(item, targets)}
 
     @property
-    def communication(self):
-        return "shmem" in self.providers
+    def communication(self) -> bool:
+        """Whether any declared target uses communication."""
+        return "shmem" in self.requirements({t for item in self.declarations for t in item["targets"]})
 
-    @property
-    def experts(self):
-        return any(item.get("recipe") == "experts" for item in self.recipes.values())
-
-    @property
-    def replica_builder(self):
+    def hooks(self, phase: str) -> Iterator[Callable]:
+        """Load explicitly declared, trusted build inputs only in the build process."""
         for name, recipe in self.recipes.items():
-            if "replica_builder" in recipe:
-                return OPERATORS / name / recipe["replica_builder"]
-        return None
+            if "build_hook" in recipe:
+                root = OPERATORS / name
+                path = root / recipe["build_hook"]
+                if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or path.suffix != ".py":
+                    raise ValueError(f"Invalid build hook: {path}")
+                callback = runpy.run_path(str(path)).get(phase)
+                if callback is not None:
+                    yield callback
 
     @property
-    def programs(self):
+    def variant_keys(self) -> tuple[str, ...]:
+        """Return optional fields contributed to each adapter record."""
+        return tuple(key for recipe in self.recipes.values() for key in recipe.get("variant_keys", ()))
+
+    @property
+    def programs(self) -> tuple[dict, ...]:
+        """Enumerate program declarations before target selection."""
         return tuple(program for item in self.declarations for program in item["programs"])
 
     @property
-    def kernels(self):
+    def kernels(self) -> tuple[str, ...]:
+        """Return the unconditional device entries."""
         return tuple(item["device_entry"] for item in self.programs if "targets" not in item)
 
-    def kernels_for(self, arch):
+    def kernels_for(self, arch: str) -> set[str]:
         """Compute the exact device inventory for this target."""
         return {item["device_entry"] for item in self.programs if arch in item.get("targets", (arch,))}
 
-    def version(self, base):
+    def version(self, base: str) -> str:
+        """Preserve the full version or append the selected wheel label."""
         if not self.wheel_label:
             return base
         return base + ("." if "+" in base else "+") + self.wheel_label
@@ -98,18 +122,20 @@ def selection(value: str) -> str:
     return ",".join(names)
 
 
-def select(value):
+def select(value: str | None) -> Product:
     """Return a deterministic product, without precomputing the power set."""
     if value is None or value == ",".join(sorted(FULL.components)):
         return FULL
     names = tuple(selection(value).split(","))
-    labels = [re.sub("_+", ".", name.removeprefix("mega_")).strip(".").lower() for name in names]
+    fragments = [_read(OPERATORS / name / "product.toml").get("wheel_label", name) for name in names]
+    labels = [re.sub("_+", ".", fragment).strip(".").lower() for fragment in fragments]
     if not all(labels):
         raise ValueError("Empty component wheel label")
     return Product(names, ".".join(labels))
 
 
 def from_metadata(info: dict) -> Product:
+    """Recover a canonical selection from the recorded package metadata."""
     if "components" not in info:
         return FULL
     product = select(",".join(info["components"]))

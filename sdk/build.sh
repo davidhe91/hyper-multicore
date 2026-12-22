@@ -187,7 +187,7 @@ function validate_multicore_vendor() {
     local -a required_symbols=()
     local -a required_kernels=()
     local name
-    read -ra required_kernels <<< "${HP_REQUIRED_KERNELS:?missing planned kernels}"
+    local planned_arch kernel_key
     for name in ${HP_REQUIRED_APIS:?missing planned host APIs}; do
         required_symbols+=("aclnn${name}" "aclnn${name}GetWorkspaceSize")
     done
@@ -208,21 +208,26 @@ function validate_multicore_vendor() {
                 "Required symbol ${required_symbol} is missing from ${library}." 12
         fi
     done
-    if grep -Eq 'aclnnMegaMoe|aclnnHyperMegaMoE|HyperMegaMoE' <<< "${symbol_table}"; then
+    if [[ -n "${HP_FORBIDDEN_IDENTITIES:-}" ]] && grep -Eq "$HP_FORBIDDEN_IDENTITIES" <<< "${symbol_table}"; then
         fail "CANN_VENDOR_SYMBOL_CONFLICT" \
-            "Forbidden or case-conflicting MegaMoe symbol found in ${library}." 12
+            "Forbidden or case-conflicting component symbol found in ${library}." 12
     fi
-    mapfile -t forbidden_files < <(find "${vendor_root}" -type f \
-        \( -name '*.cpp' -o -name '*.h' -o -name '*.ini' -o -name '*.json' \
-           -o -name '*.py' -o -name '*.txt' \) \
-        -exec grep -El 'aclnnMegaMoe|aclnnHyperMegaMoE|HyperMegaMoE' {} +)
+    if [[ -n "${HP_FORBIDDEN_IDENTITIES:-}" ]]; then
+        mapfile -t forbidden_files < <(find "${vendor_root}" -type f \
+            \( -name '*.cpp' -o -name '*.h' -o -name '*.ini' -o -name '*.json' \
+               -o -name '*.py' -o -name '*.txt' \) \
+            -exec grep -El "$HP_FORBIDDEN_IDENTITIES" {} +)
+    fi
     if [[ ${#forbidden_files[@]} -ne 0 ]]; then
         fail "CANN_VENDOR_IDENTITY_CONFLICT" \
-            "Forbidden or case-conflicting MegaMoe identity found in ${forbidden_files[0]}." 12
+            "Forbidden or case-conflicting component identity found in ${forbidden_files[0]}." 12
     fi
 
     IFS=',' read -r -a validation_socs <<< "${soc_list}"
     for soc in "${validation_socs[@]}"; do
+        read -r planned_arch _ <<< "$("${PYTHON_BIN}" "${PROJECT_ROOT}/sdk/_build/soc_selection.py" --groups "$soc")"
+        kernel_key="HP_KERNELS_${planned_arch}"
+        read -ra required_kernels <<< "${!kernel_key:?missing planned kernels}"
         kernel_id=${soc}
         if [[ "${kernel_layout}" == "architecture" ]]; then
             read -r kernel_id _ <<< "$("${PYTHON_BIN}" "${PROJECT_ROOT}/sdk/_build/soc_selection.py" --groups "${soc}")"
@@ -395,8 +400,12 @@ SHMEM_SDK_MANIFEST="${HP_SHMEM_HANDOFF:-${COMMON_ROOT}/sdk.json}"
 ARCH_GROUPS=$("${PYTHON_BIN}" "${PROJECT_ROOT}/sdk/_build/soc_selection.py" --groups "${CANN_SOC_LIST}")
 
 function vendor_paths() {
-    SHMEM_INSTALL_ROOT=$("${PYTHON_BIN}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["architectures"][sys.argv[2]]["install_root"])' \
-        "${SHMEM_SDK_MANIFEST}" "${device_arch}")
+    SHMEM_INSTALL_ROOT=""
+    if [[ -n "${HP_COMM_SOCS:-}" ]]; then
+        SHMEM_INSTALL_ROOT=$("${PYTHON_BIN}" -c 'import json,sys
+print(json.load(open(sys.argv[1]))["architectures"].get(sys.argv[2], {}).get("install_root", ""))' \
+            "${SHMEM_SDK_MANIFEST}" "${device_arch}")
+    fi
     export ASCEND_SHMEM_HOME_PATH="${SHMEM_INSTALL_ROOT}"
     export SHMEM_HOME_PATH="${SHMEM_INSTALL_ROOT}"
     ASSEMBLY_ROOT="${WORK_ROOT}/source-assembly/${device_arch}"
@@ -416,56 +425,10 @@ function prepare_common() {
     fi
     rm -rf "${COMPONENT_ROOT}"
     mkdir -p "${OUTPUT_ROOT}"
-    SHMEM_ARGS=(--soc-list "${SOC_LIST}" --jobs "${NATIVE_JOBS}")
-    if [[ "${CLEAN}" == "on" ]]; then
-        SHMEM_ARGS+=(--clean)
+    SHMEM_HEADERS_IDENTITY=none
+    if [[ -n "${HP_COMM_SOCS:-}" ]]; then
+        prepare_communication
     fi
-    bash "${SCRIPT_DIR}/shmem/build.sh" "${SHMEM_ARGS[@]}"
-
-    CURRENT_REASON_CODE="MULTICORE_DEPENDENCY_PREPARATION_FAILED"
-    DEPENDENCY_ARGS=(--dependency ops_nn --dependency ops_transformer)
-    while read -r device_arch _; do
-        DEPENDENCY_ARGS+=(--architecture "${device_arch}")
-    done <<< "${ARCH_GROUPS}"
-    if [[ ",${SOC_LIST}," == *",ascend950,"* ]]; then
-        DEPENDENCY_ARGS+=(--dependency ops_tensor)
-    fi
-    PREPARED_DEPENDENCIES=$("${PYTHON_BIN}" "${PROJECT_ROOT}/sdk/_build/prepare_dependencies.py" \
-        "${DEPENDENCY_ARGS[@]}")
-    OPS_NN_SOURCE_DIR=$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["ops_nn"]["source_dir"])' \
-        "${PREPARED_DEPENDENCIES}")
-    OPS_TRANSFORMER_SOURCE_DIR=$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["ops_transformer"]["source_dir"])' \
-        "${PREPARED_DEPENDENCIES}")
-    OPS_TENSOR_SOURCE_DIR=$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1]).get("ops_tensor",{}).get("source_dir",""))' \
-        "${PREPARED_DEPENDENCIES}")
-
-    CURRENT_REASON_CODE="SHMEM_SDK_HANDOFF_FAILED"
-    # SHMEM publishes this before the vendor work root is fingerprinted.
-    SHMEM_HEADERS_IDENTITY=$("${PYTHON_BIN}" - "${SHMEM_SDK_MANIFEST}" <<'PYHEADERS'
-import hashlib
-import json
-from pathlib import Path
-import sys
-
-backends = json.loads(Path(sys.argv[1]).read_text())["architectures"]
-identities = set()
-for backend in backends.values():
-    sdk = Path(backend["install_root"]) / "shmem"
-    required = ["include/shmem.h", "lib/libhyper_multicore_shmem.so", "lib/libhyper_multicore_shmem_utils.so",
-                "lib/aclshmem_bootstrap_uid.so", "lib/aclshmem_bootstrap_config_store.so"]
-    if any(not (sdk / name).is_file() for name in required):
-        raise ValueError(f"Full SHMEM SDK is missing at {sdk}")
-    headers = {str(path.relative_to(sdk)): hashlib.sha256(path.read_bytes()).hexdigest()
-               for folder in ("include", "src/device") for path in sorted((sdk / folder).rglob("*")) if path.is_file()}
-    if not headers:
-        raise ValueError(f"SHMEM SDK headers are missing at {sdk}")
-    identities.add(hashlib.sha256(json.dumps(headers, sort_keys=True).encode()).hexdigest())
-if len(identities) != 1:
-    raise ValueError("SHMEM SDK headers differ across backends")
-print(identities.pop())
-PYHEADERS
-    )
-
     if ! MULTICORE_LOCK_DIGEST=$("${PYTHON_BIN}" -c '
 import hashlib
 import json
@@ -493,6 +456,10 @@ print(hashlib.sha256(encoded).hexdigest())
     PENDING_ARCHES=()
     while read -r device_arch _sdk_soc_type cann_soc registered_socs _selected_socs; do
         vendor_paths
+        if [[ -z "${SHMEM_INSTALL_ROOT}" ]]; then
+            PENDING_ARCHES+=("${device_arch}")
+            continue
+        fi
         CACHE_ARGS=(prepare --root "${PROJECT_ROOT}" --native "${HP_VENDOR_CACHE_ROOT}"
                     --arch "${device_arch}" --sdk "${SHMEM_INSTALL_ROOT}/shmem" --request "${VENDOR_REQUEST}")
         if [[ "${HP_VENDOR_CACHE_CLEAN:-}" == "1" ]]; then CACHE_ARGS+=(--clean); fi
@@ -504,15 +471,48 @@ print(hashlib.sha256(encoded).hexdigest())
     done <<< "${ARCH_GROUPS}"
 }
 
+function prepare_communication() {
+    SHMEM_ARGS=(--soc-list "${HP_COMM_SOCS}" --jobs "${NATIVE_JOBS}")
+    if [[ "${CLEAN}" == "on" ]]; then
+        SHMEM_ARGS+=(--clean)
+    fi
+    bash "${SCRIPT_DIR}/shmem/build.sh" "${SHMEM_ARGS[@]}"
+
+    CURRENT_REASON_CODE="SHMEM_SDK_HANDOFF_FAILED"
+    # SHMEM publishes this before the vendor work root is fingerprinted.
+    SHMEM_HEADERS_IDENTITY=$("${PYTHON_BIN}" - "${SHMEM_SDK_MANIFEST}" <<'PYHEADERS'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+backends = json.loads(Path(sys.argv[1]).read_text())["architectures"]
+identities = set()
+for backend in backends.values():
+    sdk = Path(backend["install_root"]) / "shmem"
+    required = ["include/shmem.h", "lib/libhyper_multicore_shmem.so", "lib/libhyper_multicore_shmem_utils.so",
+                "lib/aclshmem_bootstrap_uid.so", "lib/aclshmem_bootstrap_config_store.so"]
+    if any(not (sdk / name).is_file() for name in required):
+        raise ValueError(f"Full SHMEM SDK is missing at {sdk}")
+    headers = {str(path.relative_to(sdk)): hashlib.sha256(path.read_bytes()).hexdigest()
+               for folder in ("include", "src/device") for path in sorted((sdk / folder).rglob("*")) if path.is_file()}
+    if not headers:
+        raise ValueError(f"SHMEM SDK headers are missing at {sdk}")
+    identities.add(hashlib.sha256(json.dumps(headers, sort_keys=True).encode()).hexdigest())
+if len(identities) != 1:
+    raise ValueError("SHMEM SDK headers differ across backends")
+print(identities.pop())
+PYHEADERS
+    )
+}
+
 case "${PHASE}" in
     prepare)
         prepare_common >&2
-        "${PYTHON_BIN}" - "${OPS_NN_SOURCE_DIR}" "${OPS_TRANSFORMER_SOURCE_DIR}" "${OPS_TENSOR_SOURCE_DIR}" \
-            "${COMMON_HOST_INPUT_IDENTITY}" "${PENDING_ARCHES[@]}" <<'PYCONTEXT'
+        "${PYTHON_BIN}" - "${COMMON_HOST_INPUT_IDENTITY}" "${PENDING_ARCHES[@]}" <<'PYCONTEXT'
 import json
 import sys
-print(json.dumps({"ops_nn_source": sys.argv[1], "ops_transformer_source": sys.argv[2],
-                  "ops_tensor_source": sys.argv[3], "host_input_identity": sys.argv[4], "pending": sys.argv[5:]}))
+print(json.dumps({"host_input_identity": sys.argv[1], "pending": sys.argv[2:]}))
 PYCONTEXT
         exit 0
         ;;
@@ -526,12 +526,7 @@ PYCONTEXT
             rm -rf "${ASSEMBLY_ROOT}" "${VENDOR_BUILD_ROOT}"
             CURRENT_REASON_CODE="MULTICORE_SOURCE_ASSEMBLY_FAILED"
             ASSEMBLY_ARGS=(--architecture "${device_arch}"
-                           --ops-nn-source "${HP_OPS_NN_SOURCE}"
-                           --ops-transformer-source "${HP_OPS_TRANSFORMER_SOURCE}"
                            --work-dir "${ASSEMBLY_ROOT}")
-            if [[ "${device_arch}" == "arch35" ]]; then
-                ASSEMBLY_ARGS+=(--ops-tensor-source "${HP_OPS_TENSOR_SOURCE}")
-            fi
             "${PYTHON_BIN}" "${PROJECT_ROOT}/sdk/_build/assemble_multicore_source.py" \
                 "${ASSEMBLY_ARGS[@]}"
 
@@ -549,7 +544,7 @@ PYCONTEXT
                     -DASCEND_PYTHON_EXECUTABLE="${PYTHON_BIN}" \
                     -DHP_SELECTED_SOURCES="${HP_SELECTED_SOURCES:-}" \
                     -DHP_MULTICORE_SOURCE_ROOT="${SOURCE_ROOT}" \
-                    -DHP_SHMEM_SDK_ROOT="${SHMEM_INSTALL_ROOT}/shmem" \
+                    -DHP_SHMEM_SDK_ROOT="${SHMEM_INSTALL_ROOT:+${SHMEM_INSTALL_ROOT}/shmem}" \
                     -DHP_VENDOR_STAGE_ROOT="${VENDOR_STAGE_ROOT}"
                 cmake --build "${VENDOR_BUILD_ROOT}" --parallel "${NATIVE_JOBS}"
                 cmake --build "${VENDOR_BUILD_ROOT}" --parallel "${NATIVE_JOBS}" \
@@ -570,7 +565,7 @@ PYCONTEXT
             fi
             CURRENT_REASON_CODE="CANN_VENDOR_VALIDATION_FAILED"
             validate_multicore_vendor "${VENDOR_CANDIDATE}" "${cann_soc}" "${KERNEL_LOG}"
-            if [[ -n "${HP_VENDOR_CACHE_ROOT:-}" ]]; then
+            if [[ -f "${VENDOR_REQUEST}" ]]; then
                 vendor_cache built --request "${VENDOR_REQUEST}" --candidate "${VENDOR_CANDIDATE}" --started "${VENDOR_STARTED}"
             fi
             exit 0
@@ -582,7 +577,10 @@ PYCONTEXT
         PER_SOC_HOST_INPUT_IDENTITIES=()
         while read -r device_arch _sdk_soc_type cann_soc registered_socs _selected_socs; do
             vendor_paths
-            candidate=$("${PYTHON_BIN}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate"])' "${VENDOR_REQUEST}")
+            candidate="${VENDOR_CANDIDATE}"
+            if [[ -f "${VENDOR_REQUEST}" ]]; then
+                candidate=$("${PYTHON_BIN}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate"])' "${VENDOR_REQUEST}")
+            fi
             PER_SOC_VENDOR_INPUTS+=("--input" "${cann_soc}=${candidate}")
             PER_SOC_HOST_INPUT_IDENTITIES+=("--host-input-identity" "${cann_soc}=${HP_VENDOR_HOST_IDENTITY}")
         done <<< "${ARCH_GROUPS}"

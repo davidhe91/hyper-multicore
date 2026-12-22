@@ -1,0 +1,171 @@
+# Copyright 2026 Huawei Technologies Co., Ltd.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
+"""Verify actual native plans and target selection without CANN or a product checkout."""
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+
+import pytest
+
+from hmc_sdk.build import native
+from hmc_sdk.build.native import initialize, stage
+
+
+def _project(path, name):
+    initialize(path)
+    for item in sorted(path.rglob("*"), key=lambda p: -len(p.parts)):
+        if item.is_file():
+            text = item.read_text().replace("vector_double", name).replace("SdkVectorDouble", "Sdk" + name.title())
+            item.write_text(text.replace('namespace = "example"', f'namespace = "example.{name}"'))
+        if "vector_double" in item.name:
+            item.rename(item.with_name(item.name.replace("vector_double", name)))
+    return path
+
+
+def _resolve(work, projects, targets, providers=(), failure=None):
+    """Resolve a staged native product in a clean interpreter."""
+    root = work / "checkout"
+    names = stage(projects, root)
+    dest = work / "output"
+    dest.mkdir()
+    request = {"components": names, "targets": targets, "pins": {p: {"commit": "test"} for p in providers},
+               "variants": [], "toolchain": "host-test"}
+    run = subprocess.run([sys.executable, str(root / "sdk/plan.py"), str(dest), json.dumps(request)],
+                         cwd=dest, env={**os.environ, "PYTHONPATH": str(root / "sdk/src")},
+                         capture_output=True, text=True, check=False)
+    if failure:
+        assert run.returncode != 0 and failure in run.stderr, run.stderr
+        assert not (dest / "plan.json").exists()
+        return None
+    assert run.returncode == 0, run.stderr
+    return json.loads((dest / "plan.json").read_text())
+
+
+def _cmake(work, soc):
+    """Evaluate the actual kernel loop with the CANN commands stubbed out."""
+    root = work / "checkout"
+    path = work / "output/check.cmake"
+    commands = [f'set(ASCEND_COMPUTE_UNIT "{soc}")', 'include("${CMAKE_CURRENT_LIST_DIR}/selected.cmake")']
+    for name in ("npu_op_kernel_library", "npu_op_kernel_options", "npu_op_package_add"):
+        commands.extend([f"function({name})", "endfunction()"])
+    commands.extend(["function(npu_op_kernel_sources)", 'message("device=${ARGV2}")', "endfunction()",
+                     f'include("{root}/sdk/cmake/vendor/op_kernel/CMakeLists.txt")',
+                     'message("comm=${HP_WITH_COMM}")', 'message("excluded=${HP_EXCLUDED_TYPES}")'])
+    path.write_text("\n".join(commands))
+    return subprocess.run(["cmake", "-P", str(path)], capture_output=True, text=True, check=True).stderr.splitlines()
+
+
+@pytest.mark.parametrize(("target", "soc"), [("arch22", "ascend910b"), ("arch35", "ascend950")])
+def test_one_target_and_program_communication(tmp_path, target, soc):
+    """No external file should control kernel inclusion or program-level communication."""
+    project = _project(tmp_path / "single", "first")
+    manifest = project / "component.toml"
+    text = manifest.read_text().replace('["arch22", "arch35"]', f'["{target}"]')
+    manifest.write_text(text.replace('protocol = "local"', 'protocol = "shmem"\nrequires = ["shmem", "gmm"]'))
+    plan = _resolve(tmp_path, [project], [target], ["gmm", "shmem"])
+    assert {item["name"] for item in plan["targets"][0]["providers"]} == {"gmm", "shmem"}
+    assert "shmem/_runtime.py" in plan["components"][0]["runtime_files"]
+    assert _cmake(tmp_path, soc) == ["device=SdkFirst", "comm=ON", "excluded="]
+
+
+def test_asymmetric_program_closure(tmp_path):
+    """Keep target-only entries out of unrelated device registries."""
+    project = _project(tmp_path / "one", "first")
+    manifest = project / "component.toml"
+    text = manifest.read_text()
+    extra = text[text.index("[[programs]]"):].replace('entry = "forward"', 'entry = "extra"\ntargets = ["arch22"]')
+    extra = extra.replace("SdkFirst", "SdkExtra").replace('device_entry = "sdk_first"', 'device_entry = "sdk_extra"')
+    manifest.write_text(text + "\n" + extra.replace('protocol = "local"', 'protocol = "shmem"\nrequires = ["shmem"]'))
+    plan = _resolve(tmp_path, [project], ["arch22", "arch35"], ["shmem"])
+    assert not plan["targets"][1]["providers"]
+    assert sorted(_cmake(tmp_path, "ascend910b")) == ["comm=ON", "device=SdkExtra", "device=SdkFirst", "excluded="]
+    assert _cmake(tmp_path, "ascend950") == ["device=SdkFirst", "comm=OFF", "excluded=SdkExtra"]
+    script = tmp_path / "checkout/sdk/cmake/vendor/op_host/filter_ops_info.py"
+    ini = tmp_path / "ops.ini"
+    ini.write_text("[SdkFirst]\nkeep\n[SdkExtra]\nremove\n[SdkExtra2]\nkeep\n")
+    runpy.run_path(str(script))["_filter_device_ops"](ini, ["SdkExtra"])
+    assert ini.read_text() == "[SdkFirst]\nkeep\n[SdkExtra2]\nkeep\n"
+
+
+def test_two_independent_extensions(tmp_path):
+    """Allow separate namespaces to contribute to a single shared library."""
+    projects = [_project(tmp_path / key, key) for key in ("first", "second")]
+    for project in projects:
+        extension = f"sdk_{project.name}/aux.cmake"
+        (project / "native" / extension).write_text("# private extension\n")
+        with (project / "product.toml").open("a") as stream:
+            stream.write(f'\ntorch_extension = "ops/{extension}"\n')
+    plan = _resolve(tmp_path, projects, ["arch35"])
+    assert {c["namespace"] for c in plan["components"]} == {"example.first", "example.second"}
+    cmake = (tmp_path / "output/selected.cmake").read_text()
+    assert cmake.count("list(APPEND HP_TORCH_EXTENSIONS ") == 2
+
+
+@pytest.mark.parametrize(("failure", "field", "value"), [
+    ("duplicate wrapper symbol", "symbols", "helper"), ("duplicate schema", "schemas", "shared"),
+    ("duplicate adapter key", "variant_keys", "bridge"), ("Conflicting runtime file", "runtime_files", "model.json"),
+])
+def test_ambiguous_ownership_fails_before_compilation(tmp_path, failure, field, value):
+    """Reject conflicting symbols and files at planning time."""
+    projects = [_project(tmp_path / key, key) for key in ("first", "second")]
+    for project in projects:
+        path = project / ("component.toml" if field == "runtime_files" else "product.toml")
+        text = "\n".join(line for line in path.read_text().splitlines() if not line.startswith(field + " ="))
+        path.write_text(f'{field} = ["{value}"]\n{text}\n')
+        if field == "runtime_files":
+            (project / "python/model.json").write_text("{}")
+    _resolve(tmp_path, projects, ["arch35"], failure=failure)
+
+
+def test_readonly_installed_sdk(tmp_path, monkeypatch):
+    """Staging must not depend on write access to the SDK or retain a read-only project."""
+
+    installation = tmp_path / "installed"
+    project = _project(tmp_path / "template", "example")
+    stage([project], installation)
+    assets = installation / "sdk"
+    initialize(assets / "templates/vector_double")
+    (assets / "src/hmc_sdk").chmod(0o755)
+    core = (assets / "src/hmc_sdk").rename(installation / "hmc_sdk")
+    (assets / "src").rmdir()
+    monkeypatch.setattr(native, "_roots", lambda: (core, assets))
+    paths = [assets, *assets.rglob("*"), core, *core.rglob("*")]
+    modes = {p: p.stat().st_mode for p in paths}
+    try:
+        for path in paths:
+            path.chmod(modes[path] & ~0o222)
+        client = tmp_path / "client"
+        initialize(client, shmem=True)
+        assert 'requires = ["shmem"]' in (client / "component.toml").read_text()
+        assert all(path.stat().st_mode & 0o200 for path in client.rglob("*"))
+        root = tmp_path / "fresh"
+        stage([client], root)
+        assert (root / "sdk/src/hmc_sdk/__init__.py").is_file()
+        assert (root / "sdk").stat().st_mode & 0o200
+        assert all(path.stat().st_mode == modes[path] & ~0o222 for path in paths)
+    finally:
+        for path, mode in modes.items():
+            path.chmod(mode)
+
+
+def test_legacy_constants_cannot_redefine_runtime_ids(tmp_path):
+    project = _project(tmp_path / "single", "first")
+    manifest = project / "component.toml"
+    manifest.write_text('runtime_files = ["_wire_first.inc"]\n' + manifest.read_text())
+    (project / "python/_wire_first.inc").write_text("HMC_TASK(TASK_FIRST, 10)\n")
+    _resolve(tmp_path, [project], ["arch35"], failure="conflicts with reserved id")
