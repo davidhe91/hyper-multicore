@@ -105,12 +105,16 @@ def vendor_inputs(root: Path, sdk: Path, device_arch: str, environment: dict) ->
     sources = {name: sha256(component / name) for name in SCRIPTS}
     for name in SOURCE_TREES:
         sources[name] = development_files(component / name)
-    for directory in (root / "operators").glob("*/native"):
-        sources[directory.relative_to(root).as_posix()] = development_files(directory)
-    # Device dispatch headers and legacy constants are generated from component inputs.
-    for pattern in ("*/component.toml", "*/product.toml", "*/python/_wire_*.inc"):
-        for path in (root / "operators").glob(pattern):
-            sources[path.relative_to(root).as_posix()] = sha256(path)
+    # The plan fingerprint includes the selected declarations, patches and wire tables.
+    for name in filter(None, environment["HP_PRODUCT_COMPONENTS"].split(",")):
+        if not name.isidentifier():
+            raise ValueError(f"Invalid component name: {name}")
+        directory = root / "operators" / name
+        sources[f"operators/{name}/native"] = development_files(directory / "native")
+        for filename in ("component.toml", "product.toml"):
+            path = directory / filename
+            if path.is_file():
+                sources[path.relative_to(root).as_posix()] = sha256(path)
     headers = root / "sdk/src/hmc_sdk/include"
     if headers.is_dir():
         sources["sdk/include"] = development_files(headers)

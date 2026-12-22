@@ -23,9 +23,9 @@ import subprocess
 import sysconfig
 
 
-def cann_includes(cann: Path, source: Path, sdk: Path) -> list[str]:
+def cann_includes(cann: Path, source: Path, includes: list[Path]) -> list[str]:
     """Use the same CANN and private SHMEM SDK as the enclosing native build."""
-    paths = [source.parent, sdk / "include", sdk / "include/device", sdk / "src", sdk / "src/device"]
+    paths = [source.parent, *includes]
     paths += [
         cann / path
         for path in (
@@ -49,7 +49,8 @@ def cann_includes(cann: Path, source: Path, sdk: Path) -> list[str]:
     return [f"-I{path}" for path in paths if path.is_dir()]
 
 
-def build_kernels(output: Path, sdk: Path, npu_arch: int) -> None:
+def build_kernels(output: Path, includes: list[Path], library_dir: Path,
+                  libraries: list[str], npu_arch: int) -> None:
     """Compile framework-independent AscendC code for the selected SHMEM backend."""
     source = Path(__file__).parent / "python/modules/mega_moe/hot_replica/csrc"
     cann = Path(os.environ["ASCEND_HOME_PATH"])
@@ -70,11 +71,10 @@ def build_kernels(output: Path, sdk: Path, npu_arch: int) -> None:
         "-o",
         str(output / "libhmc_hot_replica_kernels.so"),
         "-Wl,-soname,libhmc_hot_replica_kernels.so",
-        *cann_includes(cann, source, sdk),
-        f"-L{sdk / 'lib'}",
+        *cann_includes(cann, source, includes),
+        f"-L{library_dir}",
         f"-L{cann / 'lib64'}",
-        "-lhyper_multicore_shmem",
-        "-lhyper_multicore_shmem_utils",
+        *(f"-l{name}" for name in libraries),
         "-lascendcl",
         "-lruntime",
         "-ldl",
@@ -82,7 +82,8 @@ def build_kernels(output: Path, sdk: Path, npu_arch: int) -> None:
     subprocess.run(command, check=True)
 
 
-def build_adapters(output: Path, sdk: Path, device_root: Path, standard: int) -> None:
+def build_adapters(output: Path, includes: list[Path], library_dir: Path,
+                   libraries: list[str], device_root: Path, standard: int) -> None:
     """Compile only host bridges with each selected framework's compiler and ABI."""
     import torch  # pylint: disable=import-outside-toplevel
     import torch_npu  # pylint: disable=import-outside-toplevel
@@ -90,7 +91,7 @@ def build_adapters(output: Path, sdk: Path, device_root: Path, standard: int) ->
     source = Path(__file__).parent / "python/modules/mega_moe/hot_replica/csrc"
     cann = Path(os.environ["ASCEND_HOME_PATH"])
     torch_root, npu_root = Path(torch.__file__).parent, Path(torch_npu.__file__).parent
-    includes = cann_includes(cann, source, sdk)
+    includes = cann_includes(cann, source, includes)
     includes += [
         f"-I{p}"
         for p in (
@@ -110,15 +111,14 @@ def build_adapters(output: Path, sdk: Path, device_root: Path, standard: int) ->
         f"-D_GLIBCXX_USE_CXX11_ABI={int(torch._C._GLIBCXX_USE_CXX11_ABI)}",  # pylint: disable=protected-access
         "-Wl,-z,relro,-z,now,-z,noexecstack",
     ]
-    libraries = [f"-L{p}" for p in (device_root, torch_root / "lib", npu_root / "lib", sdk / "lib", cann / "lib64")]
-    libraries += [
+    link_flags = [f"-L{p}" for p in (device_root, torch_root / "lib", npu_root / "lib", library_dir, cann / "lib64")]
+    link_flags += [
         "-lhmc_hot_replica_kernels",
         "-ltorch_npu",
         "-ltorch",
         "-lc10",
         "-ltorch_python",
-        "-lhyper_multicore_shmem",
-        "-lhyper_multicore_shmem_utils",
+        *(f"-l{name}" for name in libraries),
         "-lascendcl",
         "-lruntime",
         "-ldl",
@@ -131,7 +131,7 @@ def build_adapters(output: Path, sdk: Path, device_root: Path, standard: int) ->
             "-o",
             str(output / "_hot_replica_shared_bridge.so"),
             *includes,
-            *libraries,
+            *link_flags,
         ],
         check=True,
     )
@@ -157,7 +157,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("common", "adapter", "planner"), required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--sdk-root", type=Path)
+    parser.add_argument("--library-dir", type=Path)
+    parser.add_argument("--libraries", nargs="+")
+    parser.add_argument("--includes", type=Path, nargs="+")
     parser.add_argument("--device-root", type=Path)
     parser.add_argument("--cxx-standard", type=int, default=17)
     parser.add_argument("--npu-arch", type=int, choices=(2201,), default=2201)
@@ -165,14 +167,15 @@ def main() -> None:
     if args.phase == "planner":
         build_host_planner(args.output_dir)
         return
-    if args.sdk_root is None:
-        parser.error("--sdk-root is required for BF16 HotReplica builds")
+    if not args.includes or args.library_dir is None or not args.libraries:
+        parser.error("--library-dir, --libraries and --includes are required for BF16 HotReplica builds")
     if args.phase == "common":
-        build_kernels(args.output_dir, args.sdk_root, args.npu_arch)
+        build_kernels(args.output_dir, args.includes, args.library_dir, args.libraries, args.npu_arch)
     else:
         if args.device_root is None:
             parser.error("--device-root is required for adapter builds")
-        build_adapters(args.output_dir, args.sdk_root, args.device_root, args.cxx_standard)
+        build_adapters(args.output_dir, args.includes, args.library_dir, args.libraries,
+                       args.device_root, args.cxx_standard)
 
 
 if __name__ == "__main__":

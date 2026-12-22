@@ -127,37 +127,68 @@ def _child(root, relative):
     return path
 
 
-def _mount_source(source, pins, key):
-    if key == "runtime":
-        return source / "runtime"
-    if key.startswith("local:"):
-        return _child(source, key[6:])
-    name, _, relative = _asset(pins, key)
-    return source / "providers" / name / relative
+def _local_asset(source, owner, relative, mounted, workspace):
+    """Copy only files projected by this owner, plus its earlier provider mounts."""
+    origin = _child(source, relative)
+    native = _REPO_ROOT / "operators" / owner / "native"
+    target = _child(workspace, relative)
+    local = _child(native, relative)
+    for path in local.rglob("*") if local.is_dir() else [local]:
+        key = path.relative_to(native)
+        projected = source / key
+        if not path.is_file() or not projected.is_file():
+            continue
+        output = workspace / key
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(projected, output)
+    for path in mounted:
+        if path.is_relative_to(origin):
+            _install_asset(path, workspace / path.relative_to(source))
+    if not target.exists():
+        raise ValueError(f"Missing local asset for {owner}: {relative}")
+    return target
+
+
+def _install_asset(origin, destination):
+    if destination.exists() or destination.is_relative_to(origin):
+        raise ValueError(f"Conflicting asset destination: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if origin.is_dir():
+        shutil.copytree(origin, destination)
+    else:
+        shutil.copy2(origin, destination)
+
+
+def _mount_asset(source, name, mount, pins, arch, mounted):
+    """Apply a single declared asset and its optional patch to private copies."""
+    key = mount["asset"]
+    with tempfile.TemporaryDirectory() as workspace:
+        if key == "runtime":
+            origin = source / "runtime"
+        elif key.startswith("local:"):
+            origin = _local_asset(source, name, key[6:], mounted, Path(workspace))
+        else:
+            provider, _, relative = _asset(pins, key)
+            origin = source / "providers" / provider / relative
+        for path in mount["into"]:
+            destination = _child(source, path)
+            _install_asset(origin, destination)
+            mounted.append(destination)
+            if "patch" in mount and arch in mount.get("patch_targets", [arch]):
+                patch = _child(_REPO_ROOT / "operators" / name, mount["patch"])
+                if _sha256(patch) != mount["sha256"]:
+                    raise ValueError(f"Component patch hash mismatch: {patch}")
+                _run_git_apply(destination, patch, check_only=True)
+                _run_git_apply(destination, patch, check_only=False)
 
 
 def mount_assets(source: Path, arch: str, pins: dict, product: Product) -> None:
-    """Install public provider exports and apply private extensions only to local copies."""
+    """Each component sees its own local inputs and its own ordered mounts."""
     for name, recipe in product.recipes.items():
+        mounted = []
         for mount in recipe.get("mounts", ()):
-            if arch not in mount.get("targets", [arch]):
-                continue
-            origin = _mount_source(source, pins, mount["asset"])
-            for path in mount["into"]:
-                destination = _child(source, path)
-                if destination.exists() or destination.is_relative_to(origin):
-                    raise ValueError(f"Conflicting asset destination: {path}")
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                if origin.is_dir():
-                    shutil.copytree(origin, destination)
-                else:
-                    shutil.copy2(origin, destination)
-                if "patch" in mount and arch in mount.get("patch_targets", [arch]):
-                    patch = _child(_REPO_ROOT / "operators" / name, mount["patch"])
-                    if _sha256(patch) != mount["sha256"]:
-                        raise ValueError(f"Component patch hash mismatch: {patch}")
-                    _run_git_apply(destination, patch, check_only=True)
-                    _run_git_apply(destination, patch, check_only=False)
+            if arch in mount.get("targets", [arch]):
+                _mount_asset(source, name, mount, pins, arch, mounted)
 
 
 def export_headers(pins: dict, cache: Path, asset: str, target: Path) -> None:

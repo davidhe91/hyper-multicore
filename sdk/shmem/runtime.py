@@ -15,6 +15,8 @@
 """Component extensions for the optional communication runtime."""
 
 from collections.abc import Callable
+from pathlib import Path
+from typing import NamedTuple
 
 from hyper_multicore import _collective as collective
 from hyper_multicore._native_manifest import SHMEM_DEPENDENCIES, select_shmem_backend
@@ -35,8 +37,35 @@ __all__ = [
     "collective", "RuntimeLease", "PeerWorkers", "PeerStreamBatch", "rank_order", "validate_channel_owners",
     "ShmemTaskPartition", "ShmemTransferEngine", "ShmemTransferOptions", "set_transfer_engine",
     "requested_transport", "runtime_transport", "put_sdma", "AllocationReplacement", "AllocationSpec",
+    "ComponentResources", "component_resources",
     "RestartResult", "restart", "is_healthy", "SHMEM_DEPENDENCIES", "select_shmem_backend",
 ]
+
+
+class ComponentResources(NamedTuple):
+    """Validated variant and communication resources for an optional native extension."""
+
+    backend: str
+    metadata: dict
+    files: dict[str, Path]
+    libraries: tuple[Path, ...]
+    capabilities: dict | None
+    build_info: dict
+
+
+def component_resources(selection: dict, npu_arch: int, keys: dict[str, str], *,
+                        file_keys: tuple[str, ...]) -> ComponentResources:
+    """Resolve component file keys and provider dependencies from one selected variant."""
+    backend, provider = select_shmem_backend(selection["manifest"], npu_arch)
+    record = selection["variant"].get(keys.get(backend))
+    if not record:
+        return ComponentResources(backend, {}, {}, (), None, {})
+    root = selection["root"]
+    files = {key: root / record[key] for key in file_keys if key in record}
+    metadata = {key: value for key, value in record.items() if key not in file_keys}
+    libraries = tuple(root / provider["shmem_root"] / name for name in SHMEM_DEPENDENCIES)
+    return ComponentResources(backend, metadata, files, libraries, provider.get("capabilities"),
+                              selection["build_info"])
 
 
 def is_healthy() -> bool:

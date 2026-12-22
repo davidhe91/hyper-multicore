@@ -24,56 +24,56 @@ from types import ModuleType
 
 from hyper_multicore.runtime import query_npu_arch, validate_native_compatibility
 from hyper_multicore._capability_replica import HOT_REPLICA_BF16_TARGETS
-from hyper_multicore.shmem.runtime import SHMEM_DEPENDENCIES, select_shmem_backend
+from hyper_multicore.shmem.runtime import component_resources
 
 from ..planner.receive import load_replica_planner
 
 
 @lru_cache(maxsize=None)
-def _selection(npu_arch: int) -> tuple[Path, str, dict, dict]:
-    """Resolve artifact paths and capabilities from the same validated variant."""
-    selected = validate_native_compatibility()
-    backend, sdk = select_shmem_backend(selected["manifest"], npu_arch)
-    target = HOT_REPLICA_BF16_TARGETS.get(backend)
-    artifacts = selected["variant"].get(target[1]) if target is not None else None
-    if artifacts is None or artifacts.get("soc") != target[0]:
-        raise RuntimeError(f"Selected HMC adapter has no {backend} BF16 HotReplica capability")
+def _selection(npu_arch: int) -> tuple[tuple[Path, ...], dict, dict]:
+    """Resolve artifacts and capabilities from the same validated variant."""
+    keys = {name: key for name, (_, key) in HOT_REPLICA_BF16_TARGETS.items()}
+    selected = component_resources(validate_native_compatibility(), npu_arch, keys,
+                                   file_keys=("kernels", "bridge", "planner", "allocator"))
+    target = HOT_REPLICA_BF16_TARGETS.get(selected.backend)
+    artifacts = selected.files
+    if target is None or selected.metadata.get("soc") != target[0]:
+        raise RuntimeError(f"Selected HMC adapter has no {selected.backend} BF16 HotReplica capability")
     for key in ("bridge", "kernels"):
-        if not (selected["root"] / artifacts[key]).is_file():
+        if not artifacts[key].is_file():
             raise RuntimeError(f"Selected HotReplica artifact is missing: {key}")
-    capabilities = sdk.get("capabilities")
+    capabilities = selected.capabilities
     if capabilities is None:
-        info = selected["build_info"]
+        info = selected.build_info
         capabilities = {"bf16_replica_partials": info.get("a3_replica_bf16_partials", False),
                         "bf16_pull_runtime_rows": info.get("a3_bf16_pull_runtime_rows", False)}
-    return selected["root"], sdk["shmem_root"], artifacts, capabilities
+    return selected.libraries, artifacts, capabilities
 
 
 def load_replica_capabilities(npu_arch: int) -> dict[str, bool]:
     """Validate and load the optional host planner before device execution."""
-    root, _, artifacts, capabilities = _selection(npu_arch)
+    _, artifacts, capabilities = _selection(npu_arch)
     if "planner" in artifacts:
-        load_replica_planner(root / artifacts["planner"])
+        load_replica_planner(artifacts["planner"])
     return capabilities
 
 
 def native_library_path(filename: str) -> Path:
     """Resolve HotReplica from the framework variant and active SHMEM backend."""
-    root, _, artifacts, _ = _selection(query_npu_arch())
+    _, artifacts, _ = _selection(query_npu_arch())
     key = {
         "_hot_replica_shared_bridge.so": "bridge",
         "libhmc_hot_replica_kernels.so": "kernels",
     }[filename]
-    return root / artifacts[key]
+    return artifacts[key]
 
 
 @lru_cache(maxsize=1)
 def _load_kernels():
     """Load the selected private dependencies without initializing a SHMEM root."""
 
-    root, sdk, _, _ = _selection(query_npu_arch())
-    root = root / sdk
-    handles = tuple(ctypes.CDLL(str(root / name), mode=ctypes.RTLD_LOCAL) for name in SHMEM_DEPENDENCIES)
+    libraries, _, _ = _selection(query_npu_arch())
+    handles = tuple(ctypes.CDLL(str(path), mode=ctypes.RTLD_LOCAL) for path in libraries)
     return handles, ctypes.CDLL(str(native_library_path("libhmc_hot_replica_kernels.so")), mode=ctypes.RTLD_GLOBAL)
 
 

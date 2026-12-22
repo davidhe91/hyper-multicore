@@ -20,3 +20,6 @@ mounts = [
     { asset = "runtime", into = ["hyper_mega_gate/op_kernel/runtime", "hyper_mega_gate_grad/op_kernel/runtime"] },
     { asset = "linear_index.api", into = ["hyper_mega_gate_grad/op_host/op_api/linear_index"] },
 ]
+
+[extensions]
+wire = "_wire_gate.inc"

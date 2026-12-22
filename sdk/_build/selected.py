@@ -15,6 +15,7 @@
 """Compile a selected product using the existing vendor toolchain."""
 
 from argparse import Namespace
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -22,6 +23,7 @@ import sys
 
 from . import assemble_multicore_source as assembly
 from .build_state import BuildContext
+from .products import FULL, facade_files
 from .build_workspace import framework_slot
 
 
@@ -68,14 +70,36 @@ def check_adapter(python: Path, run: BuildContext, common: Path, payload: Path, 
                   str(common / "torch/_checks.py")], label=f"load-{identifier}", env=env)
 
 
-def stage_python(plan: dict, directory: Path, common: Path) -> None:
-    """Ship selected Python bindings, presets and explicitly declared runtime data."""
-    resources = {path for item in plan["components"] for path in item["runtime_files"]}
-    for name in sorted({path for item in plan["components"] for path, _ in item["file_hashes"]}):
-        if name.startswith("recipes/"):
-            continue
-        if name in resources or name.endswith((".py", ".yaml")):
-            if (common / name).exists():
-                raise ValueError(f"Runtime file collides with an existing payload resource: {name}")
-            (common / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(directory / "component" / name, common / name)
+def _facade_files(component: Path):
+    """Preserve the full distribution's existing entrypoints and public headers."""
+    files = facade_files()
+    patterns = ["runtime/*.h", "runtime/*.hpp", "runtime/core/*.h", "runtime/core/*.hpp",
+                "runtime/component_ids.inc", "common/*.h"]
+    for recipe in FULL.recipes.values():
+        patterns.extend(recipe.get("installed_headers", ()))
+    for pattern in patterns:
+        for path in (component / "ops").glob(pattern):
+            files[path.relative_to(component).as_posix()] = path
+    return files
+
+
+def stage_python(plan: dict, directory: Path, common: Path, *, full: bool = False) -> None:
+    """Use the same frozen component inventory for both full and standalone wheels."""
+    component = directory / "component"
+    files = {}
+    for item in plan["components"]:
+        resources = set(item["runtime_files"])
+        for name, digest in item["file_hashes"]:
+            if name not in resources:
+                continue
+            source = component / name
+            if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"Changed runtime input: {name}")
+            files[name] = source
+    if full:
+        files.update(_facade_files(component))
+    for name, source in sorted(files.items()):
+        if (common / name).exists():
+            raise ValueError(f"Runtime file collides with an existing payload resource: {name}")
+        (common / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, common / name)

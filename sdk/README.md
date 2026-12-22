@@ -116,6 +116,7 @@ SDK 根据能力声明提供对应的部署接口、编译输入和校验，未�
 如需自有构建步骤，可在同一张表里声明以下字段。
 
 ```toml
+build_api = "1"
 build_hook = "native_build.py"
 build_inputs = ["build_extension.py"]
 torch_extension = "ops/my_kernel/extension.cmake"
@@ -127,6 +128,32 @@ required_sources = ["my_kernel/op_kernel/private.h"]
 - 构建脚本和 CMake 会在构建机上执行，只选可信组件。额外构建脚本进入指纹，部署 wheel 不携带这些脚本。
   组件短名、公开导出、Torch 包装符号、Schema、制品键和运行时资源路径必须唯一。
   新程序用下文的局部编号和 `bind_dispatch`，无需向 SDK 增加全局枚举。
+
+### 构建扩展契约
+
+`build_api = "1"` 的回调接收 [NativeBuildContext](src/hmc_sdk/build/context.py)。构建器读取声明后校验版本。
+以下回调按需实现。每个组件有独立的 `ctx.workspace`。用 `ctx.socs` 读取所选目标，用 `ctx.targets` 遍历已声明的通信目标。
+
+| 回调 | 执行条件与职责 |
+| --- | --- |
+| `common_artifacts(ctx)` | 公共阶段执行一次，缓存命中也执行。用 `ctx.export_headers("provider.symbol", ctx.workspace / "headers")` 导出已声明资源 |
+| `shared_host(ctx)` | 编译各框架版本共享的主机库，写入 `ctx.host_output` |
+| `torch_definitions(ctx)` | 为当前框架返回 CMake 定义列表，可引用本组件工作区 |
+| `adapter(ctx)` | 每个框架和通信目标调用一次，使用 `ctx.variant` 和 `ctx.cxx_standard`，返回以 `variant_keys` 声明的键组成的字典 |
+| `capabilities(backend, socs)` | 按目标返回组件能力字典。重复的能力名会导致构建失败 |
+
+通信目标提供 `backend`、`npu_arch`、`includes`、`library_dir`、`libraries`、`device_output`，适配阶段另提供
+`adapter_output`。链接时按 `libraries` 的顺序传入 `-l<name>`，不在组件中写死通信库名。
+用 `ctx.run_python([script, ...], label=..., target=target)` 启动编译脚本，
+用 `ctx.check_library(path, target=target, dependencies=(... ,))` 校验产物。主机阶段省略 target。
+通过 `ctx.layout.host(name)`、`device(backend, name)` 和 `adapter(variant, backend, name)` 取得发布相对路径。
+运行时调用 `hyper_multicore.shmem.runtime.component_resources(selection, npu_arch, keys, file_keys=...)`，
+传入 `validate_native_compatibility()` 的结果、当前设备架构、各后端对应的制品键和文件字段名，获取绝对路径和通信依赖。
+
+旧协议的全局常量与诊断标签分别由 `extensions.wire`、`extensions.labels` 显式指定，文件须列在
+`runtime_files` 中。扩展制品的校验模块由 `extensions.validator` 指定，须属于 `sources.python`，
+提供 `VARIANT_KEYS` 和 `validate(root, variant, backends, resource_path, layout)`。
+内联声明放在 `[native.extensions]`，独立配方放在 `[extensions]`。新程序优先使用局部任务编号。
 
 ## 双卡训练算子
 

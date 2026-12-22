@@ -36,7 +36,7 @@ from . import artifacts as HELPERS, framework_environments as FRAMEWORK
 from . import vendor_cache as VENDOR
 from . import command_runner as CONSOLE, build_workspace as WORKSPACE
 from ._bootstrap import load_module
-from .products import FULL, select, selection
+from .products import FULL, Product, select, selection
 from .command_runner import message
 from .build_utils import atomic_json as write_json, measured, version_label
 from .build_state import BuildContext, BuildResult, PreparedFramework
@@ -104,6 +104,49 @@ def adapter_environment(python: Path, *, isolated: bool = False) -> dict[str, st
     return env
 
 
+def _hook_context(owner, python, args, run, common, sdks, env, *, export=None, variant=None,
+                  standard=None, output=None, host_arch=None):
+    """Keep private workspace conventions and compiler environments inside the SDK."""
+    api = load_module("context")
+    workspace = common.parent / "extensions" / owner
+    workspace.mkdir(parents=True, exist_ok=True)
+    component = Product((owner,))
+    targets = []
+    environments = {}
+    for backend, sdk in sdks.items():
+        if "shmem" not in component.requirements((backend,)):
+            continue
+        selected = shmem_environment(env, common, sdk)
+        environments[backend] = selected
+        root = Path(selected["SHMEM_SOURCE_DIR"])
+        includes = tuple(root / path for path in ("include", "include/device", "src", "src/device"))
+        libraries = ("hyper_multicore_shmem", "hyper_multicore_shmem_utils")
+        targets.append(api.CommunicationTarget(backend, int(sdk["npu_arch"]), includes, root / "lib",
+                                               libraries, common / sdk["shmem_root"], output))
+
+    def _run_python(arguments, *, label, target=None):
+        selected = environments[target.backend] if target else env
+        run.commands([str(python), *map(str, arguments)], label=label, env=selected)
+
+    def _check_library(path, *, target=None, dependencies=()):
+        selected = dict(environments[target.backend] if target else env)
+        if dependencies:
+            selected["LD_LIBRARY_PATH"] = os.pathsep.join([*map(str, dependencies),
+                                                           selected.get("LD_LIBRARY_PATH", "")])
+        validate_elf(path, host_arch or platform.machine(), run.commands, selected)
+
+    def _export_headers(asset, destination):
+        if asset.partition(".")[0] not in component.requirements(args.architectures):
+            raise ValueError(f"Undeclared provider export for {owner}: {asset}")
+        if not destination.resolve().is_relative_to(workspace.resolve()):
+            raise ValueError(f"Header export outside component workspace: {destination}")
+        export(asset, destination)
+
+    return api.NativeBuildContext(tuple(args.soc_list.split(",")), workspace, tuple(targets), common / "host",
+                                  _run_python, _check_library, MANIFEST.ArtifactLayout,
+                                  _export_headers if export else None, variant, standard)
+
+
 def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, dict],
                     args: argparse.Namespace, run: BuildContext) -> tuple[Path, dict]:
     """Build one shared Torch adapter and the selected SHMEM bindings in one workspace."""
@@ -119,8 +162,8 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
     env = adapter_environment(python, isolated=run.isolated)
     definitions = [f"-DHP_MULTICORE_VENDOR_ROOT={common / 'lib/vendors/hyper_multicore_nn'}"]
     product = getattr(args, "product", FULL)
-    for definitions_for in product.hooks("torch_definitions"):
-        definitions.extend(definitions_for(common, sdks))
+    for owner, definitions_for in product.hooks("torch_definitions"):
+        definitions.extend(definitions_for(_hook_context(owner, python, args, run, common, sdks, env)))
     definitions.append(f"-DHP_SELECTED_SOURCES={common.parent / 'selected.cmake'}")
     compile_adapter(python, directory / "torch", payload, "torch", definitions, args, run, env, identifier)
     validate_elf(payload / "libhyper_multicore_torch.so", identity["host_arch"], run.commands, env)
@@ -133,12 +176,16 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
                         [f"-DSHMEM_OPS_LIB={common / sdk['shmem_root'] / 'libhyper_multicore_shmem_ops.so'}",
                          f"-DHP_SHMEM_SOC_TYPE={sdk['sdk_soc_type']}"],
                         args, run, selected_env, identifier + "-" + backend)
-        for adapter in product.hooks("adapter"):
-            additions = adapter(python, args, run, common, sdk, backend, selected_env, identifier,
-                                (directory / "torch/torch_cxx_standard.txt").read_text().strip(),
-                                output, identity, validate_elf)
+        for owner, adapter in product.hooks("adapter"):
+            standard = (directory / "torch/torch_cxx_standard.txt").read_text().strip()
+            context = _hook_context(owner, python, args, run, common, {backend: sdk}, env, variant=identifier,
+                                    standard=standard, output=output, host_arch=identity["host_arch"])
+            if not context.targets:
+                continue
+            with run.commands.scope(owner):
+                additions = adapter(context)
             if ((paths.keys() | identity.keys()) & additions.keys()
-                    or not additions.keys() <= set(product.variant_keys)):
+                    or not additions.keys() <= set(Product((owner,)).variant_keys)):
                 raise ValueError("Duplicate or undeclared adapter artifact")
             paths.update(additions)
         with run.commands.scope("Load"):
@@ -413,10 +460,10 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
                      label="compile-qbmm-host-tiler", env=env)
         validate_elf(tiler, platform.machine(), run.commands, env)
     export = partial(selected.assembly.export_headers, pins, NATIVE / "deps")
-    for artifacts in product.hooks("common_artifacts"):
-        artifacts(python, args, run, common, sdks, env, validate_elf, shmem_environment, export)
-    if product != FULL:
-        selected.stage_python(plan, directory, common)
+    for owner, artifacts in product.hooks("common_artifacts"):
+        artifacts(_hook_context(owner, python, args, run, common, sdks, env, export=export))
+    if product != FULL or not args.native_only:
+        selected.stage_python(plan, directory, common, full=product == FULL)
     else:
         common.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(directory / "component/runtime.py", common / "runtime.py")
@@ -450,8 +497,9 @@ def _compile_vendors(args, run, directory, env, comm):
 
 def build_shared_host(python: Path, host_arch: str, args: argparse.Namespace, run: BuildContext, common: Path) -> None:
     """Build each selected host contribution once per wheel."""
-    for callback in getattr(args, "product", FULL).hooks("shared_host"):
-        callback(python, host_arch, args, run, common, adapter_environment(python, isolated=run.isolated), validate_elf)
+    for owner, callback in getattr(args, "product", FULL).hooks("shared_host"):
+        env = adapter_environment(python, isolated=run.isolated)
+        callback(_hook_context(owner, python, args, run, common, {}, env, host_arch=host_arch))
 
 
 def compiler_budgets(count: int, jobs: int) -> list[int]:
@@ -623,7 +671,7 @@ def _backend_inventory(args, architectures):
         name: {k: sdk[k] for k in ("shmem_root", "kernel_root", "npu_arch", "sdk_soc_type", "soc_list")}
         for name, sdk in architectures.items()
     }
-    for callback in getattr(args, "product", FULL).hooks("capabilities"):
+    for _, callback in getattr(args, "product", FULL).hooks("capabilities"):
         for name, backend in backends.items():
             features = callback(name, backend["soc_list"])
             if not features:
@@ -664,6 +712,8 @@ def assemble_payload(
             MANIFEST.file_sha256(ROOT / "sdk/_build/frameworks.lock.json") if args.all else None
         ),
     }
+    if (payload / "__init__.py").is_file():
+        info["complete_package"] = True
     if "components" in manifest:
         info.update({k: manifest[k] for k in ("components", "targets", "providers", "requires_comm")})
         info["plan_fingerprint"] = json.loads((common.parent / "plan.json").read_text(encoding="utf-8"))["fingerprint"]

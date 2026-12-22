@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -33,7 +34,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from packaging.utils import canonicalize_name
 from ._bootstrap import load_module
-from .products import FULL, from_metadata
+from .products import FULL, OPERATORS, from_metadata
 from .build_utils import version_label
 from .soc_selection import DEFAULT_SOC_LIST, SOC_ARCHITECTURES, SUPPORTED_SOCS
 
@@ -313,6 +314,25 @@ def _validate_tiling(root: Path, info: dict) -> None:
             raise RuntimeError(f"Missing native payload file: {tiler}")
 
 
+def _validate_extensions(root, info, manifest):
+    """Validate using the trusted project declarations, never files from the payload."""
+    records = {record["id"]: record for record in info["variants"]}
+    for name, recipe in from_metadata(info).recipes.items():
+        filename = recipe.get("extensions", {}).get("validator")
+        if not filename:
+            continue
+        if Path(filename).name != filename or not filename.endswith(".py"):
+            raise ValueError(f"Invalid validator for {name}")
+        extension = runpy.run_path(str(OPERATORS / name / "python" / filename))
+        for variant in manifest["variants"]:
+            record = records[variant["id"]]
+            for key in extension["VARIANT_KEYS"]:
+                if variant.get(key) != record.get(key):
+                    raise ValueError(f"Adapter provenance mismatch: {key}")
+            extension["validate"](root, variant, info["architectures"],
+                                  _MANIFEST.resource_path, _MANIFEST.ArtifactLayout)
+
+
 def validate_payload(root: Path, info: dict) -> None:
     """Require the complete native payload and its recorded file hashes.
 
@@ -334,8 +354,7 @@ def validate_payload(root: Path, info: dict) -> None:
     try:
         manifest = _MANIFEST.read_manifest(root)
         _MANIFEST.check_integrity(root, info, manifest)
-        for validate in from_metadata(info).hooks("validate_payload"):
-            validate(root, info, _MANIFEST, manifest["variants"])
+        _validate_extensions(root, info, manifest)
     except (OSError, ValueError, KeyError) as error:
         raise RuntimeError(str(error)) from error
     expected_version = (

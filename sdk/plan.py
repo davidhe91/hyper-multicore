@@ -147,9 +147,25 @@ def _claim_resources(manifest, resources, name):
         resources[key] = name
 
 
-def _legacy_header(root):
+def _bind_extensions(root, names):
+    """Embed only explicitly owned registrations into the packaged runtime."""
+    extensions = {"wire": [], "labels": [], "validator": []}
+    for name in names:
+        manifest = _declaration(name)
+        for kind, filename in _product(name).get("extensions", {}).items():
+            allowed = manifest["sources"]["python"] if kind == "validator" else manifest.get("runtime_files", ())
+            if (kind not in extensions or filename not in allowed or Path(filename).name != filename
+                    or filename in extensions[kind] or not (root / filename).is_file()):
+                raise ValueError(f"Invalid {kind} registration for {name}: {filename}")
+            extensions[kind].append(filename)
+    template = root / "_wire.py"
+    text = template.read_text(encoding="utf-8")
+    template.write_text(text.replace("_EXTENSIONS = None", f"_EXTENSIONS = {extensions!r}"), encoding="utf-8")
+    return [root / name for name in sorted(extensions["wire"])]
+
+
+def _legacy_header(root, definitions):
     """Validate private wire constants and emit the C++ compatibility table."""
-    definitions = sorted(root.glob("_wire_*.inc"))
     if definitions:
         constants = records(definitions)
         base = (HERE / "ops/runtime/runtime_config.hpp").read_text(encoding="utf-8")
@@ -237,7 +253,7 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
             stream.write('    import runpy, pathlib\n')
             stream.write(f'    checks = pathlib.Path(__file__).with_name("{check}")\n')
             stream.write('    runpy.run_path(str(checks))["check_adapter"]()\n')
-    _legacy_header(root)
+    _legacy_header(root, _bind_extensions(root, names))
     return _snapshots(root, names, comm)
 
 
@@ -256,6 +272,16 @@ def _runtime_modules(root, communication, product):
             yield root / filename
 
 
+def _deployment_files(component):
+    """Only explicit resources and declared Python source trees contribute runtime files."""
+    runtime = set(component.runtime_files)
+    for name, _ in component.file_hashes:
+        path = Path(name)
+        if path.suffix in {".py", ".yaml"} and any(path.is_relative_to(key) for key in component.sources.python):
+            runtime.add(name)
+    return runtime
+
+
 def _snapshots(root, names, comm):
     """Include build-only hooks in the fingerprint without shipping them to users."""
     components = []
@@ -265,7 +291,7 @@ def _snapshots(root, names, comm):
         if component.name != name:
             raise ValueError(f"Component name mismatch: {component.name} vs {name}")
         hashes = dict(component.file_hashes)
-        runtime = set(component.runtime_files)
+        runtime = _deployment_files(component)
         for path in _runtime_modules(root, name in comm, _product(name)):
             key = path.relative_to(root).as_posix()
             runtime.add(key)

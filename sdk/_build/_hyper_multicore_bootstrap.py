@@ -29,10 +29,11 @@ def load_module(name: str) -> ModuleType:
     if PACKAGE not in sys.modules:
         _load(PACKAGE, folder / "__init__.py", [str(folder)])
         sys.modules[PACKAGE + "._bootstrap"] = sys.modules[__name__]
-    if name == "native_manifest":
-        fullname = PACKAGE + ".native_manifest"
+    if name in {"native_manifest", "context"}:
+        fullname = PACKAGE + "." + name
         if fullname not in sys.modules:
-            _load(fullname, folder.parent / "_native_manifest.py")
+            target = "_native_manifest.py" if name == "native_manifest" else "src/hmc_sdk/build/context.py"
+            _load(fullname, folder.parent / target)
     return importlib.import_module(PACKAGE + "." + name)
 
 

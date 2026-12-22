@@ -23,7 +23,6 @@ import json
 from pathlib import Path
 import re
 import runpy
-import sys
 
 SHMEM_DEPENDENCIES = (
     "shmem/libhyper_multicore_shmem_utils.so",
@@ -37,10 +36,29 @@ NATIVE_PAYLOAD_DIRS = ("lib", "shmem/lib", "adapters", "host")
 
 def _capabilities():
     """Use package-owned validators only, never code from an input manifest or payload path."""
-    package = sys.modules.get(__package__)
-    roots = getattr(package, "__path__", ()) if __package__ == "hyper_multicore" else ()
-    files = [path for root in roots for path in sorted(Path(root).glob("_capability_*.py"))]
-    return tuple(runpy.run_path(str(path)) for path in files)
+    if __package__ != "hyper_multicore":
+        return ()
+    from hyper_multicore._wire import extension_files  # pylint: disable=import-outside-toplevel
+    return tuple(runpy.run_path(str(path)) for path in extension_files("validator"))
+
+
+class ArtifactLayout:
+    """Resolve logical artifact names against the current package ABI."""
+
+    @staticmethod
+    def host(name: str) -> str:
+        """Return a framework-independent host resource."""
+        return f"host/{name}"
+
+    @staticmethod
+    def device(backend: str, name: str) -> str:
+        """Return a device resource for one communication provider."""
+        return f"shmem/lib/{backend}/{name}"
+
+    @staticmethod
+    def adapter(identifier: str, backend: str, name: str) -> str:
+        """Return a target resource for one framework variant."""
+        return f"adapters/{identifier}/shmem/{backend}/{name}"
 
 
 _CAPABILITIES = _capabilities()
@@ -50,8 +68,10 @@ _VARIANT_KEYS = tuple(key for extension in _CAPABILITIES for key in extension["V
 def __getattr__(name):  # pylint: disable=invalid-name
     """Resolve private legacy aliases only for installed capability modules."""
     for extension in _CAPABILITIES:
-        if name in extension.get("LEGACY_NAMES", ()):
-            return extension[name]
+        if "aliases" in extension:
+            aliases = extension["aliases"](ArtifactLayout)
+            if name in aliases:
+                return aliases[name]
     raise AttributeError(name)
 
 
@@ -145,7 +165,7 @@ def validate_adapter_paths(root: Path, variant: dict, backends: dict) -> None:
             raise ValueError(f"Missing adapter resource: {expected}")
 
     for extension in _CAPABILITIES:
-        extension["validate"](root, variant, backends, resource_path)
+        extension["validate"](root, variant, backends, resource_path, ArtifactLayout)
 
 
 def validate_architecture(root: Path, name: str, backend: dict) -> None:
@@ -338,8 +358,8 @@ def payload_members(root: Path, info: dict) -> tuple[dict[str, str], set[str]]:
     actual = {p.relative_to(root).as_posix() for prefix in NATIVE_PAYLOAD_DIRS
               for p in (root / prefix).rglob("*") if p.is_file()}
     actual.update(name for name in bound_modules(info) if (root / name).is_file())
-    if info.get("components"):
-        # A selected wheel owns its entire package, including component-defined resources.
+    if info.get("components") or info.get("complete_package"):
+        # A wheel owns its entire package, including component-defined resources.
         actual.update(p.relative_to(root).as_posix() for p in root.rglob("*")
                       if p.is_file() and p != root / "build_info.json"
                       and "__pycache__" not in p.relative_to(root).parts)

@@ -62,9 +62,37 @@ def _surface(product, communication):
     return public
 
 
+def _dynamic_module(argument, package, constants):
+    """Resolve static module names and allow component-local backend selection."""
+    if isinstance(argument, ast.Name) and argument.id in constants:
+        return resolve_name(constants[argument.id], package)
+    if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+        return resolve_name(argument.value, package)
+    if isinstance(argument, ast.JoinedStr) and len(argument.values) >= 2:
+        prefix, separator = argument.values[:2]
+        if (isinstance(prefix, ast.FormattedValue) and getattr(prefix.value, "id", "") == "__name__"
+                and getattr(separator, "value", None) == "."):
+            return None
+    raise ValueError(f"Undeclared dynamic dependency at {package}:{argument.lineno}")
+
+
+def _literal_import_names(tree):
+    """Only bind unambiguous string constants, irrespective of AST traversal order."""
+    values = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            if isinstance(target, ast.Name):
+                value = node.value.value if isinstance(node.value, ast.Constant) else None
+                values[target.id] = value if target.id not in values else None
+    return {key: value for key, value in values.items() if isinstance(value, str)}
+
+
 def _references(tree, package):
     """Resolve relative references and literal dynamic imports."""
     dynamic = {"import_module", "__import__"}
+    constants = _literal_import_names(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for item in node.names:
@@ -77,9 +105,10 @@ def _references(tree, package):
                 yield node.lineno, module, item.name
         elif isinstance(node, ast.Call) and node.args:
             function = getattr(node.func, "id", getattr(node.func, "attr", ""))
-            argument = node.args[0]
-            if function in dynamic and isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-                yield node.lineno, resolve_name(argument.value, package), ""
+            if function in dynamic:
+                module = _dynamic_module(node.args[0], package, constants)
+                if module:
+                    yield node.lineno, module, ""
 
 
 def _local(root, module):
@@ -101,7 +130,22 @@ def _module_aliases(tree, surface):
                 module = (node.module + "." + item.name).partition(".")[2]
                 if module in surface:
                     aliases[item.asname or item.name] = module
-    return aliases
+    return _propagate_aliases(tree, aliases)
+
+
+def _propagate_aliases(tree, aliases):
+    """Follow direct assignments, including aliases used inside nested scopes."""
+    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    while True:
+        previous = len(aliases)
+        for node in assignments:
+            if not isinstance(node.value, ast.Name) or node.value.id not in aliases:
+                continue
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    aliases.setdefault(target.id, aliases[node.value.id])
+        if len(aliases) == previous:
+            return aliases
 
 
 def _check_aliases(tree, surface, path):
@@ -126,25 +170,29 @@ def _check_aliases(tree, surface, path):
             name = ".".join(filter(None, (name, attribute)))
 
 
-def _check_imports(root, path, surface):
+def _check_imports(root, path, surface, *, build=False):
     """Enforce ownership of imported names."""
     package = ".".join(("hyper_multicore", *path.relative_to(root).parent.parts))
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     _check_aliases(tree, surface, path)
     for line, module, symbol in _references(tree, package):
         prefix, _, name = module.partition(".")
+        if build and module == "hmc_sdk.build.context" and symbol in {"NativeBuildContext", "CommunicationTarget"}:
+            continue
         if prefix == "hyper_multicore":
             if _local(root, name) or _local(root, ".".join(filter(None, (name, symbol)))):
                 continue
             if name in surface and (not symbol or symbol in surface[name]):
                 continue
-        elif prefix not in {"hmc_sdk", "sdk", "operators"}:
+        elif prefix not in {"hmc_sdk", "sdk", "operators", "_build", "_native_manifest", "_wire"}:
             continue
         raise ValueError(f"Undeclared or private dependency at {path}:{line}: {module} {symbol}")
 
 
 def validate_project(project: Path, declaration: dict, product: dict, communication: bool) -> None:
     """A project may import its own helpers and explicitly available public SDK APIs."""
+    if "build_hook" in product and product.get("build_api") != "1":
+        raise ValueError(f"Unsupported build_api for {project.name}")
     surface = _surface(product, communication)
     for path in (project / "python").rglob("*.py"):
         _check_imports(project / "python", path, surface)
@@ -152,7 +200,7 @@ def validate_project(project: Path, declaration: dict, product: dict, communicat
     if "build_hook" in product:
         hooks.append(product["build_hook"])
     for hook in hooks:
-        _check_imports(project, project / hook, {})
+        _check_imports(project, project / hook, {}, build=True)
     for paths in declaration["sources"].values():
         for value in paths:
             if _PRIVATE.search(value):
@@ -184,5 +232,5 @@ def _check_paths(project):
                 raise ValueError(f"Private SDK path in component: {path}")
         if path.suffix in {".h", ".hpp", ".cpp", ".asc", ".cuh", ".inl"}:
             for name in re.findall(r'^\s*#\s*include\s*[<"]([^">]+)', path.read_text(encoding="utf-8"), re.M):
-                if _PRIVATE.search(name) and not name.startswith("hmc_sdk/"):
+                if _PRIVATE.search(name) and (not name.startswith("hmc_sdk/") or ".." in Path(name).parts):
                     raise ValueError(f"Private SDK include in {path}: {name}")

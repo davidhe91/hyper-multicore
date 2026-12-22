@@ -3,6 +3,7 @@ device_includes = ["arch35/include", "arch35"]
 variant_keys = ["hot_replica"]
 forbidden_identities = ["aclnnMegaMoe", "aclnnHyperMegaMoE", "HyperMegaMoE"]
 wheel_label = "moe"
+build_api = "1"
 build_hook = "native_build.py"
 installed_headers = ["common/*.h", "common/mega_moe/*.h"]
 torch_extension = "ops/common/mega_moe/utilities.cmake"
@@ -53,3 +54,7 @@ mounts = [
     { asset = "mx_quant.qbmm_mx_l0c_pingpong", into = ["arch35/quant_batch_matmul_v3/qbmm_mx_l0c_pingpong.h"], targets = ["arch35"] },
     { asset = "mx_quant.quant_batch_matmul_v3_tiling_data", into = ["arch35/quant_batch_matmul_v3/quant_batch_matmul_v3_tiling_data.h"], targets = ["arch35"] },
 ]
+
+[extensions]
+wire = "_wire_moe.inc"
+validator = "_capability_replica.py"

@@ -102,7 +102,7 @@ class Product:
         """Whether at least one selected component needs a runtime feature."""
         return any(capability in options.get("capabilities", ()) for options in self.recipes.values())
 
-    def hooks(self, phase: str) -> Iterator[Callable]:
+    def hooks(self, phase: str) -> Iterator[tuple[str, Callable]]:
         """Load explicitly declared, trusted build inputs only in the build process."""
         for name, options in self.recipes.items():
             if "build_hook" in options:
@@ -112,7 +112,7 @@ class Product:
                     raise ValueError(f"Invalid build hook: {path}")
                 callback = runpy.run_path(str(path)).get(phase)
                 if callback is not None:
-                    yield callback
+                    yield name, callback
 
     @property
     def variant_keys(self) -> tuple[str, ...]:
@@ -141,7 +141,20 @@ class Product:
 
 
 _CATALOG = OPERATORS / "full.toml"
-FULL = Product(tuple(_read(_CATALOG)["components"]) if _CATALOG.exists() else ())
+_DEFAULTS = _read(_CATALOG) if _CATALOG.is_file() else {}
+FULL = Product(tuple(_DEFAULTS.get("components", ())))
+
+
+def facade_files() -> dict[str, Path]:
+    """Only the repository distribution contributes compatibility entrypoints."""
+    root = OPERATORS.parent
+    files = {}
+    for name, source in _DEFAULTS.get("facade", {}).items():
+        path = (root / source).resolve()
+        if Path(name).is_absolute() or ".." in Path(name).parts or not path.is_relative_to(root):
+            raise ValueError(f"Invalid facade mapping: {name}")
+        files[name] = path
+    return files
 
 
 def selection(value: str) -> str:

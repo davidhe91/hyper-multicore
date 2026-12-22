@@ -17,47 +17,54 @@
 from collections.abc import Callable
 from pathlib import Path
 
-HOT_REPLICA_HOST_PLANNER = "host/_replica_host.so"
+PLANNER = "_replica_host.so"
 HOT_REPLICA_BF16_TARGETS = {
     "arch22": ("ascend910_93", "hot_replica"),
 }
 
 
-LEGACY_NAMES = ("HOT_REPLICA_HOST_PLANNER", "HOT_REPLICA_BF16_TARGETS", "hot_replica_bf16_paths")
 VARIANT_KEYS = tuple(key for _, key in HOT_REPLICA_BF16_TARGETS.values())
 
 
-def hot_replica_bf16_paths(identifier: str, backend: str) -> dict[str, str]:
+def aliases(layout: type) -> dict:
+    """Preserve private names used by existing package diagnostics."""
+    return {"HOT_REPLICA_HOST_PLANNER": layout.host(PLANNER),
+            "HOT_REPLICA_BF16_TARGETS": HOT_REPLICA_BF16_TARGETS,
+            "hot_replica_bf16_paths": lambda identifier, backend: hot_replica_bf16_paths(layout, identifier, backend)}
+
+
+def hot_replica_bf16_paths(layout: type, identifier: str, backend: str) -> dict[str, str]:
     """Describe one architecture's BF16 replica bank and Torch bridge."""
     return {
         "soc": HOT_REPLICA_BF16_TARGETS[backend][0],
-        "kernels": f"shmem/lib/{backend}/hot_replica/libhmc_hot_replica_kernels.so",
-        "bridge": f"adapters/{identifier}/shmem/{backend}/hot_replica/_hot_replica_shared_bridge.so",
-        "planner": HOT_REPLICA_HOST_PLANNER,
+        "kernels": layout.device(backend, "hot_replica/libhmc_hot_replica_kernels.so"),
+        "bridge": layout.adapter(identifier, backend, "hot_replica/_hot_replica_shared_bridge.so"),
+        "planner": layout.host(PLANNER),
     }
 
 
-def validate(root: Path, variant: dict, backends: dict, resource_path: Callable) -> None:
+def validate(root: Path, variant: dict, backends: dict, resource_path: Callable, layout: type) -> None:
     """Validate selected artifacts without loading the training package."""
     for backend, (_, key) in HOT_REPLICA_BF16_TARGETS.items():
         replica = variant.get(key)
         if replica is not None:
-            _validate_replica_adapter(root, variant["id"], backend, backends.get(backend, {}), replica, resource_path)
+            _validate_replica_adapter(root, variant["id"], backend, backends.get(backend, {}), replica,
+                                      resource_path, layout)
 
 
 def _validate_replica_adapter(root: Path, identifier: str, backend: str, architecture: dict, replica: dict,
-                              resource_path) -> None:
+                              resource_path, layout) -> None:
     """Check the replica payload, including the supported older manifest layouts."""
-    expected = hot_replica_bf16_paths(identifier, backend)
+    expected = hot_replica_bf16_paths(layout, identifier, backend)
     if isinstance(replica, dict):
         # Older compatible adapters can omit the native planner and package the legacy allocator instead.
-        legacy_planner = f"adapters/{identifier}/shmem/{backend}/hot_replica/_replica_host.so"
+        legacy_planner = layout.adapter(identifier, backend, "hot_replica/_replica_host.so")
         if replica.get("planner") == legacy_planner:
             expected["planner"] = legacy_planner
         elif "planner" not in replica:
             expected.pop("planner")
             if backend == "arch22" and "allocator" in replica:
-                expected["allocator"] = f"adapters/{identifier}/shmem/arch22/hot_replica/_a3_allocator.so"
+                expected["allocator"] = layout.adapter(identifier, backend, "hot_replica/_a3_allocator.so")
     if replica != expected or expected["soc"] not in architecture.get("soc_list", []):
         raise ValueError("Invalid HotReplica adapter capability or artifact paths")
     for key in (key for key in expected if key != "soc"):

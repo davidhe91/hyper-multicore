@@ -144,7 +144,7 @@ def validate_wheel_metadata(archive: zipfile.ZipFile, metadata_path: str, info: 
 
 def _wheel_members(names: list[str], info: dict) -> set[str]:
     """Return the files covered by the payload manifest in each distribution mode."""
-    if info.get("components"):
+    if info.get("components") or info.get("complete_package"):
         return {n for n in names if n.startswith("hyper_multicore/") and n != "hyper_multicore/build_info.json"}
     prefixes = tuple("hyper_multicore/" + prefix + "/" for prefix in MANIFEST.NATIVE_PAYLOAD_DIRS)
     modules = {"hyper_multicore/" + name for name in MANIFEST.bound_modules(info)}

@@ -177,6 +177,8 @@ def test_legacy_constants_cannot_redefine_runtime_ids(tmp_path):
     project = _project(tmp_path / "single", "first")
     manifest = project / "component.toml"
     manifest.write_text('runtime_files = ["_wire_first.inc"]\n' + manifest.read_text())
+    with (project / "product.toml").open("a") as stream:
+        stream.write('\n[extensions]\nwire = "_wire_first.inc"\n')
     (project / "python/_wire_first.inc").write_text("HMC_TASK(TASK_FIRST, 10)\n")
     _resolve(tmp_path, [project], ["arch35"], failure="conflicts with reserved id")
 
@@ -203,9 +205,12 @@ def test_peer_training_closure(tmp_path):
 @pytest.mark.parametrize("line", [
     "from .._loader import load_torch_npu",
     "from hyper_multicore.modules._precision import preserve_fp32_parameters",
+    "from _build import build_controller",
     "from hyper_multicore.runtime import _OPTIONAL",
     "import hyper_multicore as h\nh.scheduler._core",
     "from hyper_multicore import runtime as engine\nengine._TASKS",
+    "from hyper_multicore import runtime\nr = runtime\nx = r._TASKS",
+    "import importlib\nname = 'hyper_multicore._loader'\nimportlib.import_module(name)",
     "from hyper_multicore.scheduler.config import TaskType",
     "from importlib import import_module as load\nload('hyper_multicore._loader')",
     "__import__('hyper_multicore.scheduler._core.abi')",
@@ -261,3 +266,24 @@ def test_selected_task_index_and_diagnostics(tmp_path):
         assert targets == ("arch35",)
         assert tasks[name + "Projection"] == (1, 1, "worker")
         assert len(tasks) == 3
+
+
+def test_unknown_hook_version_rejected_before_execution(tmp_path):
+    """A build contract mismatch is diagnosed during planning."""
+    project = _project(tmp_path / "client", "first")
+    with (project / "product.toml").open("a") as stream:
+        stream.write('\nbuild_hook = "hook.py"\nbuild_api = "99"\n')
+    (project / "hook.py").write_text('raise AssertionError("unexpected execution")\n')
+    _resolve(tmp_path, [project], ["arch35"], failure="Unsupported build_api")
+
+
+def test_unregistered_extension_is_inert(tmp_path):
+    """A file name alone cannot add a task or a validator."""
+    project = _project(tmp_path / "client", "first")
+    manifest = project / "component.toml"
+    manifest.write_text('runtime_files = ["_wire_first.inc"]\n' + manifest.read_text())
+    (project / "python/_wire_first.inc").write_text("HMC_TASK(TASK_FIRST, 10)\n")
+    _resolve(tmp_path, [project], ["arch35"])
+    root = tmp_path / "output/component"
+    assert not (root / "ops/runtime/component_ids.inc").exists()
+    assert "_wire_first.inc" not in (root / "_wire.py").read_text()

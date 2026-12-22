@@ -1,2 +1,8 @@
 # Official Python facade. Components outside this list are always selected explicitly.
 components = ["mega_moe", "mega_mhc", "mega_gate"]
+
+# Full-package compatibility imports. Paths are relative to the repository root.
+[facade]
+"__init__.py" = "hyper_multicore/api.py"
+"torch/ops.py" = "hyper_multicore/torch/ops.py"
+"torch/_checks.py" = "hyper_multicore/torch/_checks.py"

@@ -21,6 +21,16 @@ import re
 import sys
 
 
+_EXTENSIONS = None
+
+
+def extension_files(kind: str) -> tuple[Path, ...]:
+    """Use the generated registry in wheels and the facade's registry in a checkout."""
+    if _EXTENSIONS is None:
+        return vars(sys.modules[__package__])["_extension_files"](kind)
+    return tuple(Path(__file__).with_name(name) for name in _EXTENSIONS[kind])
+
+
 def records(paths: Iterable[Path]) -> dict:
     """Reject conflicting global legacy ids. New program-local ids are independent."""
     groups = {"TASK": {}, "DYNAMIC": {}, "OP": {}}
@@ -43,9 +53,7 @@ def records(paths: Iterable[Path]) -> dict:
 
 def legacy_enum(base: type, name: str, kind: str, common: dict, *, trailing: dict | None = None) -> type:
     """Recreate the historical enum including only installed component definitions."""
-    roots = sys.modules[__package__].__path__
-    files = (path for root in roots for path in sorted(Path(root).glob("_wire_*.inc")))
-    tables = [records([path])[kind] for path in files]
+    tables = [records([path])[kind] for path in extension_files("wire")]
     extra = {}
     for table in sorted((item for item in tables if item), key=lambda item: min(item.values())):
         if extra.keys() & table.keys() or set(extra.values()) & set(table.values()):
@@ -65,15 +73,13 @@ def legacy_enum(base: type, name: str, kind: str, common: dict, *, trailing: dic
 
 def task_labels(task_type: type) -> dict[int, str]:
     """Load display labels by symbolic name from the selected legacy components."""
-    roots = sys.modules[__package__].__path__
     labels = {}
-    for root in roots:
-        for path in sorted(Path(root).glob("_task_labels_*.json")):
-            for name, label in json.loads(path.read_text(encoding="utf-8")).items():
-                number = int(task_type[name])
-                if number in labels or not isinstance(label, str) or not label:
-                    raise ValueError(f"Invalid or duplicate task label: {name}")
-                labels[number] = label
+    for path in extension_files("labels"):
+        for name, label in json.loads(path.read_text(encoding="utf-8")).items():
+            number = int(task_type[name])
+            if number in labels or not isinstance(label, str) or not label:
+                raise ValueError(f"Invalid or duplicate task label: {name}")
+            labels[number] = label
     return labels
 
 

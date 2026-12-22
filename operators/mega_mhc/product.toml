@@ -32,3 +32,7 @@ mounts = [
     { asset = "sinkhorn.pre_grad", into = ["hyper_mega_mhc_grad/op_kernel/mhc_pre_sinkhorn_backward"] },
     { asset = "sinkhorn.pre_grad_tiling", into = ["hyper_mega_mhc_grad/op_host/mhc_pre_sinkhorn_backward_tiling"] },
 ]
+
+[extensions]
+wire = "_wire_mhc.inc"
+labels = "_task_labels_mhc.json"

@@ -118,6 +118,7 @@ class BuildChecks(unittest.TestCase):
         shmem = self.root / "shmem"
         write(ops / "runtime/worker.h")
         write(ops / "common/mega_moe/adapters/arch35/backward_epilogue.h")
+        write(ops / "common/mega_gate/op_host/launch_buffer.h")
         write(ops / "common/mega_moe/transport_task.h", '#include "data_plane/dual_qp_rma.h"\n')
         # pylint: disable-next=protected-access
         for operator in BUILD.FULL.kernels_for("arch35"):
@@ -144,6 +145,11 @@ class BuildChecks(unittest.TestCase):
         with patch.object(ASSEMBLY, "_run_git_apply") as apply_patch:
             ASSEMBLY.mount_assets(output, "arch22", pins, BUILD.FULL)
             self.assertEqual(apply_patch.call_count, 4)
+        for kernel in ("hyper_mega_moe", "hyper_mega_moe_grad"):
+            local = output / kernel / "op_kernel/common"
+            self.assertFalse((local / "mega_gate").exists())
+            self.assertTrue((local / "mega_moe/transport_task.h").is_file())
+            self.assertTrue((local / "mega_moe/adapters/arch35/moe_token_permute_grad.h").is_file())
         self.assertTrue((output / "common/mega_moe/adapters/arch35/moe_token_permute_grad.h").is_file())
         self.assertEqual((output / "shmem/data_plane/dual_qp_rma.h").read_text(), dual)
         self.assertEqual((output / "shmem/data_plane/dual_qp_split.h").read_text(), "stripe fixture\n")
@@ -238,7 +244,9 @@ class BuildChecks(unittest.TestCase):
                     if product.communication and target["target"] == "arch35":
                         expected.update(("hyper_mega_moe_mxfp8", "hyper_mega_moe_mxfp8_grad"))
                     self.assertEqual(devices, expected)
-                selected.stage_python(plan, work, work / "payload")
+                write(work / "component/scratch_helper.py", "raise AssertionError")
+                selected.stage_python(plan, work, work / "payload", full=product == BUILD.FULL)
+                self.assertFalse((work / "payload/scratch_helper.py").exists())
                 payload = work / "payload"
                 self.assertEqual((payload / "shmem").exists(), product.communication)
                 self.assertEqual((payload / "modules/mega_moe/presets/aiv_bound.yaml").exists(), product.communication)
@@ -381,6 +389,30 @@ class BuildChecks(unittest.TestCase):
                     self.assertFalse(Path(env["TOOL_CALLS"]).exists())
                     self.assertFalse((root / "build/native/.build.lock").exists())
 
+    def test_hook_context_is_scoped_to_its_component(self) -> None:
+        """A combined build cannot lend another component its providers or export workspace."""
+        args = BUILD.parse_arguments(["--soc-list", "ascend950"])
+        sdks = {"arch35": {"shmem_root": "relocated", "npu_arch": 3510, "install_root": str(self.root)}}
+        exports = []
+
+        def _context(name):
+            return BUILD._hook_context(  # pylint: disable=protected-access
+                name, Path(sys.executable), args, _HandoffCommands({}), self.root / "payload", sdks, {},
+                export=lambda asset, path: exports.append((asset, path)))
+
+        local = _context("mega_gate")
+        owner = _context("mega_moe")
+        self.assertFalse(local.targets)
+        self.assertEqual(owner.targets[0].device_output, self.root / "payload/relocated")
+        self.assertEqual(owner.targets[0].libraries, ("hyper_multicore_shmem", "hyper_multicore_shmem_utils"))
+        asset = "token_permute.forward"
+        with self.assertRaisesRegex(ValueError, "Undeclared provider"):
+            local.export_headers(asset, local.workspace / "headers")
+        with self.assertRaisesRegex(ValueError, "outside component workspace"):
+            owner.export_headers(asset, local.workspace / "headers")
+        owner.export_headers(asset, owner.workspace / "headers")
+        self.assertEqual(exports, [(asset, owner.workspace / "headers")])
+
     def _assert_replica_artifacts(self, commands, record, sdks, common):
         """Check HotReplica common, adapter, and planner artifacts."""
         replica_calls = [call for call in commands.calls if "--phase" in call
@@ -400,6 +432,13 @@ class BuildChecks(unittest.TestCase):
             self.assertEqual(common_call[common_call.index("--npu-arch") + 1], arch)
             adapter = next(call for call in replica_calls if "--device-root" in call and str(device) in call)
             self.assertEqual(adapter[adapter.index("--cxx-standard") + 1], "20")
+            self._assert_link_libraries(common_call, adapter)
+
+    def _assert_link_libraries(self, *commands):
+        """Device and adapter commands use the communication target's ordered libraries."""
+        for call in commands:
+            self.assertEqual(call[call.index("--libraries") + 1:],
+                             ["hyper_multicore_shmem", "hyper_multicore_shmem_utils"])
 
     def _assert_framework_artifacts(self, commands, record, sdks, common):
         """Check per-framework outputs and the common HotReplica handoff."""
@@ -1006,7 +1045,8 @@ time.sleep(30)
         candidate = self.root / "work/vendor"
         write(candidate / "kernel.o")
         request = self.root / "request.json"
-        with patch.dict(os.environ, ASCEND_HOME_PATH=str(cann), HP_VENDOR_ORIGIN='{"build_commit":"original"}'), \
+        with patch.dict(os.environ, ASCEND_HOME_PATH=str(cann), HP_PRODUCT_COMPONENTS="probe",
+                        HP_VENDOR_ORIGIN='{"build_commit":"original"}'), \
                 patch.object(VENDOR, "tool_inputs", return_value={"compiler": "fixture"}):
             VENDOR.prepare(self.root, self.root / "native", "arch22", sdk, request)
             VENDOR.built(request, candidate, time.time())
@@ -1025,6 +1065,9 @@ time.sleep(30)
             write(header, "changed")
             self.assertFalse(reused("header-change"))
             write(header, "original")
+            write(self.root / "operators/unselected/component.toml", "local_id = 7")
+            write(self.root / "operators/unselected/native/kernel.cpp")
+            self.assertTrue(reused("unselected-change"))
             declaration = write(self.root / "operators/probe/component.toml", "local_id = 42")
             self.assertFalse(reused("contract-change"))
             declaration.unlink()
