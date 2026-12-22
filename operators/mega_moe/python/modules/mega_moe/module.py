@@ -34,7 +34,7 @@ from hyper_multicore.modules.mega_moe.numerics import (
 )
 from hyper_multicore.experimental import MegaMoeSchedulerOptions, MegaMoeTuningOptions
 
-from ..module import MulticoreModule
+from hyper_multicore.runtime import MulticoreModule
 from .backends import get_backend
 from .backends.bf16.graph import forward_fx as _forward_fx
 from .backends.bf16.graph import register_executor as _register_fx_executor

@@ -20,8 +20,8 @@ from functools import lru_cache
 import struct
 from threading import RLock
 
-from hyper_multicore.scheduler.config import TaskType
-from hyper_multicore.tasks.cann import (
+from hyper_multicore.scheduler import TaskType
+from hyper_multicore.tasks import (
     quant_batch_matmul_tiling, tiling_cache_context, typed_tiling as _cann_typed_tiling,
 )
 from hyper_multicore.tasks.utils import fill_expert_compute_tasks

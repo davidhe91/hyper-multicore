@@ -1,5 +1,5 @@
---- a/gmm/grouped_matmul/op_kernel/grouped_matmul.cpp
-+++ b/gmm/grouped_matmul/op_kernel/grouped_matmul.cpp
+--- a/grouped_matmul.cpp
++++ b/grouped_matmul.cpp
 @@ -187,6 +187,7 @@
                         y, user1,  &gmmBaseParams_, &mmTilingData_, &tPipe);                                        \
          processClass<decltype(computeOp)> op(computeOp);                                                           \
@@ -18,8 +18,8 @@
  {
      TPipe tPipe;
      AscendCUtils::SetOverflow(1);
---- a/gmm/grouped_matmul/op_kernel/grouped_matmul.h
-+++ b/gmm/grouped_matmul/op_kernel/grouped_matmul.h
+--- a/grouped_matmul.h
++++ b/grouped_matmul.h
 @@ -17,6 +17,7 @@
  
  #include "grouped_matmul_utils.h"

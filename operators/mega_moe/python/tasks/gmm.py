@@ -20,13 +20,10 @@ from typing import Set
 import numpy as np
 
 from hyper_multicore.runtime import DEFAULT_CORE_SPEC
-from hyper_multicore.scheduler.config import (
-    TaskDescC, RuntimeConfigC,
-    TaskAiCoreType, TaskType,
-    MAX_TENSOR_DIMS,
+from hyper_multicore.scheduler import (
+    MAX_TENSOR_DIMS, OperatorNode, RuntimeConfigC, TaskAiCoreType, TaskDescC, TaskType,
 )
-from hyper_multicore.tasks.task_base import FillConfig, fill_task_block
-from hyper_multicore.scheduler.graph import OperatorNode
+from hyper_multicore.tasks import FillConfig, fill_task_block
 from hyper_multicore.tasks.utils import (
     ExpertTaskState,
     advance_tsv_cube, advance_tsv_cube_only,

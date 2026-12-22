@@ -19,8 +19,7 @@ from copy import copy
 from dataclasses import dataclass, replace
 from typing import Any
 
-from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, TensorEffect
-from hyper_multicore.scheduler.config import ACTIVATION_TASKS, TaskType
+from hyper_multicore.scheduler import ACTIVATION_TASKS, ComputeGraph, OperatorNode, TaskType, TensorEffect
 
 from .task_options import (
     MegaMoeActivationWeighting, MegaMoeTransportPayload, activation_weighting, transport_payload, validate_task_options,

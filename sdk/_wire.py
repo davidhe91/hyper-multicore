@@ -77,14 +77,22 @@ def task_labels(task_type: type) -> dict[int, str]:
     return labels
 
 
-def task_index(programs: Iterable[dict]) -> dict[tuple[str, str], tuple[int, int]]:
-    """Project local TaskDef identities for Host lowering without shipping the manifest."""
+def task_index(programs: Iterable[dict]) -> dict:
+    """Freeze worker, opcode, completion and availability together, keyed by entry."""
     cores = {"cube": 1, "vector": 2}
     index = {}
     for program in programs:
+        entry = program["host_entry"]
+        targets = tuple(program["targets"])
+        tasks = {}
         for task in program.get("tasks", ()):
-            resources = task["resources"]
-            if len(resources) != 1 or not resources.keys() <= cores.keys():
+            resources = {task["core"]: 1} if "core" in task else task["resources"]
+            if len(resources) != 1 or not set(resources).issubset(cores) or list(resources.values()) != [1]:
                 raise ValueError("Expected a single cube or vector worker")
-            index[program["host_entry"], task["name"]] = cores[next(iter(resources))], task["local_id"]
+            if task["name"] in tasks or task["local_id"] in {value[1] for value in tasks.values()}:
+                raise ValueError(f"Duplicate task for {entry}")
+            tasks[task["name"]] = (cores[next(iter(resources))], task["local_id"], task["completion"])
+        if entry in index:
+            raise ValueError(f"Duplicate program entry: {entry}")
+        index[entry] = targets, tasks
     return index

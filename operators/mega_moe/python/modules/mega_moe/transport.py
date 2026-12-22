@@ -20,8 +20,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from functools import lru_cache
 
-from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskType
-from hyper_multicore.scheduler.worker_queues import EXPLICIT_QUEUE_LAYOUT
+from hyper_multicore.scheduler import EXPLICIT_QUEUE_LAYOUT, RuntimeConfigC, TaskDescC, TaskType
 from hyper_multicore.shmem.runtime import PeerWorkers, validate_channel_owners
 from hyper_multicore.shmem.runtime import requested_transport, runtime_transport
 from hyper_multicore.tasks.alltoall import ShmemTransferEngine, ShmemTransferOptions, set_transfer_engine

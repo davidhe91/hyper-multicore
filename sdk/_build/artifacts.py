@@ -305,6 +305,14 @@ def _validate_product(root: Path, info: dict) -> None:
             raise RuntimeError("Invalid standalone package layout")
 
 
+def _validate_tiling(root: Path, info: dict) -> None:
+    """Require the Host tiler for selected targets that consume it."""
+    if "ascend950" in info["soc_list"] and from_metadata(info).uses("typed_tiling"):
+        tiler = root / "lib/libhyper_multicore_qbmm_tiling.so"
+        if not tiler.is_file() or not tiler.stat().st_size:
+            raise RuntimeError(f"Missing native payload file: {tiler}")
+
+
 def validate_payload(root: Path, info: dict) -> None:
     """Require the complete native payload and its recorded file hashes.
 
@@ -322,6 +330,7 @@ def validate_payload(root: Path, info: dict) -> None:
     if (root / "lib/framework").exists() or (root / "shmem/lib/framework").exists():
         raise RuntimeError("Expected only the shared Torch adapter in each variant; stale framework layout")
     _validate_product(root, info)
+    _validate_tiling(root, info)
     try:
         manifest = _MANIFEST.read_manifest(root)
         _MANIFEST.check_integrity(root, info, manifest)

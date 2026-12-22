@@ -15,7 +15,7 @@ static ge::graphStatus Tile(gert::TilingContext *context) {
   const auto elements = context->GetInputShape(0)->GetStorageShape().GetShapeSize();
   const auto entries = context->GetInputShape(1)->GetStorageShape().GetShapeSize();
   const auto tiles = elements / 512;
-  if (tiles < 1 || tiles > 4 || elements % 512 != 0 || entries != tiles * 3) {
+  if (tiles < 1 || tiles > 5 || elements % 512 != 0 || entries != tiles * 3) {
     return ge::GRAPH_FAILED;
   }
   SdkPeerLinearTilingData data;

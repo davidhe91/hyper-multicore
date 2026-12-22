@@ -78,6 +78,37 @@ def _check(rank, mailbox, mode, lengths, directory):
             "backward_ms": before.elapsed_time(end), "exact": True}
 
 
+def _grouped(rank, mailbox, mode, signal, sizes):
+    """Vary splits at constant total length and compare both sides against CPU autograd."""
+    generator = torch.Generator().manual_seed(233)
+    x = [torch.randint(-2, 3, (sum(parts), 16), generator=generator).float().requires_grad_() for parts in sizes]
+    w = [torch.stack((torch.eye(16), -torch.eye(16))).requires_grad_() for _ in sizes]
+    expected = []
+    for r in range(2):
+        groups = x[1 - r].split(sizes[1 - r])
+        expected.append((torch.cat([group @ weight for group, weight in zip(groups, w[r])]) + 1).square())
+    sum(y.sum() for y in expected).backward()
+    local = x[rank].detach().half().npu().requires_grad_()
+    weight = w[rank].detach().half().npu().requires_grad_()
+    output = peer_linear(local, weight, group_sizes=sizes[rank], mode=mode, mailbox=mailbox, signal=signal)
+    output.sum().backward()
+    for actual, reference in ((output, expected[rank]), (local.grad, x[rank].grad), (weight.grad, w[rank].grad)):
+        torch.testing.assert_close(actual.float().cpu(), reference, atol=0, rtol=0)
+    print(json.dumps({"rank": rank, "mode": mode, "groups": sizes, "exact": True}), flush=True)
+
+
+def _verify_groups(rank, mailbox):
+    """Release the symmetric signal before releasing the shared mailbox."""
+    signal = shmem.empty(1, dtype=torch.int32)
+    try:
+        for mode in ("push", "pull"):
+            for sizes in (((0, 17), (33, 0)), ((8, 9), (1, 32)), ((0, 0), (16, 0)), ((1, 63), (47, 17))):
+                _grouped(rank, mailbox, mode, signal, sizes)
+    finally:
+        torch.npu.synchronize()
+        shmem.free(signal)
+
+
 def main() -> None:
     """Validate deployment, collective rejection, dynamic shapes, gradients and teardown."""
     assert importlib.util.find_spec("hmc_sdk") is None
@@ -106,6 +137,7 @@ def main() -> None:
                     for lengths in ((16, 16), (0, 7), (17, 47), (64, 63), (1, 0), (8, 33)):
                         result = _check(rank, mailbox, mode, lengths, directory)
                         print(json.dumps(result), flush=True)
+                _verify_groups(rank, mailbox)
             finally:
                 torch.npu.synchronize()
                 shmem.free(mailbox)

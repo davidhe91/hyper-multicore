@@ -1,3 +1,4 @@
+capabilities = ["parameter_precision", "module", "typed_tiling"]
 device_includes = ["arch35/include", "arch35"]
 variant_keys = ["hot_replica"]
 forbidden_identities = ["aclnnMegaMoe", "aclnnHyperMegaMoE", "HyperMegaMoE"]
@@ -24,4 +25,31 @@ required_sources = [
     "common/mega_moe/op_host/mxfp8_schema.h",
     "hyper_mega_moe_mxfp8/op_host/hyper_mega_moe_mxfp8_def.cpp",
     "hyper_mega_moe_mxfp8_grad/op_host/hyper_mega_moe_mxfp8_grad_def.cpp",
+]
+
+build_inputs = ["build_replica.py"]
+
+mounts = [
+    { asset = "runtime", into = ["hyper_mega_moe/op_kernel/runtime", "hyper_mega_moe_grad/op_kernel/runtime"] },
+    { asset = "permute_grad.kernel", into = ["common/mega_moe/adapters/arch35/moe_token_permute_grad.h"] },
+    { asset = "local:common", into = ["hyper_mega_moe/op_kernel/common", "hyper_mega_moe_grad/op_kernel/common"] },
+    { asset = "swiglu.forward", into = ["hyper_mega_moe/op_kernel/swi_glu", "hyper_mega_moe_grad/op_kernel/swi_glu"] },
+    { asset = "swiglu.backward", into = ["hyper_mega_moe_grad/op_kernel/swi_glu_grad"] },
+    { asset = "gmm.kernel", into = ["hyper_mega_moe/op_kernel/grouped_matmul", "hyper_mega_moe_grad/op_kernel/grouped_matmul"], patch = "patches/grouped_matmul_replica_bands.patch", sha256 = "b30dd8771b50a0cbf6bf09b39e1186f7953ee603be1d7c326a0c5c2e853a5dfc", patch_targets = ["arch22"] },
+    { asset = "situ.situ_glu", into = ["hyper_mega_moe/op_kernel/situ_glu/situ_glu.hpp", "hyper_mega_moe_grad/op_kernel/situ_glu/situ_glu.hpp"] },
+    { asset = "situ.situ_glu_grad", into = ["hyper_mega_moe/op_kernel/situ_glu_grad/situ_glu_grad.hpp", "hyper_mega_moe_grad/op_kernel/situ_glu_grad/situ_glu_grad.hpp"] },
+    { asset = "token_permute.inverse", into = ["arch35/moe_init_routing_v2_grad"], targets = ["arch35"] },
+    { asset = "blaze.headers", into = ["arch35/include/blaze"], targets = ["arch35"] },
+    { asset = "swiglu.grad_vector", into = ["arch35/swi_glu_grad/arch35"], targets = ["arch35"] },
+    { asset = "swiglu.headers", into = ["arch35/swi_glu_grad/inc"], targets = ["arch35"] },
+    { asset = "mx_quant.dynamic_mx_quant_with_dual_axis", into = ["arch35/dynamic_mx_quant_with_dual_axis/arch35"], targets = ["arch35"] },
+    { asset = "mx_quant.dynamic_mx_quant", into = ["arch35/dynamic_mx_quant/arch35"], targets = ["arch35"] },
+    { asset = "mx_quant.anti_mx_quant", into = ["arch35/anti_mx_quant/arch35"], targets = ["arch35"] },
+    { asset = "mx_quant.swiglu_backward_mx_quant_with_dual_axis", into = ["arch35/swiglu_backward_mx_quant_with_dual_axis/arch35"], targets = ["arch35"] },
+    { asset = "mx_quant.swiglu_group_quant_with_dual_axis", into = ["arch35/swiglu_group_quant_with_dual_axis/arch35"], targets = ["arch35"] },
+    { asset = "mx_quant.headers", into = ["arch35/inc", "arch35/dynamic_mx_quant_with_dual_axis/inc", "arch35/dynamic_mx_quant/inc", "arch35/anti_mx_quant/inc", "arch35/swiglu_backward_mx_quant_with_dual_axis/inc"], targets = ["arch35"] },
+    { asset = "mx_quant.swiglu_backward_group_quant_with_dual_axis", into = ["arch35/swiglu_backward_group_quant_with_dual_axis/arch35"], targets = ["arch35"] },
+    { asset = "mx_quant.qbmm_mx_without_batch_tensor_api_blaze", into = ["arch35/quant_batch_matmul_v3/qbmm_mx_without_batch_tensor_api_blaze.h"], targets = ["arch35"] },
+    { asset = "mx_quant.qbmm_mx_l0c_pingpong", into = ["arch35/quant_batch_matmul_v3/qbmm_mx_l0c_pingpong.h"], targets = ["arch35"] },
+    { asset = "mx_quant.quant_batch_matmul_v3_tiling_data", into = ["arch35/quant_batch_matmul_v3/quant_batch_matmul_v3_tiling_data.h"], targets = ["arch35"] },
 ]

@@ -7,7 +7,7 @@ index fbd7b6c..13692ca 100644
  #include "grouped_matmul_antiquant.h"
  #include "grouped_matmul_vector.h"
 -#include "grouped_matmul_tiling_key.h"
-+// The enclosing HyperMegaMoe kernel supplies the combined tiling template.
++// The enclosing fused kernel supplies the combined tiling template.
  #include "grouped_matmul.h"
 
  #include "kernel_operator.h"
@@ -75,7 +75,7 @@ index fbd7b6c..13692ca 100644
 +        GMM_CUBE_IMP(GMMProcess, false, false, false, matmulCFGUnitFlag);
 +    }
 +
-+#if 0  // Other upstream entry variants are not part of the HyperMegaMoe composition.
++#if 0  // Other upstream entry variants are not part of the fused composition.
 +
  #if (defined(__CCE_AICORE__) && __CCE_AICORE__ == 220) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3003 || __NPU_ARCH__ == 3113))
  #if defined(GMM_ANTI_QUANT_A8W4_MSD)

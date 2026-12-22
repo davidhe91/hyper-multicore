@@ -36,8 +36,8 @@
             "patches": [
               {
                 "path": "sdk/native/compute/patches/swi_glu_fusion.patch",
-                "sha256": "ca4cacfad1299b3b37fffeec43d8047fb6325eb4f0fdccdf475f855f45173bef",
-                "purpose": "expose the selected SwiGLU and SwiGLUGrad kernels as inline HyperMegaMoe building blocks"
+                "sha256": "d1884330d27e9e0a9797af9ca8a69841ace3fa721b9449ed684f9c7368a8b4d9",
+                "purpose": "expose the selected SwiGLU and SwiGLUGrad kernels as inline compute primitives"
               },
               {
                 "path": "sdk/native/compute/patches/swi_glu_clamp.patch",
@@ -193,16 +193,8 @@
             "patches": [
               {
                 "path": "sdk/native/compute/patches/grouped_matmul_fusion.patch",
-                "sha256": "61506f77d380a36617c6e5e7ffbca689d18030c13c3f205a53113b2f07d7884c",
+                "sha256": "930167d68e68b1fafaa0cddaf7f2480a80d6a332f3953ad36266842c982b42b8",
                 "purpose": "expose the selected grouped-matmul path as an inline building block"
-              },
-              {
-                "path": "sdk/native/compute/patches/grouped_matmul_replica_bands.patch",
-                "sha256": "e548ace678c7f2788a0a17484d8cbd15cd4142ca769201a937782a339bdb95f5",
-                "purpose": "publish FP32/BF16 TN output bands after full-K output completion",
-                "architectures": [
-                  "arch22"
-                ]
               },
               {
                 "path": "sdk/native/compute/patches/moe_token_permute_grad_logical_worker.patch",
@@ -243,17 +235,17 @@
               "f8a1baea0d188fdcff8426e7b7d11bf9d43f3ea3fb26fa4dd270eb88d1566229",
               "1c026f7f4891f2cd24eb00bd8b26da7ff18cd868d9b8f2be612a01ea5c5d5ba7"
             ],
-            "resolution": "exact upstream commit providing MhcPost and MhcPreSinkhorn sources; adapters are applied only to an isolated source copy",
+            "resolution": "exact upstream commit providing post and pre-Sinkhorn sources; adapters are applied only to an isolated source copy",
             "patches": [
               {
                 "path": "sdk/native/compute/patches/mhc_post_and_pre_sinkhorn_worker_primitives.patch",
                 "sha256": "9d60a12e1b58fe5b8364b310a5938ac9d8f4b10137a0e697ea3018709d2419b5",
-                "purpose": "expose task-local MhcPost, NormCast, Projection, InputMix, and Mapping/Sinkhorn primitives"
+                "purpose": "expose task-local post-processing, NormCast, Projection, InputMix, and Mapping/Sinkhorn primitives"
               },
               {
                 "path": "sdk/native/compute/patches/mhc_post_backward_and_pre_sinkhorn_backward_worker_primitives.patch",
                 "sha256": "20a1ad0d0ff548a12282c4331afb03bbff7aabfd8f391a2b085907b52cf5d260",
-                "purpose": "expose shifted MhcPreSinkhornBackward and additive MhcPostBackward entry points"
+                "purpose": "expose shifted MhcPreSinkhornBackward and additive post-processing gradient entry points"
               },
               {
                 "path": "sdk/native/compute/patches/mhc_post_backward_and_pre_sinkhorn_backward_4_task_primitives.patch",
@@ -266,7 +258,7 @@
                 "purpose": "reuse MHC tiling code without registering CANN built-in operator names"
               }
             ],
-            "upgrade_policy": "a version change must pass HyperMegaMhc accuracy and performance validation"
+            "upgrade_policy": "a version change must pass Sinkhorn accuracy and performance validation"
           }
         }
       },

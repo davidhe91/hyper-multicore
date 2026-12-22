@@ -19,7 +19,7 @@ from __future__ import annotations
 import struct
 
 from hyper_multicore.modules.mega_moe.numerics import SiTUGLUParameters, SwiGLUParameters
-from hyper_multicore.scheduler.graph import OperatorNode, OpType, SplitSpec, TensorSpec
+from hyper_multicore.scheduler import OperatorNode, OpType, SplitSpec, TensorSpec
 from hyper_multicore.tasks.activation import ActivationFillConfig
 
 from .backward.tiling_tables import get_swiglu_grad_tiling_bytes

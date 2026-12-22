@@ -39,8 +39,8 @@ index 0450bfbf..2e57d990 100644
 +++ b/activation/swi_glu/op_kernel/swi_glu.cpp
 @@ -14,2 +14,4 @@
   */
-+#ifndef OPP_MEGA_MOE_SWI_GLU_CPP
-+#define OPP_MEGA_MOE_SWI_GLU_CPP
++#ifndef HMC_SWI_GLU_FUSION_CPP
++#define HMC_SWI_GLU_FUSION_CPP
  #include "swi_glu_impl.hpp"
 @@ -19,3 +21,3 @@
  using namespace AscendC;
@@ -100,7 +100,7 @@ index 0450bfbf..2e57d990 100644
 -}
 \ No newline at end of file
 +}
-+#endif  // OPP_MEGA_MOE_SWI_GLU_CPP
++#endif  // HMC_SWI_GLU_FUSION_CPP
 diff --git a/activation/swi_glu_grad/op_kernel/swi_glu_grad.cpp b/activation/swi_glu_grad/op_kernel/swi_glu_grad.cpp
 index 2e386402..f672fbb1 100644
 --- a/activation/swi_glu_grad/op_kernel/swi_glu_grad.cpp

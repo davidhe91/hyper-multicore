@@ -9,14 +9,13 @@ exports = [{public_name="MegaMhc", module="modules.mega_mhc", symbol="MegaMhc"}]
 
 [sources]
 python = [
-    "_wire.py",
-    "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py",
-    "modules/__init__.py", "modules/_precision.py", "modules/mega_mhc", "modules/mega_mhc_grad",
-    "modules/mega_mhc_common.py", "diagnostics", "scheduler",
-    "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/mhc.py", "torch/_checks.py",
+    "modules/mega_mhc",
+    "modules/mega_mhc_grad",
+    "modules/mega_mhc_common.py",
+    "torch/mhc.py",
 ]
 torch = ["torch/csrc/registration_mhc.cpp", "torch/csrc/mega_mhc.cpp"]
-include_dirs = ["ops/runtime", "torch/csrc", "ops/hyper_mega_mhc", "ops/hyper_mega_mhc_grad"]
+include_dirs = ["ops/hyper_mega_mhc", "ops/hyper_mega_mhc_grad"]
 
 # Each runtime graph fills the task table for its own worker.
 

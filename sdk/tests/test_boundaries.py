@@ -87,6 +87,11 @@ def test_no_component_dispatch_in_native_or_runtime_code():
     for path in sdk.rglob("*"):
         if path.relative_to(sdk).parts[0] in {"build", "dist", "tests"} or "__pycache__" in path.parts:
             continue
-        if path.suffix not in {".h", ".hpp", ".cpp", ".asc", ".py", ".in", ".bash", ".sh", ".cmake", ".txt"}:
+        if path.suffix not in {".h", ".hpp", ".cpp", ".asc", ".py", ".in", ".bash", ".sh", ".cmake",
+                               ".txt", ".json", ".patch", ".toml"}:
             continue
-        assert not forbidden.search(path.read_text(encoding="utf-8")), path
+        source = path.read_text(encoding="utf-8")
+        # Upstream Sinkhorn patches extend MhcPostKernel, not a component entry point.
+        if path.suffix == ".patch":
+            source = re.sub(r"MhcPost(?=Kernel|Backward)", "Post", source)
+        assert not forbidden.search(source), path

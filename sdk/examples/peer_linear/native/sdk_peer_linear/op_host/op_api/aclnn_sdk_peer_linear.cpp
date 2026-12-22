@@ -28,7 +28,7 @@ aclnnStatus aclnnSdkPeerLinearGetWorkspaceSize(const aclTensor *x, const aclTens
                                                aclOpExecutor **executor) {
   OP_CHECK_COMM_INPUT(size, executor);
   CHECK_RET(x && y && x->GetViewShape().GetDimNum() == 2 &&
-              x->GetViewShape().GetDim(0) > 0 && x->GetViewShape().GetDim(0) <= 4 &&
+              x->GetViewShape().GetDim(0) > 0 && x->GetViewShape().GetDim(0) <= 5 &&
               x->GetViewShape().GetDim(1) == 512 && ValidQueue(queue, x->GetViewShape().GetDim(0)) &&
               x->GetViewShape() == y->GetViewShape() && x->GetDataType() == op::DataType::DT_FLOAT16 &&
               y->GetDataType() == op::DataType::DT_FLOAT && op::IsContiguous(x) && op::IsContiguous(y),

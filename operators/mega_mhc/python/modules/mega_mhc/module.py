@@ -21,7 +21,7 @@ from typing import Any
 
 import torch
 
-from .._precision import preserve_fp32_parameters
+from hyper_multicore.runtime import preserve_fp32_parameters
 from ..mega_mhc_common import (
     MHC_MAPPINGS,
     MHC_SINKHORN_ITERS,

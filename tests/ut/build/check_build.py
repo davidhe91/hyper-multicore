@@ -141,8 +141,9 @@ class BuildChecks(unittest.TestCase):
         with patch.object(ASSEMBLY, "_REPO_ROOT", self.root):
             shutil.copytree(shmem, self.root / "sdk/src/hmc_sdk/include/hmc_sdk/comm")
             ASSEMBLY.materialize("shmem", pins, self.root, output, "arch22")
-        for callback in BUILD.FULL.hooks("assemble"):
-            callback(output, "arch22", pins)
+        with patch.object(ASSEMBLY, "_run_git_apply") as apply_patch:
+            ASSEMBLY.mount_assets(output, "arch22", pins, BUILD.FULL)
+            self.assertEqual(apply_patch.call_count, 4)
         self.assertTrue((output / "common/mega_moe/adapters/arch35/moe_token_permute_grad.h").is_file())
         self.assertEqual((output / "shmem/data_plane/dual_qp_rma.h").read_text(), dual)
         self.assertEqual((output / "shmem/data_plane/dual_qp_split.h").read_text(), "stripe fixture\n")
@@ -383,7 +384,7 @@ class BuildChecks(unittest.TestCase):
     def _assert_replica_artifacts(self, commands, record, sdks, common):
         """Check HotReplica common, adapter, and planner artifacts."""
         replica_calls = [call for call in commands.calls if "--phase" in call
-                         and any(str(value).endswith("/mega_moe/hot_replica/build.py") for value in call)]
+                         and any(str(value).endswith("/mega_moe/build_replica.py") for value in call)]
         targets = {"arch22": ("ascend910_93", "hot_replica", "2201")}
         expected = [(backend, target) for backend, target in targets.items()
                     if target[0] in sdks.get(backend, {}).get("soc_list", ())]
@@ -414,8 +415,8 @@ class BuildChecks(unittest.TestCase):
             self.assertIn(f"-DSHMEM_OPS_LIB={common}/shmem/lib/{backend}/libhyper_multicore_shmem_ops.so",
                           binding)
 
-    @patch.object(ASSEMBLY, "export_headers", lambda pins, cache, name, target, paths:
-                  (target / paths[0]).mkdir(parents=True, exist_ok=True))
+    @patch.object(ASSEMBLY, "export_headers", lambda pins, cache, name, target:
+                  target.mkdir(parents=True, exist_ok=True))
     def test_backend_handoff_reaches_bindings_and_rejects_mismatch(self):
         """Share Torch once and compile every requested binding against its own SDK."""
         previous_common = None
@@ -1089,6 +1090,18 @@ time.sleep(30)
         self.assertFalse((outside.parent / "new").exists())
         self.assertTrue(outside.is_file())
 
+    def test_program_table_in_full_payload(self):
+        """New full wheels checksum their generated Host registry and reject its removal."""
+        manifest = BOOTSTRAP.load_module("native_manifest")
+        root = self.root / "payload"
+        registry = write(root / "runtime.py", "_TASKS = {}")
+        info = {"payload_sha256": {"runtime.py": hashlib.sha256(registry.read_bytes()).hexdigest()}}
+        recorded, actual = manifest.payload_members(root, info)
+        manifest.validate_resource_hashes(root, info, recorded, actual)
+        registry.unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            manifest.payload_members(root, info)
+
     def test_component_resources_in_payload(self):
         """Include custom data files and ignore only the identity and Python bytecode cache."""
         manifest = BOOTSTRAP.load_module("native_manifest")
@@ -1115,8 +1128,10 @@ time.sleep(30)
         relative = "adapters/fixture/libhyper_multicore_torch.so"
         info = {"payload_sha256": {relative: hashlib.sha256(content).hexdigest(),
                                   "adapters/manifest.json": hashlib.sha256(b"{}").hexdigest()}}
+        info["payload_sha256"]["runtime.py"] = hashlib.sha256(b"_TASKS = {}").hexdigest()
         wheel = self.root / "fixture.whl"
         with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr("hyper_multicore/runtime.py", "_TASKS = {}")
             archive.writestr("hyper_multicore/" + relative, content)
             archive.writestr("hyper_multicore/build_info.json", "{}")
             archive.writestr("hyper_multicore/adapters/manifest.json", "{}")

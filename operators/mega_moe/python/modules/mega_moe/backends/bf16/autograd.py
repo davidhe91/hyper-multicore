@@ -23,9 +23,9 @@ from typing import Any
 
 import torch
 
-from hyper_multicore.scheduler.config import RuntimeConfigC
+from hyper_multicore.scheduler import RuntimeConfigC
 from hyper_multicore.runtime import load_torch_npu
-from hyper_multicore.diagnostics.api import is_tensor_dump_active
+from hyper_multicore.diagnostics import is_tensor_dump_active
 from hyper_multicore.torch import ops as multicore_ops
 
 from ...probability import PROBABILITY_PLANES, probability_stride

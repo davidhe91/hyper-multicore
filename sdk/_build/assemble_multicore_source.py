@@ -98,8 +98,7 @@ def assemble(directory: Path, work: Path, arch: str, cache: Path) -> Path:
     for item in target["providers"]:
         materialize(item["name"], pins, cache, source, arch)
     product = Product(tuple(item["name"] for item in plan["components"]))
-    for callback in product.hooks("assemble"):
-        callback(source, arch, pins)
+    mount_assets(source, arch, pins, product)
     required = [name for recipe in product.recipes.values() for name in recipe.get("required_sources", ())]
     required.extend(path for pin in pins.values() for path in pin["spec"].get("required_files", ()))
     missing = [path for path in required if not (source / path).is_file()]
@@ -108,13 +107,67 @@ def assemble(directory: Path, work: Path, arch: str, cache: Path) -> Path:
     return source
 
 
-def export_headers(pins: dict, cache: Path, name: str, target: Path, paths: tuple[str, ...]) -> None:
-    """Export a declared provider subset for adapter compilation on cache hits too."""
-    pin = pins[name]
-    if not set(paths).issubset(pin["spec"]["paths"]):
-        raise ValueError(f"Undeclared header paths for {name}")
+def _asset(pins, key):
+    """Resolve a named exported resource without publishing its upstream layout."""
+    name, _, symbol = key.partition(".")
+    try:
+        pin = pins[name]
+        return name, pin, pin["spec"]["exports"][symbol]
+    except KeyError as exc:
+        raise ValueError(f"Unavailable provider asset: {key}") from exc
+
+
+def _child(root, relative):
+    """Keep a mount inside the selected build or component directory."""
+    path = root / relative
+    if not relative or Path(relative).is_absolute() or ".." in Path(relative).parts or path == root:
+        raise ValueError(f"Invalid mount: {relative}")
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Mount outside component: {relative}")
+    return path
+
+
+def _mount_source(source, pins, key):
+    if key == "runtime":
+        return source / "runtime"
+    if key.startswith("local:"):
+        return _child(source, key[6:])
+    name, _, relative = _asset(pins, key)
+    return source / "providers" / name / relative
+
+
+def mount_assets(source: Path, arch: str, pins: dict, product: Product) -> None:
+    """Install public provider exports and apply private extensions only to local copies."""
+    for name, recipe in product.recipes.items():
+        for mount in recipe.get("mounts", ()):
+            if arch not in mount.get("targets", [arch]):
+                continue
+            origin = _mount_source(source, pins, mount["asset"])
+            for path in mount["into"]:
+                destination = _child(source, path)
+                if destination.exists() or destination.is_relative_to(origin):
+                    raise ValueError(f"Conflicting asset destination: {path}")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if origin.is_dir():
+                    shutil.copytree(origin, destination)
+                else:
+                    shutil.copy2(origin, destination)
+                if "patch" in mount and arch in mount.get("patch_targets", [arch]):
+                    patch = _child(_REPO_ROOT / "operators" / name, mount["patch"])
+                    if _sha256(patch) != mount["sha256"]:
+                        raise ValueError(f"Component patch hash mismatch: {patch}")
+                    _run_git_apply(destination, patch, check_only=True)
+                    _run_git_apply(destination, patch, check_only=False)
+
+
+def export_headers(pins: dict, cache: Path, asset: str, target: Path) -> None:
+    """Provide a named header tree to the host adapter even on vendor cache hits."""
+    _, pin, path = _asset(pins, asset)
     source = cache / pin["spec"]["lock"].split(".")[0] / "src"
-    _export_git_tree(source, target, pin["commit"], paths)
+    with tempfile.TemporaryDirectory() as directory:
+        tree = Path(directory) / "tree"
+        _export_git_tree(source, tree, pin["commit"], (path,))
+        shutil.copytree(tree / path, target)
 
 
 def main() -> int:

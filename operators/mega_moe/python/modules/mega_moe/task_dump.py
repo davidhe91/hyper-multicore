@@ -20,11 +20,11 @@ from math import prod
 from typing import Any
 
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
-from hyper_multicore.scheduler.config import (
+from hyper_multicore.scheduler import (
     ACTIVATION_TASKS,
     TaskType,
 )
-from hyper_multicore.diagnostics.dumper import TaskDumpTensorView, TaskDumpTensorViewContext
+from hyper_multicore.diagnostics import TaskDumpTensorView, TaskDumpTensorViewContext
 
 from .probability import PROBABILITY_DTYPE_BYTES, probability_capture_plane
 

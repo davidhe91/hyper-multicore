@@ -15,7 +15,7 @@
 """MX scalar operands share the token completion protocol, with separate ABI ports."""
 from dataclasses import replace
 
-from hyper_multicore.scheduler.graph import ComputeGraph, TensorEffect
+from hyper_multicore.scheduler import ComputeGraph, TensorEffect
 from ...probability import ProbabilityLayout, ProbabilityTaskBinding, ProbabilityFillConfig, probability_stride
 from ...task_options import MegaMoeTransportPayload
 from ...probability_abi import MX_PROBABILITY_POSITION_FORWARD, MX_PROBABILITY_POSITION_BACKWARD

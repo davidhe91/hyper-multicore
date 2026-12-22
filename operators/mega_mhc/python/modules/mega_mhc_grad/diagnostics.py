@@ -17,9 +17,8 @@
 from math import prod
 from typing import Any
 
-from hyper_multicore.diagnostics.common.graph import bind_graph_tensor_ports
-from hyper_multicore.diagnostics.dumper import TaskDumpTensorView, TaskDumpTensorViewContext
-from hyper_multicore.scheduler.graph import TensorSpec
+from hyper_multicore.diagnostics import TaskDumpTensorView, TaskDumpTensorViewContext, bind_graph_tensor_ports
+from hyper_multicore.scheduler import TensorSpec
 
 
 def resolve_backward_view(context: TaskDumpTensorViewContext) -> TaskDumpTensorView:

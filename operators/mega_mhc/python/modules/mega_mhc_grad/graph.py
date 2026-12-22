@@ -19,19 +19,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from hyper_multicore.runtime import PlanWriter, TilePartition, task_binding
-from hyper_multicore.scheduler.config import (
-    ATOMIC_ADD_VALUE_LEN,
-    FAST_DEPENDENCY_POLL_INTERVAL_US,
-    MIN_EVENT_CAPACITY,
-    RuntimeConfigC,
-    TaskType,
-)
-from hyper_multicore.scheduler.graph import (
-    ComputeGraph,
-    OperatorNode,
-    OpType,
-    SplitSpec,
-    TensorSpec,
+from hyper_multicore.scheduler import (
+    ATOMIC_ADD_VALUE_LEN, ComputeGraph, FAST_DEPENDENCY_POLL_INTERVAL_US, MIN_EVENT_CAPACITY, OpType,
+    OperatorNode, RuntimeConfigC, SplitSpec, TaskType, TensorSpec,
 )
 
 

@@ -15,11 +15,10 @@
 """Complete and validate a rank's expert graph before physical queue placement."""
 import ctypes
 
-from hyper_multicore.scheduler.config import (
-    ACTIVATION_TASKS, READY_CACHE_LINE_BYTES, SITU_RUNTIME_PROTOCOL_VERSION,
-    SITU_TASKS, DynamicType, RuntimeConfigC, TaskDescC, TaskType,
+from hyper_multicore.scheduler import (
+    ACTIVATION_TASKS, DynamicType, READY_CACHE_LINE_BYTES, RuntimeConfigC, SITU_RUNTIME_PROTOCOL_VERSION,
+    SITU_TASKS, TaskDescC, TaskType, validate_runtime_queues, validate_task_bounds,
 )
-from hyper_multicore.scheduler.runtime import validate_runtime_queues, validate_task_bounds
 
 from .topology import TaskSplitValue, handshake_slots
 

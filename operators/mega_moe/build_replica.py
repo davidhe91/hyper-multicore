@@ -51,7 +51,7 @@ def cann_includes(cann: Path, source: Path, sdk: Path) -> list[str]:
 
 def build_kernels(output: Path, sdk: Path, npu_arch: int) -> None:
     """Compile framework-independent AscendC code for the selected SHMEM backend."""
-    source = Path(__file__).parent / "csrc"
+    source = Path(__file__).parent / "python/modules/mega_moe/hot_replica/csrc"
     cann = Path(os.environ["ASCEND_HOME_PATH"])
     output.mkdir(parents=True, exist_ok=True)
     command = [
@@ -87,7 +87,7 @@ def build_adapters(output: Path, sdk: Path, device_root: Path, standard: int) ->
     import torch  # pylint: disable=import-outside-toplevel
     import torch_npu  # pylint: disable=import-outside-toplevel
 
-    source = Path(__file__).parent / "csrc"
+    source = Path(__file__).parent / "python/modules/mega_moe/hot_replica/csrc"
     cann = Path(os.environ["ASCEND_HOME_PATH"])
     torch_root, npu_root = Path(torch.__file__).parent, Path(torch_npu.__file__).parent
     includes = cann_includes(cann, source, sdk)
@@ -139,7 +139,7 @@ def build_adapters(output: Path, sdk: Path, device_root: Path, standard: int) ->
 
 def build_host_planner(output: Path) -> None:
     """Build the portable CPU selector with the target interpreter's headers."""
-    source = Path(__file__).parent / "csrc" / "replica_planner.cpp"
+    source = Path(__file__).parent / "python/modules/mega_moe/hot_replica/csrc" / "replica_planner.cpp"
     output.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [

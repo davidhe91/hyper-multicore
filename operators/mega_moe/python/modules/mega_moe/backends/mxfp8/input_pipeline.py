@@ -17,11 +17,9 @@ from collections import Counter
 from copy import copy
 from dataclasses import replace
 
-from hyper_multicore.scheduler.config import TaskDescC, TaskType, event_pair
-from hyper_multicore.scheduler.graph import ComputeGraph
-from hyper_multicore.scheduler.runtime import allocate_runtime_config
-from hyper_multicore.scheduler.worker_queues import (
-    MAX_READY_LOOKAHEAD, install_worker_queues, place_vector_candidates, worker_tasks,
+from hyper_multicore.scheduler import (
+    ComputeGraph, MAX_READY_LOOKAHEAD, TaskDescC, TaskType, allocate_runtime_config, event_pair,
+    install_worker_queues, place_vector_candidates, worker_tasks,
 )
 from ...transport import validate_transport_owners
 from ...spec import MegaMoeSpec

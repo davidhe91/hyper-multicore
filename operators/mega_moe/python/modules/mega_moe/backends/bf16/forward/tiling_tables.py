@@ -22,7 +22,7 @@ struct-based SwiGLU tiling is expanded 49 times (= 2 * 24 + 1 for Ascend 910B).
 import copy
 
 from hyper_multicore.runtime import DEFAULT_CORE_SPEC
-from hyper_multicore.scheduler.config import (
+from hyper_multicore.scheduler import (
     SwiGluTilingDataC,
 )
 

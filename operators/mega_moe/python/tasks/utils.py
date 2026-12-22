@@ -19,12 +19,7 @@ Counter helpers (advance_tsv_*) mirror the C++ tsv state advancement.
 """
 from typing import Any, Protocol
 
-from hyper_multicore.scheduler.graph import OperatorNode
-from hyper_multicore.scheduler.config import (
-    TaskAiCoreType,
-    TensorDescC, TaskDescC,
-    MAX_TENSOR_DIMS,
-)
+from hyper_multicore.scheduler import MAX_TENSOR_DIMS, OperatorNode, TaskAiCoreType, TaskDescC, TensorDescC
 
 
 class ExpertTaskState(Protocol):

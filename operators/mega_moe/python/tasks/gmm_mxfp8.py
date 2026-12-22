@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from hyper_multicore.scheduler.graph import OperatorNode
+from hyper_multicore.scheduler import OperatorNode
 from hyper_multicore.tasks.utils import ExpertTaskState, fill_expert_compute_tasks
 
 MX_GMM_MAGIC = 0x4D58474D

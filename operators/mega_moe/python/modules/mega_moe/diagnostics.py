@@ -23,8 +23,7 @@ from typing import Any
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
 from hyper_multicore.tasks.activation import ACTIVATION_TASK_TYPES, ActivationTaskIteration
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
-from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskType
-from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType
+from hyper_multicore.scheduler import ComputeGraph, OpType, OperatorNode, RuntimeConfigC, TaskDescC, TaskType
 
 
 

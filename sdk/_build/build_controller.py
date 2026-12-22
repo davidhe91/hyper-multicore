@@ -135,7 +135,8 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
                         args, run, selected_env, identifier + "-" + backend)
         for adapter in product.hooks("adapter"):
             additions = adapter(python, args, run, common, sdk, backend, selected_env, identifier,
-                                directory, output, identity, validate_elf)
+                                (directory / "torch/torch_cxx_standard.txt").read_text().strip(),
+                                output, identity, validate_elf)
             if ((paths.keys() | identity.keys()) & additions.keys()
                     or not additions.keys() <= set(product.variant_keys)):
                 raise ValueError("Duplicate or undeclared adapter artifact")
@@ -406,11 +407,19 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
                HP_SHMEM_HANDOFF=str(directory / "sdk.json"))
     env["HP_COMM_SOCS"] = ",".join(soc for values in comm.values() for soc in values)
     sdks = _compile_vendors(args, run, directory, env, comm)
+    if "arch35" in args.architectures and product.uses("typed_tiling"):
+        tiler = common / "lib/libhyper_multicore_qbmm_tiling.so"
+        run.commands(["bash", str(ROOT / "sdk/tools/build_qbmm_tiling.sh"), str(tiler)],
+                     label="compile-qbmm-host-tiler", env=env)
+        validate_elf(tiler, platform.machine(), run.commands, env)
     export = partial(selected.assembly.export_headers, pins, NATIVE / "deps")
     for artifacts in product.hooks("common_artifacts"):
         artifacts(python, args, run, common, sdks, env, validate_elf, shmem_environment, export)
     if product != FULL:
         selected.stage_python(plan, directory, common)
+    else:
+        common.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(directory / "component/runtime.py", common / "runtime.py")
     run.events.append({"stage": "common", "compiled": True, "socs": args.soc_list})
     return common, sdks
 

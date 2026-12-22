@@ -26,10 +26,9 @@ from hyper_multicore.experimental import (
     CubeScheduleOptions, MegaMoePriorityOptions, MegaMoeSchedulerOptions, PhaseScheduleOptions,
     VectorScheduleOptions,
 )
-from hyper_multicore.scheduler.config import EVENT_INVALID_ID, EVENT_PAIR_FLAG, TaskAiCoreType, TaskType
-from hyper_multicore.scheduler.runtime import serialize_runtime_config
-from hyper_multicore.scheduler.worker_queues import (
-    EXPLICIT_QUEUE_LAYOUTS, MAX_READY_LOOKAHEAD, install_worker_queues, worker_tasks,
+from hyper_multicore.scheduler import (
+    EVENT_INVALID_ID, EVENT_PAIR_FLAG, EXPLICIT_QUEUE_LAYOUTS, MAX_READY_LOOKAHEAD, TaskAiCoreType, TaskType,
+    install_worker_queues, serialize_runtime_config, worker_tasks,
 )
 from .preset import BASE_PRESET
 from .spec import SharedBackwardStage, SharedForwardStage

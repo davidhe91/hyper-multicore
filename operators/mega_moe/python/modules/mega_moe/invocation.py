@@ -19,7 +19,7 @@ from functools import partial
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 import torch
-from hyper_multicore.diagnostics.api import is_tensor_dump_active
+from hyper_multicore.diagnostics import is_tensor_dump_active
 from .heap_manager import _HeapCapacityError
 from .hot_replica.checkpoint import agree_replay, route_record
 from .route import (

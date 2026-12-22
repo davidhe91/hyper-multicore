@@ -26,8 +26,10 @@ from hyper_multicore.modules.mega_moe.spec import (
     SharedForwardStage as Forward,
     expert_event_layout,
 )
-from hyper_multicore.scheduler.config import EVENT_INVALID_ID, TaskAiCoreType, TaskDescC, TaskType, event_pair
-from hyper_multicore.scheduler.graph import OperatorNode, OpType, SplitSpec, TensorSpec
+from hyper_multicore.scheduler import (
+    EVENT_INVALID_ID, OpType, OperatorNode, SplitSpec, TaskAiCoreType, TaskDescC, TaskType, TensorSpec,
+    event_pair,
+)
 from hyper_multicore.tasks.bmm_mxfp8 import (
     Mxfp8BmmFillConfig, Mxfp8BmmReduceFillConfig, MxBmmTiling, make_mx_bmm_tiling, mx_bmm_tiling_scope,
 )

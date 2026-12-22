@@ -15,8 +15,8 @@
 """MegaMoE's legacy FillConfig bindings. Other components own separate task maps."""
 from typing import Dict, Type
 
-from hyper_multicore.scheduler.graph import OpType
-from hyper_multicore.tasks.task_base import FillConfig
+from hyper_multicore.scheduler import OpType
+from hyper_multicore.tasks import FillConfig
 from hyper_multicore.tasks.alltoall import AllToAllFillConfig
 from hyper_multicore.tasks.gmm import GmmFillConfig
 from hyper_multicore.tasks.activation import ACTIVATION_TASK_TYPES, ActivationFillConfig

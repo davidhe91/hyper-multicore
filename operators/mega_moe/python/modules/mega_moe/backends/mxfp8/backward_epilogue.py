@@ -14,15 +14,10 @@
 # ============================================================================
 """Lower rank-local MXFP8 gradient output tasks."""
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
-from hyper_multicore.scheduler.config import (
-    EVENT_INVALID_ID,
-    RuntimeConfigC,
-    TaskAiCoreType,
-    TaskDescC,
-    TaskType,
-    event_pair,
+from hyper_multicore.scheduler import (
+    ComputeGraph, EVENT_INVALID_ID, OpType, OperatorNode, RuntimeConfigC, SplitSpec, TaskAiCoreType, TaskDescC,
+    TaskType, TensorSpec, event_pair,
 )
-from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType, SplitSpec, TensorSpec
 from ...spec import MegaMoeSpec
 
 

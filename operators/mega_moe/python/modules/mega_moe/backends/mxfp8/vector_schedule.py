@@ -19,15 +19,15 @@ from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from hyper_multicore.scheduler.worker_queues import (
+from hyper_multicore.scheduler import (
     MAX_READY_LOOKAHEAD, install_worker_queues, worker_tasks,
 )
 from ...spec import MegaMoeSpec
 from ...transport import TRANSPORT_TASKS, validate_peer_pairs, validate_transport_owners
 
 if TYPE_CHECKING:
-    from hyper_multicore.scheduler.config import RuntimeConfigC
-    from hyper_multicore.scheduler.graph import ComputeGraph
+    from hyper_multicore.scheduler import RuntimeConfigC
+    from hyper_multicore.scheduler import ComputeGraph
     from .graph import MXFP8Runtime
 
 

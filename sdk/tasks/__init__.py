@@ -14,6 +14,7 @@
 # ============================================================================
 """Tasks layer: FillConfig implementations for each operator type."""
 
+from importlib import import_module
 from pathlib import Path
 
 from hyper_multicore import __path__ as _package_paths
@@ -23,3 +24,21 @@ __path__ = [str(Path(root) / "tasks") for root in _package_paths]
 _compute = Path(__file__).resolve().parents[1] / "src/hmc_sdk/providers/compute"
 if _compute.is_dir():
     __path__.append(str(_compute))
+
+_EXPORTS = {
+    "FillConfig": ".task_base",
+    "fill_task_block": ".task_base",
+    "quant_batch_matmul_tiling": ".cann",
+    "tiling_cache_context": ".cann",
+    "typed_tiling": ".cann",
+}
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str) -> object:  # pylint: disable=invalid-name
+    """Resolve the stable public surface without importing the whole scheduler."""
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    value = getattr(import_module(_EXPORTS[name], __name__), name)
+    globals()[name] = value
+    return value

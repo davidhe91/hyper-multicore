@@ -142,16 +142,19 @@ def validate_wheel_metadata(archive: zipfile.ZipFile, metadata_path: str, info: 
         raise ValueError("Wheel must declare Torch without a version constraint or direct URL")
 
 
+def _wheel_members(names: list[str], info: dict) -> set[str]:
+    """Return the files covered by the payload manifest in each distribution mode."""
+    if info.get("components"):
+        return {n for n in names if n.startswith("hyper_multicore/") and n != "hyper_multicore/build_info.json"}
+    prefixes = tuple("hyper_multicore/" + prefix + "/" for prefix in MANIFEST.NATIVE_PAYLOAD_DIRS)
+    modules = {"hyper_multicore/" + name for name in MANIFEST.bound_modules(info)}
+    return {name for name in names if name.startswith(prefixes) or name in modules}
+
+
 def validate_wheel_payload(archive: zipfile.ZipFile, names: list[str], payload: Path, info: dict) -> None:
     """Check complete native membership, resource hashes and assembled identity bytes."""
     expected = {"hyper_multicore/" + n for n in info["payload_sha256"]}
-    actual = {
-        n
-        for n in names
-        if any(n.startswith("hyper_multicore/" + prefix + "/") for prefix in MANIFEST.NATIVE_PAYLOAD_DIRS)
-    }
-    if info.get("components"):
-        actual = {n for n in names if n.startswith("hyper_multicore/") and n != "hyper_multicore/build_info.json"}
+    actual = _wheel_members(names, info)
     if actual != expected:
         raise ValueError("Wheel native payload membership mismatch")
     for name, checksum in info["payload_sha256"].items():

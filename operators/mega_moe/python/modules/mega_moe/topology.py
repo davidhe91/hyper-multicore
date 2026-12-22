@@ -16,7 +16,7 @@
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from hyper_multicore.scheduler.config import ATOMIC_ADD_VALUE_LEN
+from hyper_multicore.scheduler import ATOMIC_ADD_VALUE_LEN
 
 
 class HandshakeSlots(NamedTuple):

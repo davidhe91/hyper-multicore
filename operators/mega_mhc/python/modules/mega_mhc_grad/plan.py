@@ -22,8 +22,7 @@ from typing import Any
 import torch.distributed as dist
 
 from hyper_multicore.diagnostics import MegaKernelDiagnostics, prepare_mega_kernel_diagnostics
-from hyper_multicore.scheduler.builder import build_runtime_config
-from hyper_multicore.scheduler.runtime import validate_runtime_queues
+from hyper_multicore.scheduler import build_runtime_config, validate_runtime_queues
 
 from .diagnostics import bind_backward_graph
 from .graph import (

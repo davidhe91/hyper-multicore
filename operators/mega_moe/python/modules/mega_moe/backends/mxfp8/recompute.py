@@ -16,9 +16,7 @@
 from copy import copy
 from dataclasses import replace
 
-from hyper_multicore.scheduler.graph import ComputeGraph, TensorSpec
-from hyper_multicore.scheduler.runtime import copy_runtime_config
-from hyper_multicore.scheduler.worker_queues import install_worker_queues
+from hyper_multicore.scheduler import ComputeGraph, TensorSpec, copy_runtime_config, install_worker_queues
 from hyper_multicore.tasks.quantization_mxfp8 import MX_QUANT_TASK
 from hyper_multicore.tasks.utils import make_tensor_desc
 from ...transport import transport_queues

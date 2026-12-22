@@ -26,16 +26,10 @@ from hyper_multicore.modules.mega_moe.rank_plan import (
     validate_runtime_config,
 )
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue, handshake_slots, routed_event_count
-from hyper_multicore.scheduler.config import (
-    EVENT_INVALID_ID,
-    TaskAiCoreType,
-    RuntimeConfigC,
-    TaskDescC,
-    TaskType,
-    event_pair,
+from hyper_multicore.scheduler import (
+    ComputeGraph, EVENT_INVALID_ID, OpType, OperatorNode, RuntimeConfigC, SplitSpec, TaskAiCoreType, TaskDescC,
+    TaskType, TensorEffect, TensorSpec, allocate_runtime_config, event_pair,
 )
-from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType, TensorSpec, SplitSpec, TensorEffect
-from hyper_multicore.scheduler.runtime import allocate_runtime_config
 from hyper_multicore.modules.mega_moe.rank_queues import revise_task_queue
 from hyper_multicore.tasks.alltoall import AllToAllFillConfig, AllToAllType, ShmemTransferEngine, ShmemTransferOptions
 from hyper_multicore.tasks.gmm_mxfp8 import Mxfp8GmmFillConfig, serialize_mx_gmm_descriptors

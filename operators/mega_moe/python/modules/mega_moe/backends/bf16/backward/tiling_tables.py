@@ -28,7 +28,7 @@ C++ source functions:
 import copy
 
 from hyper_multicore.runtime import DEFAULT_CORE_SPEC
-from hyper_multicore.scheduler.config import (
+from hyper_multicore.scheduler import (
     SwiGluTilingDataC,
 )
 

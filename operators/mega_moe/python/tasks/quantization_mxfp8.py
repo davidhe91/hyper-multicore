@@ -19,7 +19,7 @@ from enum import IntEnum
 import struct
 from typing import Any, Iterable
 
-from hyper_multicore.scheduler.graph import OperatorNode
+from hyper_multicore.scheduler import OperatorNode
 from hyper_multicore.tasks.utils import ExpertTaskState, fill_expert_compute_tasks
 
 MX_QUANT_TASK = 143

@@ -45,7 +45,7 @@ from hyper_multicore.modules.mega_moe.backends.bf16.forward.tiling_tables import
     get_up_proj_tiling_bytes,
 )
 from hyper_multicore.modules.mega_moe.spec import expert_event_layout
-from hyper_multicore.scheduler.builder import build_runtime_config
+from hyper_multicore.scheduler import ComputeGraph, RuntimeConfigC, build_runtime_config, serialize_runtime_config
 from hyper_multicore.modules.mega_moe.rank_plan import (
     add_dynamic_data,
     add_terminate,
@@ -54,9 +54,6 @@ from hyper_multicore.modules.mega_moe.rank_plan import (
     validate_runtime_config,
 )
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
-from hyper_multicore.scheduler.config import RuntimeConfigC
-from hyper_multicore.scheduler.graph import ComputeGraph
-from hyper_multicore.scheduler.runtime import serialize_runtime_config
 from hyper_multicore.modules.mega_moe.rank_queues import revise_task_queue
 
 

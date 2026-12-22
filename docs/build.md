@@ -47,7 +47,7 @@ bash build.sh --jobs 24
 payload 位于 `build/native/payload/hyper_multicore/`。
 生成的 wheel 可安装到运行环境，本地 payload 可直接用于源码验证。
 包含 `ascend910_93` 目标的 wheel 按其 Python ABI 打包一份 Host 规划器 `host/_replica_host.so`，供各 Torch/PTA 适配共用。
-其源码和副本执行制品的[构建入口](../operators/mega_moe/python/modules/mega_moe/hot_replica/build.py)位于 MegaMoE 的 HotReplica 模块。
+其源码和副本执行制品的[构建入口](../operators/mega_moe/build_replica.py)位于 MegaMoE 组件目录。
 设备 kernel 和执行桥随对应架构和框架适配选择。副本能力由清单中该架构的 `capabilities` 记录。
 
 ## 安装与验证

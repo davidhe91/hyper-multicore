@@ -38,5 +38,8 @@ def _task_index():
     for directory in map(Path, __path__):
         if directory.name == "python":
             with (directory.parent / "component.toml").open("rb") as stream:
-                tasks.update(task_index(tomllib.load(stream)["programs"]))
+                component = tomllib.load(stream)
+                for program in component["programs"]:
+                    program.setdefault("targets", component["targets"])
+                tasks.update(task_index(component["programs"]))
     return tasks

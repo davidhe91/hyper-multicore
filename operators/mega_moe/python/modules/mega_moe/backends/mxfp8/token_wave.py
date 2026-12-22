@@ -17,8 +17,7 @@
 from ctypes import sizeof
 import struct
 
-from hyper_multicore.scheduler.config import RuntimeConfigC
-from hyper_multicore.scheduler.worker_queues import worker_tasks
+from hyper_multicore.scheduler import RuntimeConfigC, worker_tasks
 from hyper_multicore.tasks.gmm_mxfp8 import MX_GMM_TILES, MxGmmDescriptor
 
 from ...spec import MegaMoeSpec, token_wave_tile_capacity

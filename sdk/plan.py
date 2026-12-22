@@ -16,7 +16,7 @@
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 import re
 import shutil
@@ -28,6 +28,7 @@ except ModuleNotFoundError:
     import tomli as tomllib
 
 from _wire import records
+from _build.boundary import validate_project
 from _build.products import bind_runtime, recipe as _product, requirements
 from _build.soc_selection import ARCHITECTURES
 from hmc_sdk.build.dispatch import native_dispatch_header
@@ -35,7 +36,7 @@ from hmc_sdk import FrameworkVariant, Provider, load_component, resolve
 
 HERE = Path(__file__).resolve().parent
 OPERATORS = HERE.parent / "operators"
-SDK = HERE.parent / "sdk/src/hmc_sdk"
+SDK = HERE / "src/hmc_sdk"
 
 
 def _declaration(name):
@@ -44,23 +45,18 @@ def _declaration(name):
 
 
 def _source(name, path):
-    """Resolve a package-relative path in one component or in shared product adapters."""
+    """Component declarations can own local sources only."""
     component = OPERATORS / name
     relative = Path(path)
-    if relative.parts[:2] == ("scheduler", "_core"):
-        return SDK / "core" / relative.name
-    if path == "shmem/_comm":
-        return SDK / "providers/comm"
     if relative.parts[0] == "ops":
         local = component / "native" / relative.relative_to("ops")
     elif relative.parts[:2] == ("torch", "csrc"):
         local = component / relative
     else:
         local = component / "python" / relative
-    candidates = [source for source in (local, HERE / relative, HERE / "adapters" / relative) if source.exists()]
-    if len(candidates) != 1:
-        raise ValueError(f"Expected one owner for {name} input {path}, got {candidates}")
-    return candidates[0]
+    if ".." in relative.parts or not local.resolve().is_relative_to(component.resolve()) or not local.exists():
+        raise ValueError(f"Unknown local component input: {name}/{path}")
+    return local
 
 
 def _copy(root, name, source):
@@ -83,55 +79,55 @@ def _copy(root, name, source):
         raise ValueError(f"Conflicting component file: {name}")
 
 
-def _project_tasks(root, name):
+def _project_tasks(root):
     """Merge common task writers with local lowering implementations."""
     _copy(root, "tasks", HERE / "tasks")
     for path in (SDK / "providers/compute").glob("*.py"):
         if path.name != "__init__.py":
             _copy(root, "tasks/" + path.name, path)
-    local = OPERATORS / name / "python/tasks"
-    if local.is_dir():
-        _copy(root, "tasks", local)
 
 
-_NATIVE_MODULES = ("__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py", "diagnostics", "scheduler",
-                   "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/_checks.py")
+_NATIVE_MODULES = ("__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py", "_wire.py",
+                   "diagnostics", "scheduler", "torch/__init__.py", "torch/_registration.py",
+                   "torch/ops.py", "torch/_checks.py")
+_FEATURES = {
+    "parameter_precision": ("modules/__init__.py", "modules/_precision.py"),
+    "module": ("modules/__init__.py", "modules/module.py", "_automatic.py", "_collective.py", "_device.py"),
+    "typed_tiling": ("tasks",),
+}
+
+
+def _modules(product):
+    yield from _NATIVE_MODULES
+    for capability in product.get("capabilities", ()):
+        if capability not in _FEATURES:
+            raise ValueError(f"Unknown runtime capability: {capability}")
+        yield from _FEATURES[capability]
 
 
 def _inputs(root, name, manifest, product):
-    """Project explicit source files even when they have no enclosing include directory."""
+    """Supply public capabilities centrally. No fallback from local paths into SDK sources."""
+    for path in _modules(product):
+        if path == "tasks":
+            _project_tasks(root)
+        elif path not in {"__init__.py", "torch/ops.py", "torch/_checks.py"}:
+            _copy(root, path, (HERE / "adapters" if path.startswith("torch/") else HERE) / path)
+    _copy(root, "torch/csrc/cached_op_api.h", HERE / "adapters/torch/csrc/cached_op_api.h")
+    _copy(root, "ops/runtime", HERE / "ops/runtime")
+    _copy(root, "ops/runtime/core", SDK / "include/hmc_sdk/runtime")
+    _copy(root, "scheduler/_core", SDK / "core")
     sources = manifest["sources"]
-    inputs = set(sources.get("python", []) + sources.get("torch", []) + ["torch/csrc/cached_op_api.h"])
-    if "native" in manifest:
-        inputs.update(_NATIVE_MODULES)
-    inputs.difference_update({"__init__.py", "torch/ops.py", "torch/_checks.py"})
-    inputs.update(path for path in sources.get("include_dirs", ()) if path not in {"ops/runtime", "torch/csrc"})
+    inputs = set(sources.get("python", []) + sources.get("torch", []))
+    inputs.update(sources.get("include_dirs", ()))
     inputs.update(manifest.get("runtime_files", ()))
-    if "scheduler" in inputs or any(path.startswith("scheduler/") for path in inputs):
-        inputs.add("_wire.py")
     for field in ("host", "device", "patches"):
         inputs.update(sources.get(field, ()))
     for program in manifest["programs"]:
         inputs.update(program.get("host_sources", ()))
         inputs.update(program.get("device_sources", ()))
     inputs.update(sources.get("headers", ()))
-    headers = SDK / "include/hmc_sdk/runtime"
-    if "runtime_headers" in product:
-        for header in product["runtime_headers"]:
-            inputs.add("ops/runtime/" + header)
-            _copy(root, "ops/runtime/core/" + header, headers / header)
-    else:
-        inputs.add("ops/runtime")
-        _copy(root, "ops/runtime/core", headers)
-    if "tasks" in inputs:
-        inputs.remove("tasks")
-        _project_tasks(root, name)
     for path in sorted(inputs):
         _copy(root, path, _source(name, path))
-    if "shmem/ccsrc" in inputs:
-        _copy(root, "shmem/ccsrc", SDK / "include/hmc_sdk/comm")
-    if "scheduler" in inputs:
-        _copy(root, "scheduler/_core", SDK / "core")
 
 
 def _claim(owners, names, component, kind):
@@ -167,6 +163,17 @@ def _legacy_header(root):
                 stream.write(path.read_text(encoding="utf-8") + "\n")
 
 
+def _check_mounts(product, manifest, targets):
+    """Only providers selected by this component on this target can supply assets."""
+    for mount in product.get("mounts", ()):
+        asset = mount["asset"]
+        if asset == "runtime" or asset.startswith("local:"):
+            continue
+        for target in set(targets).intersection(mount.get("targets", targets)):
+            if asset.partition(".")[0] not in requirements(manifest, (target,)):
+                raise ValueError(f"Undeclared provider asset {asset} on {target}")
+
+
 def _project(work, names, targets=tuple(ARCHITECTURES)):
     """Assemble shared Python bindings once, then fingerprint every component."""
     root = work / "component"
@@ -188,6 +195,8 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
     for name in names:
         manifest = _declaration(name)
         product = _product(name)
+        validate_project(OPERATORS / name, manifest, product, "shmem" in requirements(manifest, targets))
+        _check_mounts(product, manifest, targets)
         _claim_resources(manifest, resources, name)
         _claim(symbols, product["symbols"], name, "wrapper symbol")
         _claim(registrations, product["schemas"], name, "schema")
@@ -202,6 +211,8 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
         _inputs(root, name, manifest, product)
         if "shmem" in requirements(manifest, targets):
             comm.add(name)
+            _copy(root, "shmem/ccsrc", HERE / "shmem/ccsrc")
+            _copy(root, "shmem/ccsrc", SDK / "include/hmc_sdk/comm")
             for source in sorted((HERE / "shmem").glob("*.py")):
                 _copy(root, "shmem/" + source.name, source)
             _copy(root, "shmem/_comm", SDK / "providers/comm")
@@ -226,23 +237,19 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
             stream.write('    import runpy, pathlib\n')
             stream.write(f'    checks = pathlib.Path(__file__).with_name("{check}")\n')
             stream.write('    runpy.run_path(str(checks))["check_adapter"]()\n')
-    bind_runtime(root, map(_declaration, names))
     _legacy_header(root)
     return _snapshots(root, names, comm)
 
 
-def _runtime_modules(root, communication, inline):
+def _runtime_modules(root, communication, product):
     """Include only runtime modules implied by the selected binding and providers."""
     yield root / "runtime.py"
-    if (root / "_wire.py").exists():
-        yield root / "_wire.py"
-    if inline:
-        for key in _NATIVE_MODULES:
-            source = root / key
-            if source.is_dir():
-                yield from source.rglob("*.py")
-            else:
-                yield source
+    for key in _modules(product):
+        source = root / key
+        if source.is_dir():
+            yield from source.rglob("*.py")
+        else:
+            yield source
     if communication:
         yield from (root / "shmem").rglob("*.py")
         for filename in ("_automatic.py", "_collective.py", "_device.py"):
@@ -259,7 +266,7 @@ def _snapshots(root, names, comm):
             raise ValueError(f"Component name mismatch: {component.name} vs {name}")
         hashes = dict(component.file_hashes)
         runtime = set(component.runtime_files)
-        for path in _runtime_modules(root, name in comm, "native" in _declaration(name)):
+        for path in _runtime_modules(root, name in comm, _product(name)):
             key = path.relative_to(root).as_posix()
             runtime.add(key)
             hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -270,18 +277,24 @@ def _snapshots(root, names, comm):
         _copy(root, recipe_path, recipe)
         hashes[recipe_path] = hashlib.sha256(recipe.read_bytes()).hexdigest()
         inputs = [recipe_path]
-        if recipe.name == "component.toml":
-            # Account for the SDK headers implicitly supplied to simple native projects.
-            for path in [root / "torch/csrc/cached_op_api.h", *(root / "ops/runtime").rglob("*")]:
-                if path.is_file():
-                    key = path.relative_to(root).as_posix()
-                    hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
-                    inputs.append(key)
-        hook = _product(name).get("build_hook")
-        if hook:
+        shared = [root / "torch/csrc/cached_op_api.h", *list((root / "ops/runtime").rglob("*"))]
+        if name in comm:
+            shared.extend((root / "shmem/ccsrc").rglob("*"))
+        for path in shared:
+            if path.is_file():
+                key = path.relative_to(root).as_posix()
+                hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+                inputs.append(key)
+        options = _product(name)
+        extras = list(options.get("build_inputs", ()))
+        extras.extend(item["patch"] for item in options.get("mounts", ()) if "patch" in item)
+        if "build_hook" in options:
+            extras.append(options["build_hook"])
+        for hook in extras:
             source = OPERATORS / name / hook
-            if not source.resolve().is_relative_to((OPERATORS / name).resolve()) or source.suffix != ".py":
-                raise ValueError(f"Invalid build hook: {hook}")
+            local = source.resolve().is_relative_to((OPERATORS / name).resolve())
+            if not local or source.suffix not in {".py", ".patch"}:
+                raise ValueError(f"Invalid build input: {hook}")
             staged = f"recipes/{name}/{hook}"
             _copy(root, staged, source)
             hashes[staged] = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -391,6 +404,16 @@ def main() -> None:
     variants = [FrameworkVariant(**item) for item in request["variants"]]
     plan = resolve(components, request["targets"], lock=providers, variants=variants,
                    toolchain=request["toolchain"])
+    targets = {target.target for target in plan.targets}
+    programs = [dict(asdict(program), targets=sorted(targets.intersection(program.targets)))
+                for item in plan.components for program in item.programs]
+    bind_runtime(root, [{"programs": programs}])
+    digest = hashlib.sha256((root / "runtime.py").read_bytes()).hexdigest()
+    bound = []
+    for item in plan.components:
+        hashes = dict(item.file_hashes, **{"runtime.py": digest})
+        bound.append(replace(item, file_hashes=tuple(sorted(hashes.items()))))
+    plan = replace(plan, components=tuple(bound))
     _generate(plan, root)
     (work / "plan.json").write_text(plan.to_json(), encoding="utf-8")
 

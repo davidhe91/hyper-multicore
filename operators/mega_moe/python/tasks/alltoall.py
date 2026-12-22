@@ -18,12 +18,8 @@ from enum import Enum
 
 import numpy as np
 
-from hyper_multicore.scheduler.config import (
-    TaskDescC, RuntimeConfigC,
-    TaskAiCoreType, TaskType,
-)
-from hyper_multicore.scheduler.graph import OperatorNode
-from hyper_multicore.tasks.task_base import FillConfig, fill_task_block
+from hyper_multicore.scheduler import OperatorNode, RuntimeConfigC, TaskAiCoreType, TaskDescC, TaskType
+from hyper_multicore.tasks import FillConfig, fill_task_block
 from hyper_multicore.tasks.utils import (
     ExpertTaskState,
     advance_tsv_vector, advance_tsv_vector_only,

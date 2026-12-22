@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from hyper_multicore.runtime import DEFAULT_CORE_SPEC
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
-from hyper_multicore.scheduler.config import RuntimeConfigC
+from hyper_multicore.scheduler import RuntimeConfigC
 from hyper_multicore.shmem.runtime import rank_order
 
 

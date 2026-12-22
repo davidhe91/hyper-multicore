@@ -80,36 +80,63 @@ requires = ["gmm", "shmem"]
 protocol = "shmem"
 ```
 
-公共原语的版本和补丁由 SDK 锁定。构建器在目标私有源码树的 `providers/gmm/gmm/grouped_matmul/op_kernel/`
-提供适配后的文件，在 `shmem/` 提供通信头。组件仍负责调用、描述符、分片及反向逻辑。
-自有原语放在本工程的 `native/` 下，通过 `sources.headers` 或 `sources.include_dirs` 纳入构建，
-无需给 SDK 添加 provider 或修改公共枚举。每个请求的架构至少需要一个可用程序。
+SDK 按目标解析公共原语的锁定版本和补丁。组件只声明资源名以及在自己工程里的目标位置。
+例如，下面的 `[native]` 片段将分组矩阵乘头文件放在设备代码旁，要求该目标已声明 `gmm`。
+在内核中按本地路径包含文件，例如 `#include "projection/grouped_matmul.h"`。
+组件仍负责 tiling、参数、分片和反向逻辑。
 
-新建项目把绑定放进 `component.toml` 的 `[native]` 表。`sources.python` 只列组件自有文件。
-SDK 将公共装载器、调度器、诊断和 Torch 桥接文件纳入构建指纹，按声明选择通信运行时。
-复杂组件也可将整张表移到同目录的 `product.toml`，文件内直接写字段，不写 `[native]` 表头。
-两种声明只能选一种。使用单独的构建文件时还需在 `sources.python` 中显式列出所需运行模块。
-以下字段都可选。
+```toml
+[native]
+# 保留模板原有的 wrapper、symbols 和 schemas
+mounts = [
+    { asset = "gmm.kernel", into = ["my_kernel/op_kernel/projection"] },
+]
+```
+
+- `into` 相对于本次组装的原生代码根目录。一个资源可挂载到多个局部路径。
+  加上 `targets = ["arch22"]` 可限定架构。资源必须由当前组件声明，不能借用同包其他组件的依赖。
+- `runtime` 提供公开的设备头文件。其他可选资源包括 `rms_norm.forward`、`rms_norm.backward`、
+  `swiglu.forward`、`swiglu.backward`。自有原语放在工程的 `native/`，通过
+  `sources.headers` 或 `sources.include_dirs` 声明。需要多处复用可挂载 `local:子目录`。
+- 组件特有的改动使用 `patch`、`sha256` 和可选的 `patch_targets`。补丁路径相对组件根目录，
+  仅作用于每个目标的独立副本。公共原语的构建和使用无需这些文件。
+
+新建项目把绑定放进 `component.toml` 的 `[native]` 表。也可将整张表移到同目录的 `product.toml`，
+文件内不写表头。两者只能选一种，解析规则相同。`sources.python` 只列组件自有文件。
+SDK 根据能力声明提供对应的部署接口、编译输入和校验，未声明的可选能力不能通过私有导入补齐。
+
+| 声明位置 | 选项 | 用途 |
+| --- | --- | --- |
+| 默认 | 无需额外声明 | `hyper_multicore.runtime`、`hyper_multicore.scheduler`、`hyper_multicore.diagnostics` 以及本组件的 Torch 绑定 |
+| native.capabilities | `parameter_precision` | 通过 runtime 的 `preserve_fp32_parameters` 保持参数精度 |
+| native.capabilities | `module` | 通过 runtime 的 `MulticoreModule` 管理执行资源 |
+| native.capabilities | `typed_tiling` | 通过 `hyper_multicore.tasks` 访问任务填充和类型化 tiling，在 arch35 构建配套 Host 库 |
+| 组件或程序的 requires | `shmem` | 提供单边通信运行时和设备原语。对应程序使用 `protocol = "shmem"` |
+
+如需自有构建步骤，可在同一张表里声明以下字段。
 
 ```toml
 build_hook = "native_build.py"
+build_inputs = ["build_extension.py"]
 torch_extension = "ops/my_kernel/extension.cmake"
 required_sources = ["my_kernel/op_kernel/private.h"]
 ```
 
-- `native_build.py` 可以定义 `assemble(source_root, arch, pins)`。每个待编译目标调用一次，输入为隔离的
-  `ops` 目录、架构名及当前依赖锁。只在本组件目录中组装文件。缓存命中时复用已验证结果。
-- 将扩展脚本放入已声明的源目录。可通过 `target_sources(hyper_multicore_torch PRIVATE ...)`
+- 将 CMake 扩展放入已声明的源目录。通过 `target_sources(hyper_multicore_torch PRIVATE ...)`
   或 `target_compile_definitions` 为共享目标增加编译输入，禁止重复创建目标。
-- 构建脚本和 CMake 会在构建机上执行，只选可信组件。构建脚本进入指纹，部署 wheel 不携带这些脚本。
-  组件短名、公开导出、Torch 包装符号、Schema、制品键和运行时资源路径必须唯一。命名空间可不同。
-  旧版全局任务常量由各组件的 `_wire_*.inc` 提供，新程序用下文的局部编号和 `bind_dispatch`。
+- 构建脚本和 CMake 会在构建机上执行，只选可信组件。额外构建脚本进入指纹，部署 wheel 不携带这些脚本。
+  组件短名、公开导出、Torch 包装符号、Schema、制品键和运行时资源路径必须唯一。
+  新程序用下文的局部编号和 `bind_dispatch`，无需向 SDK 增加全局枚举。
 
 ## 双卡训练算子
 
 [peer_linear](examples/peer_linear) 是可复制到自有仓库的完整工程。两张卡各自持有权重，
 每张卡计算 `(peer_x @ weight + 1)²`。每个 rank 输入为 0 至 64 行、每行 16 个 FP16 元素，
 本地权重为 16×16 FP16 矩阵。两端行数可以不同，输出为对端行数的 FP32 矩阵。
+传入 `group_sizes=(n0, n1)` 和形状为 `[2,16,16]` 的权重时，输入按连续两组发送。
+每轮重新交换组长，允许空组。每组独立补齐到 16 行，打包为一次混合核调用，结束后删除填充行。
+只缓存按块数和方向编排的任务，不把组长或数据指针放入计划。可传入由 `shmem.empty(1, dtype=torch.int32)`
+分配的专用对称信号。每次传输即使行数为零也要发布并等待信号，最后同步后再释放。
 
 1. 在 [component.toml](examples/peer_linear/component.toml) 中声明一个混合核和三个局部任务。
    Host 用 `hyper_multicore.runtime.task_binding(host_entry, name)` 取出核类型与任务编号，
@@ -120,7 +147,7 @@ required_sources = ["my_kernel/op_kernel/private.h"]
 3. [Python 绑定](examples/peer_linear/python/torch/peer_linear.py) 按两端协商的方向使用 SHMEM Put 或 Get。
    调用方在初始化两卡进程组后执行 `shmem.acquire()`，分配一块 `shmem.empty(64, 16, dtype=torch.float16)`，
    以 `mailbox=` 传入。使用同一条流，所有 rank 以相同顺序执行前反向。最后同步、释放缓冲并调用 `shmem.release()`。
-4. 最多一块时保存投影，多块时反向重新执行 Cube 投影和 Vector 导数任务。
+4. 总行数不超过 16 时保存投影，超过 16 行时反向重新执行 Cube 投影和 Vector 导数任务。
    输入与权重梯度的矩阵乘由 PyTorch 执行，输入梯度通过 SHMEM 返回原 rank。通信在混合核之外。
    `observe` 供示例验证读取投影、激活和两个梯度。计时用 NPU Event，包含该阶段的提交与同步开销。
 
@@ -153,6 +180,10 @@ python -m torch.distributed.run --standalone --nproc-per-node=2 verify.py ./dump
 - 开发期使用 `hmc_sdk` 的公开导出和本文列出的命令。部署期通过 `hyper_multicore.runtime`
   访问装载器、设备规格、任务绑定及 `PlanWriter`。通信从 `hyper_multicore.shmem` 引入，
   需要管理进程级租约或传输选项时使用 `hyper_multicore.shmem.runtime`。
+- `program_tasks(host_entry, target="arch35")` 返回该入口的名字、执行核类型、局部编号和完成责任。
+  `task_binding(host_entry, name, target="arch35")` 返回核类型和局部编号。二者通过 `hyper_multicore.runtime`
+  导入，可省略目标。传入未编译的目标会被已有入口拒绝。未注册的入口返回空任务表，单项查询失败。
+  诊断使用同一入口名匹配任务，允许不同程序复用编号。
 - 只在同一程序、目标和任务表版本内复用计划。私有模块路径、生成头文件内容、内部对象布局和跨包二进制混用
   不在兼容承诺内。完整包和选编包均从相同声明生成 Host 索引，训练时无需读取 TOML。
 - [客户端调用用例](tests/test_public_api.py) 约束已有调用和可选参数默认值。

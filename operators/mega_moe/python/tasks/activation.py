@@ -19,13 +19,11 @@ import struct
 from dataclasses import dataclass
 from enum import IntEnum
 
-from hyper_multicore.scheduler.config import (
-    TaskDescC, TensorDescC, RuntimeConfigC,
-    TaskAiCoreType, TaskType,
-    MAX_TENSOR_DIMS, SITU_TASKS, SITU_RUNTIME_PROTOCOL_VERSION,
+from hyper_multicore.scheduler import (
+    MAX_TENSOR_DIMS, OpType, OperatorNode, RuntimeConfigC, SITU_RUNTIME_PROTOCOL_VERSION, SITU_TASKS,
+    TaskAiCoreType, TaskDescC, TaskType, TensorDescC,
 )
-from hyper_multicore.scheduler.graph import OperatorNode, OpType
-from hyper_multicore.tasks.task_base import FillConfig
+from hyper_multicore.tasks import FillConfig
 from hyper_multicore.tasks.utils import ExpertTaskState, advance_tsv_vector
 
 

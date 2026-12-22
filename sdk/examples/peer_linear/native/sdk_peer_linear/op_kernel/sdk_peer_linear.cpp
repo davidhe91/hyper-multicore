@@ -3,7 +3,7 @@
 #include "kernel_operator.h"
 // The generated mixed-core wrapper uses the platform workspace initializer.
 #include "lib/matmul_intf.h"
-#include "runtime/core/mm_tile.h"
+#include "runtime/mm_tile.h"
 #include "SdkPeerLinear_dispatch.h"
 
 namespace {

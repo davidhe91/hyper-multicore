@@ -108,7 +108,6 @@ class BuildPy(build_py):
         product = ROOT / "sdk"
         sdk = ROOT / "sdk/src/hmc_sdk"
         BuildPy._copy_modules(product, root)
-        load_module("products").bind_runtime(root, BUILD_HELPERS.FULL.declarations)
         shutil.copyfile(ROOT / "hyper_multicore/api.py", root / "__init__.py")
         for directory, name in (("core", "scheduler/_core"), ("providers/comm", "shmem/_comm"),
                                 ("include/hmc_sdk/runtime", "ops/runtime/core")):

@@ -6,7 +6,7 @@
 #include "runtime/runtime_config.hpp"
 
 namespace MulticoreRuntime {
-// Mirrors the option definitions in providers/comm/options.py.
+// Mirrors the option definitions in the public SHMEM transfer contract.
 enum class ShmemTaskPartition : uint32_t {
   FIXED_ROWS = 0,
   RUNTIME_ROWS = 2,

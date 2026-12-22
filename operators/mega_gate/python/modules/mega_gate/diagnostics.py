@@ -17,9 +17,8 @@
 from typing import Any
 
 from hyper_multicore.runtime import get_device_core_spec
-from hyper_multicore.diagnostics.common.graph import bind_graph_tensor_ports
-from hyper_multicore.diagnostics.dumper import TaskDumpTensorView, TaskDumpTensorViewContext
-from hyper_multicore.scheduler.graph import ComputeGraph, OperatorNode, OpType, SplitSpec, TensorSpec
+from hyper_multicore.diagnostics import TaskDumpTensorView, TaskDumpTensorViewContext, bind_graph_tensor_ports
+from hyper_multicore.scheduler import ComputeGraph, OperatorNode, OpType, SplitSpec, TensorSpec
 
 
 MEGA_GATE_OWNER_LABEL = "TokenRowShard"

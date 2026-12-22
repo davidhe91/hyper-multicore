@@ -16,7 +16,7 @@
 
 import numpy as np
 
-from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskType
+from hyper_multicore.scheduler import RuntimeConfigC, TaskDescC, TaskType
 
 
 _DISPATCH = 0

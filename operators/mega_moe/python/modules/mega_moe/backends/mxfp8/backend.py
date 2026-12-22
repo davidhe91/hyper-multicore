@@ -24,8 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from hyper_multicore.scheduler.runtime import serialize_runtime_config
-from hyper_multicore.scheduler.worker_queues import SPLIT_QUEUE_LAYOUT
+from hyper_multicore.scheduler import SPLIT_QUEUE_LAYOUT, serialize_runtime_config
 from ...resources import _MegaMoeExecutionResources
 from ...schedule import TWO_EXPERT_PIPELINE
 from ...transport import require_queue_backend

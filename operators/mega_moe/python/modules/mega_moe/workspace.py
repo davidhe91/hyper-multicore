@@ -29,7 +29,7 @@ import torch
 from hyper_multicore import shmem
 from hyper_multicore.shmem.runtime import collective as _collective
 from hyper_multicore.modules.mega_moe.rank_plan import event_workspace_bytes
-from hyper_multicore.scheduler.config import MIN_EVENT_CAPACITY
+from hyper_multicore.scheduler import MIN_EVENT_CAPACITY
 from hyper_multicore.shmem import runtime as comm
 from hyper_multicore.shmem.runtime import AllocationSpec
 

@@ -15,6 +15,7 @@
 """Component-facing runtime API. The development SDK is never imported here."""
 
 from importlib import import_module
+from typing import NamedTuple
 
 from hyper_multicore._core_spec import CoreSpec, DEFAULT_CORE_SPEC, get_device_core_spec
 from hyper_multicore._loader import load_torch_npu, query_npu_arch, validate_native_compatibility
@@ -22,8 +23,11 @@ from hyper_multicore._loader import load_torch_npu, query_npu_arch, validate_nat
 # Replaced at packaging time. Only the source checkout reads component declarations.
 _TASKS = None
 
+_UNAVAILABLE = ()
+
 # Optional resources are selected by the component, never loaded on package import.
 _OPTIONAL = {
+    "MulticoreModule": (".modules.module", "MulticoreModule"),
     "device_ub_bytes": ("._device", "device_ub_bytes"),
     "PlanWriter": (".scheduler._core.writer", "PlanWriter"),
     "TilePartition": (".scheduler._core.graph", "TilePartition"),
@@ -32,8 +36,12 @@ _OPTIONAL = {
 }
 __all__ = [
     "CoreSpec", "DEFAULT_CORE_SPEC", "get_device_core_spec", "load_torch_npu", "query_npu_arch",
-    "validate_native_compatibility", "load_native", "task_binding",
+    "validate_native_compatibility", "load_native", "task_binding", "program_tasks", "TaskBinding",
 ]
+
+for _name in _UNAVAILABLE:
+    _OPTIONAL.pop(_name)
+__all__.extend(_OPTIONAL)
 
 
 def load_native() -> None:
@@ -52,13 +60,38 @@ def __getattr__(name: str) -> object:  # pylint: disable=invalid-name
     return value
 
 
-def task_binding(host_entry: str, name: str) -> tuple[int, int]:
-    """Look up the (worker type, local opcode) pair accepted by PlanWriter.emit."""
-    tasks = _TASKS
-    if tasks is None:
+class TaskBinding(NamedTuple):
+    """One program-local task. The numeric opcode is meaningful only within its entry."""
+
+    name: str
+    worker: int
+    opcode: int
+    completion: str
+
+
+def _entry(host_entry, target):
+    """Check availability before selecting a program-local table."""
+    index = _TASKS
+    if index is None:
         from hyper_multicore import _task_index  # pylint: disable=import-outside-toplevel
-        tasks = _task_index()
+        index = _task_index()
+    if host_entry not in index:
+        return {}
+    targets, tasks = index[host_entry]
+    if target is not None and target not in targets:
+        raise ValueError(f"Program {host_entry} is unavailable for {target}")
+    return tasks
+
+
+def program_tasks(host_entry: str, *, target: str | None = None) -> tuple[TaskBinding, ...]:
+    """Return registered bindings. Unregistered legacy kernels have an empty table."""
+    return tuple(TaskBinding(name, *fields) for name, fields in _entry(host_entry, target).items())
+
+
+def task_binding(host_entry: str, name: str, *, target: str | None = None) -> tuple[int, int]:
+    """Look up the (worker type, local opcode) pair accepted by PlanWriter.emit."""
     try:
-        return tasks[host_entry, name]
+        worker, opcode, _ = _entry(host_entry, target)[name]
     except KeyError as error:
         raise ValueError(f"Unknown task {host_entry}.{name}") from error
+    return worker, opcode

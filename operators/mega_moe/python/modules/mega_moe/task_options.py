@@ -18,7 +18,7 @@ from typing import Any
 
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
 from hyper_multicore.tasks.alltoall import ShmemTaskPartition, ShmemTransferEngine, ShmemTransferOptions
-from hyper_multicore.scheduler.config import ACTIVATION_TASKS, SITU_TASKS, TaskType
+from hyper_multicore.scheduler import ACTIVATION_TASKS, SITU_TASKS, TaskType
 from hyper_multicore.tasks.activation import SwiGluClampPosition, ActivationTaskIteration
 from .probability_abi import PROBABILITY_POSITION_BACKWARD, PROBABILITY_POSITION_FORWARD, ProbabilityLayout
 

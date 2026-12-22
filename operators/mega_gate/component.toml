@@ -9,18 +9,11 @@ exports = [{public_name="MegaGate", module="modules.mega_gate", symbol="MegaGate
 
 [sources]
 python = [
-    "_wire.py",
-    "__init__.py", "_core_spec.py", "_loader.py", "_native_manifest.py",
-    "modules/__init__.py", "modules/_precision.py", "modules/mega_gate", "diagnostics",
-    "scheduler/__init__.py", "scheduler/config.py", "scheduler/graph.py",
-    "scheduler/_core/abi.py", "scheduler/_core/runtime.py", "scheduler/_core/worker_queues.py",
-    "scheduler/_core/__init__.py", "scheduler/_core/graph.py", "scheduler/_core/layout.py",
-    "scheduler/_core/resources.py", "scheduler/_core/queues.py",
-    "scheduler/runtime.py", "scheduler/worker_queues.py",
-    "torch/__init__.py", "torch/_registration.py", "torch/ops.py", "torch/gate.py", "torch/_checks.py",
+    "modules/mega_gate",
+    "torch/gate.py",
 ]
 torch = ["torch/csrc/mega_gate_registration.cpp", "torch/csrc/mega_gate.cpp"]
-include_dirs = ["ops/runtime", "torch/csrc", "ops/common/mega_gate", "ops/hyper_mega_gate", "ops/hyper_mega_gate_grad"]
+include_dirs = ["ops/common/mega_gate", "ops/hyper_mega_gate", "ops/hyper_mega_gate_grad"]
 
 [[programs]]
 entry = "route"

@@ -14,10 +14,12 @@
 # ============================================================================
 """Verify actual native plans and target selection without CANN or a product checkout."""
 
+import ast
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 
@@ -195,4 +197,67 @@ def test_peer_training_closure(tmp_path):
     for task in component["programs"][0]["tasks"]:
         assert f'case {task["local_id"]}u:' in header
         assert f'impl.{task["device_impl"]}(task)' in header
-        assert repr(("SdkPeerLinear", task["name"])) in index
+        assert repr(task["name"]) in index and "SdkPeerLinear" in index
+
+
+@pytest.mark.parametrize("line", [
+    "from .._loader import load_torch_npu",
+    "from hyper_multicore.modules._precision import preserve_fp32_parameters",
+    "from hyper_multicore.runtime import _OPTIONAL",
+    "import hyper_multicore as h\nh.scheduler._core",
+    "from hyper_multicore import runtime as engine\nengine._TASKS",
+    "from hyper_multicore.scheduler.config import TaskType",
+    "from importlib import import_module as load\nload('hyper_multicore._loader')",
+    "__import__('hyper_multicore.scheduler._core.abi')",
+    "from hmc_sdk.core.writer import PlanWriter",
+    "from hyper_multicore import shmem",
+    "from hyper_multicore.tasks import typed_tiling",
+    "from hyper_multicore.modules.unrelated import Private",
+])
+def test_private_dependency_rejected(tmp_path, line):
+    """Both private paths and valid but unrequested optional APIs must fail before compilation."""
+    project = _project(tmp_path / "client", "first")
+    source = project / "python/torch/probe.py"
+    source.write_text(line + "\n")
+    _resolve(tmp_path, [project], ["arch35"], failure="Undeclared or private dependency")
+
+
+def test_native_header_boundary(tmp_path):
+    """Private runtime layout cannot be used by a native client."""
+    project = _project(tmp_path / "client", "first")
+    (project / "native/probe.h").write_text('#include "runtime/core/mm_tile.h"\n')
+    _resolve(tmp_path, [project], ["arch35"], failure="Private SDK include")
+
+
+def test_declaration_has_no_implicit_sdk_path(tmp_path):
+    """A declaration cannot claim a private SDK source or another component's files."""
+    project = _project(tmp_path / "client", "first")
+    manifest = project / "component.toml"
+    manifest.write_text(manifest.read_text().replace("python = [", 'python = ["_loader.py", '))
+    _resolve(tmp_path, [project], ["arch35"], failure="Unknown local component input")
+
+
+def test_selected_task_index_and_diagnostics(tmp_path):
+    """Two components can use the same opcode without sharing their labels or targets."""
+    projects = []
+    for name in ("First", "Second"):
+        project = tmp_path / name
+        shutil.copytree(Path(__file__).parents[1] / "examples/peer_linear", project)
+        manifest = project / "component.toml"
+        content = manifest.read_text().replace("SdkPeerLinear", "Sdk" + name)
+        content = content.replace("Projection", name + "Projection").replace("peer_linear", name.lower())
+        manifest.write_text(content)
+        for path in sorted(project.rglob("*"), key=lambda item: -len(item.parts)):
+            if "peer_linear" in path.name:
+                path.rename(path.with_name(path.name.replace("peer_linear", name.lower())))
+        projects.append(project)
+    _resolve(tmp_path, projects, ["arch35"], ["shmem"])
+    root = tmp_path / "output/component"
+    tree = ast.parse((root / "runtime.py").read_text())
+    index = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                 and getattr(n.targets[0], "id", None) == "_TASKS")
+    for name in ("First", "Second"):
+        targets, tasks = index["Sdk" + name]
+        assert targets == ("arch35",)
+        assert tasks[name + "Projection"] == (1, 1, "worker")
+        assert len(tasks) == 3

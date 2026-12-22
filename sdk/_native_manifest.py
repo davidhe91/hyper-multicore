@@ -325,6 +325,11 @@ def validate_variant_provenance(record: dict, variant: dict) -> None:
         raise ValueError(f"Adapter provenance mismatch: {variant['id']}")
 
 
+def bound_modules(info: dict) -> tuple[str, ...]:
+    """Full wheels bind the selected program table. Older payloads use their source template."""
+    return ("runtime.py",) if "runtime.py" in info["payload_sha256"] else ()
+
+
 def payload_members(root: Path, info: dict) -> tuple[dict[str, str], set[str]]:
     """Require an exact native-resource set, including files not selected for loading."""
     recorded = info.get("payload_sha256")
@@ -332,6 +337,7 @@ def payload_members(root: Path, info: dict) -> tuple[dict[str, str], set[str]]:
         raise ValueError("Missing complete payload checksum manifest: payload_sha256")
     actual = {p.relative_to(root).as_posix() for prefix in NATIVE_PAYLOAD_DIRS
               for p in (root / prefix).rglob("*") if p.is_file()}
+    actual.update(name for name in bound_modules(info) if (root / name).is_file())
     if info.get("components"):
         # A selected wheel owns its entire package, including component-defined resources.
         actual.update(p.relative_to(root).as_posix() for p in root.rglob("*")

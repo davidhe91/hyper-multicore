@@ -21,10 +21,10 @@ from dataclasses import dataclass
 
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
 from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
-from hyper_multicore.scheduler.config import RuntimeConfigC, TaskType
+from hyper_multicore.scheduler import (
+    ComputeGraph, OpType, RuntimeConfigC, TaskType, install_strided_worker_queues,
+)
 from hyper_multicore.tasks.activation import ACTIVATION_TASK_TYPES
-from hyper_multicore.scheduler.graph import ComputeGraph, OpType
-from hyper_multicore.scheduler.worker_queues import install_strided_worker_queues
 
 
 def compact_graph(graph: ComputeGraph, topology: TaskSplitValue, workers: int, nominal: bool = False) -> bool:

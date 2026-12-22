@@ -25,24 +25,26 @@ ROOT = Path(__file__).absolute().parents[1]
 PRODUCT_ROOTS = (ROOT / "sdk", ROOT / "sdk/adapters", *sorted((ROOT / "operators").glob("*/python")))
 
 
-def _check_component_boundary(path, node, failures):
-    """Components may use their own private modules but not private runtime imports."""
-    if not isinstance(node, (ast.Import, ast.ImportFrom)):
-        return
-    modules = ([node.module or ""] if isinstance(node, ast.ImportFrom) else [item.name for item in node.names])
-    for module in modules:
-        parts = module.split(".")
-        if parts[0] == "hmc_sdk":
-            failures.append(f"Development SDK imported at runtime: {path}:{node.lineno}")
-        if parts[0] != "hyper_multicore":
-            continue
-        private = any(part.startswith("_") for part in parts[1:])
-        if isinstance(node, ast.ImportFrom):
-            private |= any(alias.name.startswith("_") for alias in node.names)
-        if private:
-            local = ROOT.joinpath(*path.relative_to(ROOT).parts[:3], *parts[1:])
-            if not local.with_suffix(".py").is_file() and not (local / "__init__.py").is_file():
-                failures.append(f"Private runtime dependency: {path}:{node.lineno}: {module}")
+def _check_projects(failures):
+    """Apply the same boundary as the standalone compiler, including component-owned patches."""
+    validate = runpy.run_path(str(ROOT / "sdk/_build/boundary.py"))["validate_project"]
+    products = runpy.run_path(str(ROOT / "sdk/_build/products.py"))
+    patches = 0
+    for path in (ROOT / "operators").glob("*/component.toml"):
+        declaration = products["_read"](path)
+        recipe = products["recipe"](path.parent.name)
+        providers = products["requirements"](declaration, declaration["targets"])
+        try:
+            validate(path.parent, declaration, recipe, "shmem" in providers)
+        except ValueError as error:
+            failures.append(str(error))
+        for mount in recipe.get("mounts", ()):
+            if "patch" in mount:
+                patches += 1
+                patch = path.parent / mount["patch"]
+                if not patch.is_file() or hashlib.sha256(patch.read_bytes()).hexdigest() != mount["sha256"]:
+                    failures.append(f"Component patch missing or changed: {patch}")
+    return patches
 
 
 def _check_imports(path: Path, node: ast.AST, failures: list[str]) -> None:
@@ -116,11 +118,7 @@ def main() -> None:
         if path.suffix == ".py":
             checked += 1
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            relative = path.relative_to(ROOT).parts
-            component = relative[0] == "operators" and relative[2:3] == ("python",)
             for node in ast.walk(tree):
-                if component:
-                    _check_component_boundary(path, node, failures)
                 _check_imports(path, node, failures)
             _check_launcher(path, tree, failures)
             _check_dynamic_imports(path, tree, failures)
@@ -132,7 +130,7 @@ def main() -> None:
             pattern = rf"{old_name}[/\\]|{old_name}::|{old_name.upper()}_|torch\.ops\.{old_name}"
             if re.search(pattern, source):
                 failures.append(f"Old executable identity/path: {path}")
-    patches = _check_patches(failures)
+    patches = _check_patches(failures) + _check_projects(failures)
     if failures:
         raise SystemExit("\n".join(failures))
     print(json.dumps({"python_files_parsed": checked, "locked_patches_verified": patches,

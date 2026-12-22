@@ -15,12 +15,16 @@
 """Common MegaKernel integration API; concrete tools live in sibling packages."""
 
 from hyper_multicore.diagnostics.api import (
-    MegaKernelDiagnostics, prepare_mega_kernel_diagnostics,
+    MegaKernelDiagnostics, prepare_mega_kernel_diagnostics, is_tensor_dump_active,
 )
-from hyper_multicore.diagnostics.common.graph import validate_mega_kernel_diagnostic_contract
+from hyper_multicore.diagnostics.common.graph import bind_graph_tensor_ports, operator_stage_name, validate_mega_kernel_diagnostic_contract
 from hyper_multicore.diagnostics.common.schedule import DiagnosticAction, schedule
 
+from hyper_multicore.diagnostics.dumper import TaskDumpTensorView, TaskDumpTensorViewContext
+
 __all__ = [
+    "TaskDumpTensorView", "TaskDumpTensorViewContext", "bind_graph_tensor_ports",
+    "operator_stage_name", "is_tensor_dump_active",
     "DiagnosticAction", "MegaKernelDiagnostics", "prepare_mega_kernel_diagnostics",
     "validate_mega_kernel_diagnostic_contract", "schedule",
 ]

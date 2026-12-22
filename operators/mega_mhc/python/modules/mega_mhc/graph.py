@@ -20,18 +20,9 @@ from dataclasses import dataclass
 from typing import Callable
 
 from hyper_multicore.runtime import PlanWriter, TilePartition, task_binding
-from hyper_multicore.scheduler.config import (
-    ATOMIC_ADD_VALUE_LEN,
-    MIN_EVENT_CAPACITY,
-    TaskAiCoreType,
-    TaskType,
-)
-from hyper_multicore.scheduler.graph import (
-    ComputeGraph,
-    OperatorNode,
-    OpType,
-    SplitSpec,
-    TensorSpec,
+from hyper_multicore.scheduler import (
+    ATOMIC_ADD_VALUE_LEN, ComputeGraph, MIN_EVENT_CAPACITY, OpType, OperatorNode, SplitSpec, TaskAiCoreType,
+    TaskType, TensorSpec,
 )
 
 

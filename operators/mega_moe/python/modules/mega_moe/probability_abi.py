@@ -18,8 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
 
-from hyper_multicore.scheduler.config import TensorDescC
-from hyper_multicore.scheduler.graph import TensorSpec
+from hyper_multicore.scheduler import TensorDescC, TensorSpec
 
 PROBABILITY_PLANES = 4
 PROBABILITY_DTYPE_BYTES = 4

@@ -24,6 +24,8 @@ from enum import Enum
 import struct
 from typing import Any, Literal
 
+from hyper_multicore.runtime import program_tasks
+
 from hyper_multicore._wire import task_labels
 from hyper_multicore.scheduler.config import (
     EVENT_INVALID_ID,
@@ -217,12 +219,15 @@ def _round_up_record_capacity(required_records: int) -> int:
     return aligned_capacity
 
 
-def _records_for_task(task_desc: TaskDescC) -> int:
+def _records_for_task(task_desc: TaskDescC, completion: Mapping[int, str] | None = None) -> int:
     """Mirror the wait, compute, and trigger records emitted by ExecuteTaskProfiled()."""
     record_count = 1
     if task_desc.dependent_event != EVENT_INVALID_ID:
         record_count += 1
-    if task_desc.task_type != TaskType.TASK_SHMEM_PUT_MEM_SIGNAL:
+    if completion:
+        if completion[task_desc.task_type] == "worker" and task_desc.trigger_event != EVENT_INVALID_ID:
+            record_count += 1
+    elif task_desc.task_type != TaskType.TASK_SHMEM_PUT_MEM_SIGNAL:
         record_count += 1
     return record_count
 
@@ -233,6 +238,7 @@ def _max_worker_record_count(
     scheduled_task_count: int,
     active_worker_count: int,
     extra_records_per_task: int = 0,
+    completion: Mapping[int, str] | None = None,
 ) -> int:
     """Return the largest record count assigned to one active worker."""
     if scheduled_task_count < 0 or scheduled_task_count > len(task_indices):
@@ -248,7 +254,8 @@ def _max_worker_record_count(
         if not 0 <= task_id < len(runtime_config.all_tasks):
             raise ValueError(f"scheduled task ID is outside RuntimeConfig capacity: {task_id}")
         worker_id = schedule_index % active_worker_count
-        worker_record_counts[worker_id] += _records_for_task(runtime_config.all_tasks[task_id]) + extra_records_per_task
+        records = _records_for_task(runtime_config.all_tasks[task_id], completion)
+        worker_record_counts[worker_id] += records + extra_records_per_task
     return max(worker_record_counts)
 
 
@@ -283,6 +290,7 @@ def _calculate_aiv_pipeline_profile_layout(
 def _calculate_event_driven_profile_layout(
     runtime_config: RuntimeConfigC, vector_worker_stride: int = 2,
     extra_aic_records_per_task: int = 0, extra_aiv_records_per_worker: int = 0,
+    completion: Mapping[int, str] | None = None,
 ) -> _ProfileLayout:
     """Size AIC/AIV slots for event-driven task queues using the busiest worker."""
     num_workers = int(runtime_config.num_workers)
@@ -294,18 +302,18 @@ def _calculate_event_driven_profile_layout(
         runtime_config.cube_task_indices,
         int(runtime_config.task_index_num[0]),
         active_worker_count,
-        extra_aic_records_per_task,
+        extra_aic_records_per_task, completion,
     )
     aiv_required_records = _max_worker_record_count(
         runtime_config,
         runtime_config.vector_task_indices,
         int(runtime_config.task_index_num[1]),
-        num_workers // vector_worker_stride,
+        num_workers // vector_worker_stride, completion=completion,
     )
     if runtime_config.queue_layout in EXPLICIT_QUEUE_LAYOUTS:
         def queue_records(record: WorkerQueueC, indices: Sequence[int], extra_records_per_task: int = 0) -> int:
             """Count task records and one possible idle episode between completed tasks."""
-            return sum(_records_for_task(runtime_config.all_tasks[indices[i]]) + 1 + extra_records_per_task
+            return sum(_records_for_task(runtime_config.all_tasks[indices[i]], completion) + 1 + extra_records_per_task
                        for i in range(record.begin, record.end, record.stride))
         aic_required_records = max((queue_records(q, runtime_config.cube_task_indices, extra_aic_records_per_task)
                                     for q in runtime_config.worker_queues[:active_worker_count]), default=0)
@@ -334,6 +342,7 @@ def _calculate_profile_layout(
         return _calculate_event_driven_profile_layout(
             runtime_config, metadata.vector_worker_stride,
             metadata.extra_aic_records_per_task, metadata.extra_aiv_records_per_worker,
+            {item.opcode: item.completion for item in program_tasks(metadata.kernel_name)},
         )
     raise ValueError(f"unsupported task execution mode: {metadata.execution_mode!r}")
 
@@ -366,6 +375,8 @@ def _configure_trace_metadata(runtime_config: RuntimeConfigC, metadata: Any,
     stages = _resolve_stage_names(stage_names)
     stages.update({GRAPH_STAGE_DESC_BASE + key: name for key, name in metadata.stage_names.items()})
     task_names = dict(metadata.task_stage_names)
+    registered = {item.opcode: item.name for item in program_tasks(metadata.kernel_name)}
+    stages.update({TASK_TYPE_DESC_BASE + key: value for key, value in registered.items()})
     for task_id in set(range(int(runtime_config.task_num))) | _scheduled_task_ids(runtime_config):
         task = runtime_config.all_tasks[task_id]
         stage_id = metadata.task_stage_ids.get(task_id)
@@ -373,6 +384,10 @@ def _configure_trace_metadata(runtime_config: RuntimeConfigC, metadata: Any,
             task.profile_desc_id = GRAPH_STAGE_DESC_BASE + stage_id
             owner = metadata.task_owner_ids.get(task_id)
             task.profile_owner_id = INVALID_PROFILE_OWNER_ID if owner is None else owner
+        elif registered:
+            task.profile_desc_id = TASK_TYPE_DESC_BASE + task.task_type
+            task.profile_owner_id = INVALID_PROFILE_OWNER_ID
+            task_names[task_id] = registered[task.task_type]
         elif task.task_type == TaskType.TASK_TERMINATE:
             task.profile_desc_id = 0x10006
             task.profile_owner_id = INVALID_PROFILE_OWNER_ID
