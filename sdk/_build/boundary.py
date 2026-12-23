@@ -111,13 +111,39 @@ def _references(tree, package):
                     yield node.lineno, module, ""
 
 
-def _local(root, module):
-    """Recognize private modules belonging to the current component."""
-    path = root.joinpath(*module.split("."))
-    return bool(module) and (path.with_suffix(".py").is_file() or (path / "__init__.py").is_file())
+def _python_modules(paths):
+    """Map deployed files to import names, independently of checkout contents."""
+    modules = set()
+    for path in paths:
+        if path.suffix == ".py":
+            module = path.parent if path.name == "__init__.py" else path.with_suffix("")
+            modules.add(".".join(module.parts))
+    return modules
 
 
-def _module_aliases(tree, surface):
+def _bindings(project, declaration, product):
+    """Require every Python entry point to be part of this component's wheel."""
+    root = project / "python"
+    files = set()
+    for key in declaration["sources"].get("python", ()):
+        path = root / key
+        if path.is_dir():
+            files.update(child.relative_to(root) for child in path.rglob("*.py"))
+        elif path.is_file():
+            files.add(Path(key))
+    modules = _python_modules(files)
+    entries = ["torch." + product["wrapper"], *(item["module"] for item in declaration["exports"])]
+    for module in entries:
+        if module not in modules:
+            raise ValueError(f"Undeclared Python entry for {project.name}: {module}")
+    if "adapter_check" in product:
+        check = Path(product["adapter_check"])
+        if check.parent != Path("torch") or check not in files or check.suffix != ".py":
+            raise ValueError(f"Invalid adapter_check for {project.name}: {check}")
+    return modules
+
+
+def _module_aliases(tree, surface, package):
     """Resolve the local names of publicly imported modules."""
     aliases = {}
     for node in ast.walk(tree):
@@ -125,9 +151,12 @@ def _module_aliases(tree, surface):
             for item in node.names:
                 if item.name.split(".")[0] == "hyper_multicore":
                     aliases[item.asname or "hyper_multicore"] = item.name.partition(".")[2] if item.asname else ""
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "hyper_multicore":
+        elif isinstance(node, ast.ImportFrom):
+            source = resolve_name("." * node.level + (node.module or ""), package)
+            if source.partition(".")[0] != "hyper_multicore":
+                continue
             for item in node.names:
-                module = (node.module + "." + item.name).partition(".")[2]
+                module = (source + "." + item.name).partition(".")[2]
                 if module in surface:
                     aliases[item.asname or item.name] = module
     return _propagate_aliases(tree, aliases)
@@ -148,9 +177,9 @@ def _propagate_aliases(tree, aliases):
             return aliases
 
 
-def _check_aliases(tree, surface, path):
+def _check_aliases(tree, surface, path, package):
     """Check attribute access through module aliases, including imports of the package root."""
-    aliases = _module_aliases(tree, surface)
+    aliases = _module_aliases(tree, surface, package)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute):
             continue
@@ -174,17 +203,24 @@ def _check_aliases(tree, surface, path):
             name = ".".join(filter(None, (name, attribute)))
 
 
-def _check_imports(root, path, surface, *, build=False):
+def _is_submodule(root, name):
+    """A present but unshipped submodule must not be mistaken for a package attribute."""
+    path = root.joinpath(*name.split("."))
+    return path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
+
+
+def _check_imports(root, path, surface, modules, *, build=False):
     """Enforce ownership of imported names."""
     package = ".".join(("hyper_multicore", *path.relative_to(root).parent.parts))
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    _check_aliases(tree, surface, path)
+    _check_aliases(tree, surface, path, package)
     for line, module, symbol in _references(tree, package):
         prefix, _, name = module.partition(".")
         if build and module == "hmc_sdk.build.context" and symbol in {"NativeBuildContext", "CommunicationTarget"}:
             continue
         if prefix == "hyper_multicore":
-            if _local(root, name) or _local(root, ".".join(filter(None, (name, symbol)))):
+            child = ".".join(filter(None, (name, symbol)))
+            if child in modules or (name in modules and not _is_submodule(root, child)):
                 continue
             if name in surface and (not symbol or symbol in surface[name]):
                 continue
@@ -198,19 +234,21 @@ def validate_project(project: Path, declaration: dict, product: dict, communicat
     if "build_hook" in product and product.get("build_api") != "1":
         raise ValueError(f"Unsupported build_api for {project.name}")
     surface = _surface(product, communication)
+    modules = _bindings(project, declaration, product)
     for path in (project / "python").rglob("*.py"):
-        _check_imports(project / "python", path, surface)
+        _check_imports(project / "python", path, surface, modules)
     hooks = list(product.get("build_inputs", ()))
     if "build_hook" in product:
         hooks.append(product["build_hook"])
+    build_modules = _python_modules(map(Path, hooks))
     for hook in hooks:
-        _check_imports(project, project / hook, {}, build=True)
+        _check_imports(project, project / hook, {}, build_modules, build=True)
     for paths in declaration["sources"].values():
         for value in paths:
             if _PRIVATE.search(value):
                 raise ValueError(f"Private SDK source in {project}: {value}")
     _check_mounts(project, product)
-    _check_paths(project, communication)
+    _check_paths(project, communication, product)
 
 
 def _check_mounts(project, product):
@@ -226,7 +264,27 @@ def _check_mounts(project, product):
                 raise ValueError(f"Unknown local asset: {relative}")
 
 
-def _check_paths(project, communication):
+def _relative_header(project, path, name, product):
+    """A missing quoted include can fall through to -I<owner>/../<other>."""
+    base = project / path.relative_to(project).parts[0]
+    header = (path.parent / name).resolve()
+    if not header.is_relative_to(base.resolve()):
+        return False
+    if header.is_file():
+        return True
+    # A local tree may itself be mounted next to a provider at assembly time.
+    roots = [path.parent]
+    mounts = product.get("mounts", ())
+    for mount in mounts:
+        if mount["asset"].startswith("local:"):
+            origin = base / mount["asset"][6:]
+            if path.is_relative_to(origin):
+                roots.extend(base / dest / path.parent.relative_to(origin) for dest in mount["into"])
+    return any((root / name).resolve().is_relative_to((base / dest).resolve())
+               for root in roots for mount in mounts for dest in mount["into"])
+
+
+def _check_paths(project, communication, product):
     """Reject references to the internal SDK tree in build files and includes."""
     for path in project.rglob("*"):
         if path.suffix in {".py", ".cmake", ".sh", ".toml"}:
@@ -234,8 +292,11 @@ def _check_paths(project, communication):
             if re.search(
                 r"(?:^|[/'\"\s])(?:sdk/|providers/|shmem/ccsrc/|hmc_sdk/|_build/)", source):
                 raise ValueError(f"Private SDK path in component: {path}")
-        if path.suffix in {".h", ".hpp", ".cpp", ".asc", ".cuh", ".inl"}:
+        if path.suffix in {".h", ".hpp", ".cpp", ".asc", ".cuh", ".inl", ".inc"}:
             for name in re.findall(r'^\s*#\s*include\s*[<"]([^">]+)', path.read_text(encoding="utf-8"), re.M):
+                if Path(name).is_absolute() or (".." in Path(name).parts and
+                                               not _relative_header(project, path, name, product)):
+                    raise ValueError(f"Include escapes component in {path}: {name}")
                 if not communication and (name == "shmem.h" or name.startswith(
                         ("shmem/", "hmc_sdk/comm/", "data_plane/", "aclshmem"))):
                     raise ValueError(f"Undeclared shmem include in {path}: {name}")

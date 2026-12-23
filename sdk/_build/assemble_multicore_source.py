@@ -94,43 +94,40 @@ def assemble(directory: Path, work: Path, arch: str, cache: Path) -> Path:
     pins = provider_pins(p["name"] for p in target["providers"])
     _validate_new_work_dir(work, (directory / "component", cache))
     source = work / "source"
-    shutil.copytree(directory / "component/ops", source)
+    source.mkdir()
     for item in target["providers"]:
         materialize(item["name"], pins, cache, source, arch)
-    product = Product(tuple(item["name"] for item in plan["components"]))
-    mount_assets(source, arch, pins, product)
-    required = [name for recipe in product.recipes.values() for name in recipe.get("required_sources", ())]
-    required.extend(path for pin in pins.values() for path in pin["spec"].get("required_files", ()))
-    missing = [path for path in required if not (source / path).is_file()]
-    if missing:
-        raise ValueError(f"Incomplete operator source closure: {missing}")
+    for pin in pins.values():
+        _require_files(source, pin["spec"].get("required_files", ()))
     for component in plan["components"]:
-        _device_unit(source, component, arch, directory / "component")
+        _native_unit(source, component, arch, directory, pins)
     return source
 
 
-def _device_unit(source: Path, component: dict, arch: str, inputs: Path) -> None:
-    """Give each kernel only its owner's native sources, mounts and declared SDK headers."""
+def _require_files(root, files):
+    missing = [path for path in files if not _child(root, path).is_file()]
+    if missing:
+        raise ValueError(f"Incomplete operator source closure: {missing}")
+
+
+def _native_unit(source, component, arch, directory, pins):
+    """Host and Device consume the same isolated projection, including provider mounts."""
     name = component["name"]
+    inputs = directory / "owners" / name
     unit = source / "units" / name
     for key, _ in component["file_hashes"]:
-        if key.startswith("ops/"):
-            path = Path(key).relative_to("ops")
-            _install_asset(source / path, unit / path)
+        if key.startswith("ops/") and key != "ops/runtime/component_ids.inc":
+            _install_asset(inputs / key, unit / Path(key).relative_to("ops"))
     for program in component["programs"]:
         if program["tasks"]:
             entry, = program["device_sources"]
-            header = Path(entry).relative_to("ops").with_name(program["host_entry"] + "_dispatch.h")
-            _install_asset(source / header, unit / header)
+            header = Path(entry).with_name(program["host_entry"] + "_dispatch.h")
+            _install_asset(inputs / header, unit / header.relative_to("ops"))
     owner = Product((name,))
     recipe = owner.recipes[name]
     _localize_wire(unit / "runtime", recipe, inputs)
-    for mount in recipe.get("mounts", ()):
-        if arch in mount.get("targets", [arch]):
-            for path in mount["into"]:
-                _install_asset(source / path, unit / path)
-                if mount["asset"] == "runtime":
-                    _localize_wire(unit / path, recipe, inputs)
+    mount_assets(unit, arch, pins, owner, providers=source)
+    _require_files(unit, recipe.get("required_sources", ()))
     if "shmem" in owner.requirements((arch,)):
         _install_asset(source / "shmem", unit / "shmem")
         # Both include spellings must identify the same files for pragma-once headers.
@@ -199,7 +196,7 @@ def _install_asset(origin, destination):
         shutil.copy2(origin, destination)
 
 
-def _mount_asset(source, name, mount, pins, arch, mounted):
+def _mount_asset(source, name, mount, pins, arch, mounted, providers):
     """Apply a single declared asset and its optional patch to private copies."""
     key = mount["asset"]
     with tempfile.TemporaryDirectory() as workspace:
@@ -209,7 +206,7 @@ def _mount_asset(source, name, mount, pins, arch, mounted):
             origin = _local_asset(source, name, key[6:], mounted, Path(workspace))
         else:
             provider, _, relative = _asset(pins, key)
-            origin = source / "providers" / provider / relative
+            origin = providers / "providers" / provider / relative
         for path in mount["into"]:
             destination = _child(source, path)
             _install_asset(origin, destination)
@@ -222,13 +219,13 @@ def _mount_asset(source, name, mount, pins, arch, mounted):
                 _run_git_apply(destination, patch, check_only=False)
 
 
-def mount_assets(source: Path, arch: str, pins: dict, product: Product) -> None:
+def mount_assets(source: Path, arch: str, pins: dict, product: Product, *, providers: Path | None = None) -> None:
     """Each component sees its own local inputs and its own ordered mounts."""
     for name, recipe in product.recipes.items():
         mounted = []
         for mount in recipe.get("mounts", ()):
             if arch in mount.get("targets", [arch]):
-                _mount_asset(source, name, mount, pins, arch, mounted)
+                _mount_asset(source, name, mount, pins, arch, mounted, providers or source)
 
 
 def export_headers(pins: dict, cache: Path, asset: str, target: Path, *, arch: str) -> None:

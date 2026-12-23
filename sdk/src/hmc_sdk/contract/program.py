@@ -173,6 +173,9 @@ def link_program(component: "ComponentSpec", entry: str, target: str) -> Program
     program = next((item for item in component.programs if item.entry == entry), None)
     if program is None or target not in program.targets:
         raise ValueError(f"unsupported entry {component.key}/{entry} on {target}")
+    providers = {item.partition("@")[0] for item in component.requires + program.requires}
+    if program.protocol == "shmem" and "shmem" not in providers:
+        raise ValueError(f"{component.key}/{entry} on {target}: protocol shmem requires provider shmem")
     identity = f"{component.key}@{component.version}/{entry}"
     return ProgramHandle(identity, program.layout, digest(program),
                          digest((target, component.requires, program.requires)))

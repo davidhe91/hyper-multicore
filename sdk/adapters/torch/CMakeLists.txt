@@ -57,29 +57,44 @@ endforeach()
 
 set(CANN_ROOT "$ENV{ASCEND_HOME_PATH}")
 include("${HP_SELECTED_SOURCES}")
-set(HP_TORCH_INCLUDES "${HP_COMPONENT_DIR}/torch" "${HP_COMPONENT_DIR}/ops")
-add_library(hyper_multicore_torch SHARED ${HP_TORCH_SOURCES})
-foreach(extension IN LISTS HP_TORCH_EXTENSIONS)
-    include("${extension}")
+add_library(hyper_multicore_torch SHARED)
+
+function(hp_torch_component owner)
+    set(HP_COMPONENT_DIR "${HP_COMPONENT_DIR_${owner}}")
+    set(HP_TORCH_TARGET "hp_torch_${owner}")
+    add_library(${HP_TORCH_TARGET} OBJECT ${HP_TORCH_SOURCES_${owner}})
+    hp_apply_torch_cxx_standard(${HP_TORCH_TARGET} "${TORCH_CXX_STANDARD}")
+    target_compile_definitions(${HP_TORCH_TARGET} PRIVATE
+        _GLIBCXX_USE_CXX11_ABI=${TORCH_CXX11_ABI}
+        CURRENT_VERSION=${TORCH_OP_PLUGIN_VERSION})
+    target_include_directories(${HP_TORCH_TARGET} PRIVATE
+        "${CANN_ROOT}/include"
+        "${HP_COMPONENT_DIR}/torch"
+        "${HP_COMPONENT_DIR}/ops"
+        ${Python3_INCLUDE_DIRS}
+        ${TORCH_INCLUDE_ROOT}
+        ${TORCH_INCLUDE_ROOT}/torch/csrc/api/include
+        ${TORCH_NPU_INCLUDE_ROOT}
+        ${TORCH_NPU_INCLUDE_ROOT}/third_party/acl/inc
+        ${OP_PLUGIN_ROOT}
+        ${OP_PLUGIN_ROOT}/op_plugin/include)
+    foreach(header IN LISTS HP_ACLNN_HEADERS_${owner})
+        get_filename_component(filename "${header}" NAME)
+        configure_file("${HP_MULTICORE_VENDOR_ROOT}/op_api/include/${filename}"
+            "${CMAKE_CURRENT_BINARY_DIR}/${owner}/${filename}" COPYONLY)
+    endforeach()
+    target_include_directories(${HP_TORCH_TARGET} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${owner}")
+    if(HP_TORCH_EXTENSION_${owner})
+        hp_apply_torch_extension("${owner}" "${HP_TORCH_EXTENSION_${owner}}")
+    endif()
+    target_sources(hyper_multicore_torch PRIVATE $<TARGET_OBJECTS:${HP_TORCH_TARGET}>)
+    hp_enable_compile_hardening(${HP_TORCH_TARGET})
+endfunction()
+
+foreach(owner IN LISTS HP_COMPONENTS)
+    hp_torch_component("${owner}")
 endforeach()
-hp_apply_torch_cxx_standard(
-    hyper_multicore_torch "${TORCH_CXX_STANDARD}")
-# Match the active op-plugin compatibility headers.
-target_compile_definitions(hyper_multicore_torch PRIVATE
-    _GLIBCXX_USE_CXX11_ABI=${TORCH_CXX11_ABI}
-    CURRENT_VERSION=${TORCH_OP_PLUGIN_VERSION})
-target_include_directories(hyper_multicore_torch PRIVATE
-    ${HP_TORCH_INCLUDES}
-    ${Python3_INCLUDE_DIRS}
-    ${TORCH_INCLUDE_ROOT}
-    ${TORCH_INCLUDE_ROOT}/torch/csrc/api/include
-    ${TORCH_NPU_INCLUDE_ROOT}
-    ${TORCH_NPU_INCLUDE_ROOT}/third_party/acl/inc
-    ${OP_PLUGIN_ROOT}
-    ${OP_PLUGIN_ROOT}/op_plugin/include
-    ${HP_MULTICORE_VENDOR_ROOT}/op_api/include)
 target_link_directories(hyper_multicore_torch PRIVATE "${CANN_ROOT}/lib64")
-target_include_directories(hyper_multicore_torch BEFORE PRIVATE "${CANN_ROOT}/include")
 target_link_libraries(hyper_multicore_torch PRIVATE
     ${TORCH_LINK_LIBRARIES}
     "${ASCENDC_HOST_RUNTIME}" profapi mmpa c_sec unified_dlog ascendcl runtime)

@@ -189,7 +189,9 @@ class BuildChecks(unittest.TestCase):
         self.assertTrue(required <= inputs.keys())
         self.assertEqual(len(component["sources"]["torch"]), 2)
         for path, digest in inputs.items():
-            self.assertEqual(hashlib.sha256((self.root / "component" / path).read_bytes()).hexdigest(), digest)
+            private = path.startswith(("ops/", "torch/csrc/")) and path != "ops/runtime/component_ids.inc"
+            stage = self.root / "owners" / component["name"] if private else self.root / "component"
+            self.assertEqual(hashlib.sha256((stage / path).read_bytes()).hexdigest(), digest)
 
     def test_composed_local_product_is_canonical_and_excludes_transport(self) -> None:
         """Order does not change the product, provider set or artifact version."""

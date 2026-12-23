@@ -141,6 +141,9 @@ NumPy、Torch 和配套的 TorchNpu，并已激活 CANN。运行时无需开发 
 单独使用 MegaMhc 时传入 `--component mega_mhc`，导入 `from hyper_multicore import MegaMhc`。
 同一个模型需要两个组件时可使用组合包。组件顺序不影响结果，重复或未知的组件名会报错。
 选编需要匹配的 Python 代码和注册表，不能与 `--native-only` 一起使用。
+每个组件单独声明私有 Python 依赖、编译头、CMake 扩展和通信需求。
+遇到未声明的文件或依赖时，检查[组件清单与能力](../sdk/README.md)及本组件的安装内容。
+合选不能替代缺失的声明。
 
 ```bash
 bash build.sh --component mega_gate,mega_mhc --jobs 24

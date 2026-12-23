@@ -46,5 +46,5 @@ endforeach()
 
 target_sources(hyper_multicore_torch PRIVATE ${UTILITY_OBJECTS})
 foreach(utility_arch IN LISTS HP_MULTICORE_NPU_ARCHS)
-    target_compile_definitions(hyper_multicore_torch PRIVATE "HMC_UTILITY_ARCH${utility_arch}=1")
+    target_compile_definitions(${HP_TORCH_TARGET} PRIVATE "HMC_UTILITY_ARCH${utility_arch}=1")
 endforeach()

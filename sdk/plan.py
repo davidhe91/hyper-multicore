@@ -105,7 +105,7 @@ def _modules(product):
         yield from _FEATURES[capability]
 
 
-def _inputs(root, name, manifest, product):
+def _sdk_inputs(root, product):
     """Supply public capabilities centrally. No fallback from local paths into SDK sources."""
     for path in _modules(product):
         if path == "tasks":
@@ -118,6 +118,11 @@ def _inputs(root, name, manifest, product):
     _copy(root, "ops/hmc_sdk/runtime", SDK / "include/hmc_sdk/runtime")
     _copy(root, "ops/hmc_sdk/local_tiles.h", SDK / "include/hmc_sdk/local_tiles.h")
     _copy(root, "scheduler/_core", SDK / "core")
+
+
+def _inputs(work, name, manifest):
+    """Freeze the component's own declaration before composing shared runtime files."""
+    root = work / "owners" / name
     sources = manifest["sources"]
     inputs = set(sources.get("python", []) + sources.get("torch", []))
     inputs.update(sources.get("include_dirs", ()))
@@ -130,6 +135,50 @@ def _inputs(root, name, manifest, product):
     inputs.update(sources.get("headers", ()))
     for path in sorted(inputs):
         _copy(root, path, _source(name, path))
+    _copy(root, "component.toml", OPERATORS / name / "component.toml")
+    component = load_component(root)
+    if component.name != name:
+        raise ValueError(f"Component name mismatch: {component.name} vs {name}")
+    return component
+
+
+def _claim_python(packages, component):
+    """An importable module or an initialized package has exactly one owner."""
+    for key in _deployment_files(component):
+        path = Path(key)
+        if path.suffix != ".py":
+            continue
+        if path.parent == Path(".") and path.stem in {
+                "runtime", "modules", "torch", "tasks", "shmem", "scheduler", "diagnostics", "ops", "experimental",
+                "__init__", "_automatic", "_collective", "_core_spec", "_device", "_loader",
+                "_native_manifest", "_wire"}:
+            raise ValueError(f"Reserved runtime path: {key}")
+        if key in {"torch/ops.py", "torch/_registration.py", "torch/_checks.py", "torch/__init__.py",
+                   "modules/module.py", "modules/_precision.py", "modules/__init__.py", "tasks/__init__.py"}:
+            raise ValueError(f"Reserved runtime path: {key}")
+        if path.parts[0] in {"shmem", "diagnostics", "runtime", "scheduler"}:
+            raise ValueError(f"Reserved runtime path: {key}")
+        module = path.parent if path.name == "__init__.py" else path.with_suffix("")
+        if module in packages:
+            raise ValueError(f"Duplicate Python module: {module}")
+        packages[module] = component.name
+    for module, owner in packages.items():
+        if any(packages.get(parent, owner) != owner for parent in module.parents):
+            raise ValueError(f"Conflicting Python package ownership: {module}")
+
+
+def _publish_inputs(work, component, product):
+    """Only deployment inputs and explicitly installed headers enter the shared tree."""
+    owner = work / "owners" / component.name
+    root = work / "component"
+    for key in _deployment_files(component):
+        _copy(root, key, _source(component.name, key))
+    for pattern in product.get("installed_headers", ()):
+        for header in (owner / "ops").glob(pattern):
+            key = header.relative_to(owner).as_posix()
+            _copy(root, key, _source(component.name, key))
+    _sdk_inputs(owner, product)
+    _sdk_inputs(root, product)
 
 
 def _claim(owners, names, component, kind):
@@ -205,10 +254,12 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
     registrations = {}
     variants = dict.fromkeys(("id", "torch_release", "pta_release", "torch_cxx11_abi", "torch_so", "shmem_so"),
                              "adapter")
-    extensions = {}
     resources = {}
     reserved = {"MegaKernelDiagnostics", "prepare_mega_kernel_diagnostics", "validate_mega_kernel_diagnostic_contract",
+                "runtime", "scheduler", "shmem", "tasks", "diagnostics", "modules", "torch", "ops", "experimental",
                 "EXPORTS", "__all__", "__getattr__", "import_module", "Any"}
+    components = []
+    packages = {}
     comm = set()
     for name in names:
         manifest = _declaration(name)
@@ -221,12 +272,10 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
         _claim(variants, product.get("variant_keys", ()), name, "adapter key")
         if not product["wrapper"].isidentifier():
             raise ValueError(f"Invalid wrapper for {name}")
-        if "torch_extension" in product:
-            extension = product["torch_extension"]
-            if extension in extensions:
-                raise ValueError(f"Duplicate Torch extension: {extension}")
-            extensions[extension] = name
-        _inputs(root, name, manifest, product)
+        component = _inputs(work, name, manifest)
+        components.append(component)
+        _claim_python(packages, component)
+        _publish_inputs(work, component, product)
         if "shmem" in requirements(manifest, targets):
             comm.add(name)
             _copy(root, "shmem/ccsrc", HERE / "shmem/ccsrc")
@@ -244,6 +293,16 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
                 raise ValueError(f"Duplicate public export: {item['public_name']}")
             exports[item["public_name"]] = (item["module"], item["symbol"])
         schemas.extend(product["schemas"])
+    _write_bindings(root, exports, schemas, bindings, checks)
+    _legacy_header(root, _bind_extensions(root, names))
+    return _snapshots(root, components, comm)
+
+
+def _write_bindings(root, exports, schemas, bindings, checks):
+    """Protect actual module names as well as the fixed SDK surface."""
+    modules = {path.stem for path in root.iterdir() if path.is_dir() or path.suffix == ".py"}
+    if modules.intersection(exports):
+        raise ValueError(f"Duplicate public export: {sorted(modules.intersection(exports))}")
     for filename, source, key, value in (
             ("__init__.py", "exports.py.in", "EXPORTS", exports),
             ("torch/_checks.py", "checks.py.in", "SCHEMAS", schemas)):
@@ -255,8 +314,6 @@ def _project(work, names, targets=tuple(ARCHITECTURES)):
             stream.write('    import runpy, pathlib\n')
             stream.write(f'    checks = pathlib.Path(__file__).with_name("{check}")\n')
             stream.write('    runpy.run_path(str(checks))["check_adapter"]()\n')
-    _legacy_header(root, _bind_extensions(root, names))
-    return _snapshots(root, names, comm)
 
 
 def _runtime_modules(root, communication, product):
@@ -284,25 +341,18 @@ def _deployment_files(component):
     return runtime
 
 
-def _owned_hashes(component):
-    """Exclude files contributed by siblings to the same staged include directory."""
-    native = OPERATORS / component.name / "native"
-    return {key: digest for key, digest in component.file_hashes
-            if not key.startswith("ops/") or (native / key[4:]).is_file()}
-
-
-def _snapshots(root, names, comm):
+def _snapshots(root, inputs_by_owner, comm):
     """Include build-only hooks in the fingerprint without shipping them to users."""
     components = []
-    for name in names:
-        shutil.copyfile(OPERATORS / name / "component.toml", root / "component.toml")
-        component = load_component(root)
-        if component.name != name:
-            raise ValueError(f"Component name mismatch: {component.name} vs {name}")
-        hashes = _owned_hashes(component)
+    for component in inputs_by_owner:
+        name = component.name
+        hashes = dict(component.file_hashes)
         runtime = _deployment_files(component)
+        owner = root.parent / "owners" / name
         for path in _runtime_modules(root, name in comm, _product(name)):
             key = path.relative_to(root).as_posix()
+            if key.startswith("tasks/") and not (owner / key).is_file():
+                continue
             runtime.add(key)
             hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         recipe = OPERATORS / name / "product.toml"
@@ -338,27 +388,22 @@ def _snapshots(root, names, comm):
         components.append(replace(component, runtime_files=tuple(sorted(runtime)),
                                   build_inputs=tuple(sorted(inputs)),
                                   file_hashes=tuple(sorted(hashes.items()))))
-    (root / "component.toml").unlink()
     return components
 
 
-def _host_inputs(plan):
+def _host_inputs(plan, component):
     """Classify host translation units and contribute the locked provider."""
 
-    host = [Path(name).relative_to("ops") for _, name in plan.host_sources]
+    host = [Path(name).relative_to("ops") for key, name in plan.host_sources if key == component.key]
     api = [path for path in host if path.parent.name == "op_api"]
-    products = list(map(_product, (component.name for component in plan.components)))
-    for product in products:
-        api.extend(map(Path, product.get("api_sources", ())))
+    product = _product(component.name)
+    api.extend(map(Path, product.get("api_sources", ())))
     headers = [path.with_suffix(".h") for path in api if path.name.startswith("aclnn_")]
     host_dirs = sorted({path.parent.parent for path in headers})
-    providers = []
-    extra = []
+    providers = list(map(Path, product.get("proto_dirs", ())))
+    extra = list(map(Path, product.get("tiling_dirs", ())))
     tiling = [p for p in host if p.name.endswith("_tiling.cpp")]
-    for item in products:
-        providers.extend(map(Path, item.get("proto_dirs", ())))
-        extra.extend(map(Path, item.get("tiling_dirs", ())))
-        tiling.extend(map(Path, item.get("tiling_sources", ())))
+    tiling.extend(map(Path, product.get("tiling_sources", ())))
     return {
         "HP_API_DIRS": [path / "op_api" for path in host_dirs],
         "HP_PROTO_DIRS": host_dirs + providers,
@@ -387,19 +432,32 @@ def _target_options(plan, lines):
                       "  set(HP_WITH_COMM " + ("ON" if comm else "OFF") + ")", "endif()"])
 
 
-def _torch_sources(plan, root, lines):
-    """Validate and append all contributions to the common Torch adapter."""
-    lines.append('set(HP_COMPONENT_DIR "${CMAKE_CURRENT_LIST_DIR}/component")')
-    extensions = [item["torch_extension"] for item in map(_product, (c.name for c in plan.components))
-                  if "torch_extension" in item]
-    for extension in extensions:
-        if (Path(extension).is_absolute() or ".." in Path(extension).parts
-                or not (root / extension).is_file() or not (root / extension).resolve().is_relative_to(root.resolve())):
+def _compile_inputs(plan, item, lines):
+    """Only a component's own snapshot can contribute compile paths or extensions."""
+    name = item.name
+    lines.append(f"list(APPEND HP_COMPONENTS {name})")
+    owner = "${CMAKE_CURRENT_LIST_DIR}/owners/" + name
+    unit = "${HP_MULTICORE_SOURCE_ROOT}/units/" + name
+    lines.append(f'set(HP_UNIT_{name} "{unit}")')
+    lines.append(f'set(HP_COMPONENT_DIR_{name} "{owner}")')
+    for key, paths in _host_inputs(plan, item).items():
+        values = " ".join(f'"{unit}/{_native_path(path)}"' for path in paths)
+        lines.append(f"set({key}_{name} {values})")
+        if key in {"OP_SCHEMA_SOURCES", "OP_TILING_SOURCES", "ACLNN_SOURCES", "HP_ACLNN_HEADERS"}:
+            lines.append(f"list(APPEND {key} ${{{key}_{name}}})")
+    torch = " ".join(f'"{owner}/{_native_path(Path(path))}"' for path in item.sources.torch)
+    lines.append(f"set(HP_TORCH_SOURCES_{name} {torch})")
+    extension = _product(name).get("torch_extension")
+    if extension is not None:
+        if extension not in dict(item.file_hashes) or not extension.startswith(("ops/", "torch/csrc/")):
             raise ValueError(f"Invalid Torch extension: {extension}")
-        lines.append('list(APPEND HP_TORCH_EXTENSIONS "${HP_COMPONENT_DIR}/' + extension + '")')
-    torch = ['"${HP_COMPONENT_DIR}/' + path + '"' for component in plan.components
-             for path in component.sources.torch]
-    lines.append("set(HP_TORCH_SOURCES " + " ".join(torch) + ")")
+        lines.append(f'set(HP_TORCH_EXTENSION_{name} "{owner}/{_native_path(Path(extension))}")')
+
+
+def _native_path(path):
+    if ".." in path.parts or path.is_absolute() or not re.fullmatch(r"[A-Za-z0-9_./+-]+", str(path)):
+        raise ValueError(f"Invalid native input path: {path}")
+    return path
 
 
 def _generate(plan, root):
@@ -413,20 +471,21 @@ def _generate(plan, root):
             lines.append(f"list(APPEND HP_INCLUDES_{item.name} {path})")
         for program in item.programs:
             lines.append(f"set(HP_OWNER_{program.host_entry} {item.name})")
-    for key, paths in _host_inputs(plan).items():
-        values = " ".join('"$' + '{HP_MULTICORE_SOURCE_ROOT}/' + str(path) + '"' for path in paths)
-        lines.append(f"set({key} {values})")
-    for program in (item for component in plan.components for item in component.programs):
-        source, = program.device_sources
-        kernel = Path(source).relative_to("ops")
-        if program.tasks:
-            header = root / "ops" / kernel.parent / f"{program.host_entry}_dispatch.h"
-            with header.open("x", encoding="utf-8") as output:
-                output.write(native_dispatch_header(program))
-        lines.append(f"set(HP_KERNEL_DIR_{program.host_entry} {kernel.parent})")
-        lines.append(f"set(HP_KERNEL_FILE_{program.host_entry} {kernel.name})")
-    _torch_sources(plan, root, lines)
+        _compile_inputs(plan, item, lines)
+        for program in item.programs:
+            _kernel_inputs(root.parent / "owners" / item.name, program, lines)
     (root.parent / "selected.cmake").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _kernel_inputs(root, program, lines):
+    source, = program.device_sources
+    kernel = Path(source).relative_to("ops")
+    if program.tasks:
+        header = root / "ops" / kernel.parent / f"{program.host_entry}_dispatch.h"
+        with header.open("x", encoding="utf-8") as output:
+            output.write(native_dispatch_header(program))
+    lines.append(f"set(HP_KERNEL_DIR_{program.host_entry} {kernel.parent})")
+    lines.append(f"set(HP_KERNEL_FILE_{program.host_entry} {kernel.name})")
 
 
 def main() -> None:

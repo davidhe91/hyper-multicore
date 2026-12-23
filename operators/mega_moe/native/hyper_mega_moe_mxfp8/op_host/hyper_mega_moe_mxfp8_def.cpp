@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-#include "common/mega_moe/op_host/mxfp8_schema.h"
+#include "../../common/mega_moe/op_host/mxfp8_schema.h"
 namespace ops {
 class HyperMegaMoeMxfp8 : public MegaMoeMxfp8Schema { public: using MegaMoeMxfp8Schema::MegaMoeMxfp8Schema; };
 OP_ADD(HyperMegaMoeMxfp8);

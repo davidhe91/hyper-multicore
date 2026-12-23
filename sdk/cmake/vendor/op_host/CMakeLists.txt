@@ -29,7 +29,17 @@ set(CANN_ARCH_LIBRARY
     ${CANN_PACKAGE_ARCH_ROOT}/lib64
 )
 
-include_directories(${HP_MULTICORE_SOURCE_ROOT})
+# CANN registers the schema union, but each translation unit has a private include path.
+foreach(owner IN LISTS HP_COMPONENTS)
+    set_property(SOURCE ${ACLNN_SOURCES_${owner}} APPEND PROPERTY INCLUDE_DIRECTORIES
+        "${HP_UNIT_${owner}}" ${HP_API_DIRS_${owner}})
+    set_property(SOURCE ${OP_SCHEMA_SOURCES_${owner}} APPEND PROPERTY INCLUDE_DIRECTORIES
+        "${HP_UNIT_${owner}}" ${HP_PROTO_DIRS_${owner}})
+    if(OP_TILING_SOURCES_${owner})
+        set_property(SOURCE ${OP_TILING_SOURCES_${owner}} APPEND PROPERTY INCLUDE_DIRECTORIES
+            "${HP_UNIT_${owner}}" ${HP_TILING_DIRS_${owner}})
+    endif()
+endforeach()
 
 function(hp_generate_op_definitions)
     set(ASCEND_COMPUTE_UNIT ${HP_MULTICORE_REGISTERED_SOCS})
@@ -41,7 +51,6 @@ function(hp_generate_op_definitions)
         COMPILE_OPTIONS
             -I${CANN_OP_COMMON_INCLUDE}
             -I${CANN_OP_HOST_INCLUDE}
-            -I${HP_MULTICORE_SOURCE_ROOT}
     )
 endfunction()
 hp_generate_op_definitions()
@@ -72,7 +81,6 @@ endforeach()
 npu_op_library(cust_opapi ACLNN ${ACLNN_SOURCES})
 target_compile_options(cust_opapi PRIVATE -fvisibility=hidden)
 target_include_directories(cust_opapi PRIVATE
-    ${HP_API_DIRS}
     ${CANN_OP_COMMON_INCLUDE}
     ${CANN_OP_HOST_INCLUDE}
     ${CANN_ACLNN_INCLUDE}
@@ -95,7 +103,6 @@ npu_op_library(cust_op_proto GRAPH
 )
 target_compile_options(cust_op_proto PRIVATE -fvisibility=hidden)
 target_include_directories(cust_op_proto PRIVATE
-    ${HP_PROTO_DIRS}
     ${CANN_OP_COMMON_INCLUDE}
     ${CANN_OP_HOST_INCLUDE}
 )
@@ -111,7 +118,6 @@ npu_op_library(cust_optiling TILING
 )
 target_compile_options(cust_optiling PRIVATE -fvisibility=hidden)
 target_include_directories(cust_optiling PRIVATE
-    ${HP_TILING_DIRS}
     ${CANN_OP_COMMON_INCLUDE}
     ${CANN_OP_HOST_INCLUDE}
 )

@@ -201,3 +201,28 @@ function(hp_detect_op_plugin_version torch_root torch_npu_root output_name)
     message(STATUS "HyperMulticore op-plugin version: ${symbol}")
     set(${output_name} "${symbol}" PARENT_SCOPE)
 endfunction()
+
+function(hp_apply_torch_extension owner extension)
+    # Directory properties can affect earlier targets as well as later ones.
+    set(scoped_properties COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES
+        LINK_OPTIONS LINK_DIRECTORIES LINK_LIBRARIES)
+    foreach(prop IN LISTS scoped_properties)
+        get_property(before_${prop} DIRECTORY PROPERTY ${prop})
+    endforeach()
+    include("${extension}")
+    foreach(prop IN LISTS scoped_properties)
+        get_property(after DIRECTORY PROPERTY ${prop})
+        if(NOT "${before_${prop}}" STREQUAL "${after}")
+            message(FATAL_ERROR
+                "${owner} changed directory-wide ${prop}. Use PRIVATE settings on ${HP_TORCH_TARGET}.")
+        endif()
+    endforeach()
+    # Earlier extension recipes used the final target for private compile settings.
+    foreach(prop COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES)
+        get_property(settings TARGET hyper_multicore_torch PROPERTY ${prop})
+        if(settings)
+            set_property(TARGET ${HP_TORCH_TARGET} APPEND PROPERTY ${prop} "${settings}")
+            set_property(TARGET hyper_multicore_torch PROPERTY ${prop} "")
+        endif()
+    endforeach()
+endfunction()

@@ -61,7 +61,8 @@ PY
 3. 需要单边通信时在组件或程序的 `requires` 加入 `"shmem"`。构建器提供对应架构的 SHMEM、通信头及 Python 绑定。
    设备端可包含 `shmem/data_plane/rma.h`。主机端从 `hyper_multicore` 导入 `shmem`，
    由模型在初始化进程组并选定设备后申请资源，按参与 rank 一致的顺序释放。
-   该依赖不启用专家专用的路由工具或副本功能。
+   使用 `protocol = "shmem"` 的程序必须由本程序或本组件声明 `shmem`，同包其他程序声明的依赖不能替代。
+  该依赖不启用专家专用的路由工具或副本功能。
 4. 修改源代码后在新的工作目录构建。检查 `build/native/logs/build-plan.json` 和生成 wheel 的 `build_info.json`。
    多架构应使用相同的 Host 契约。仅支持某个目标的 Device 入口在程序级声明 `targets`。
    组件级依赖覆盖全部目标，程序级依赖只进入该程序支持的目标。
@@ -103,6 +104,12 @@ mounts = [
 
 新建项目把绑定放进 `component.toml` 的 `[native]` 表。也可将整张表移到同目录的 `product.toml`，
 文件内不写表头。两者只能选一种，解析规则相同。`sources.python` 只列组件自有文件。
+逐个声明包装模块、公开导出的实现、校验脚本及其本地依赖，也可以声明包含它们的包目录。
+例如 `python/torch/measure.py` 中的 `from .helper import scale` 要同时声明
+`torch/measure.py` 和 `torch/helper.py`。只把文件放进工程目录不会让它进入运行包。
+合选组件可共享 `torch/` 等公共目录，但同一 Python 模块以及带 `__init__.py` 的组件包只能由一个组件提供。
+公开导出名不得占用 SDK 顶层模块名，例如 `runtime`、`scheduler`、`shmem`，也不得与部署的顶层包重名。
+
 SDK 根据能力声明提供对应的部署接口、编译输入和校验，未声明的可选能力不能通过私有导入补齐。
 
 | 声明位置 | 选项 | 用途 |
@@ -124,8 +131,14 @@ torch_extension = "ops/my_kernel/extension.cmake"
 required_sources = ["my_kernel/op_kernel/private.h"]
 ```
 
-- 将 CMake 扩展放入已声明的源目录。通过 `target_sources(hyper_multicore_torch PRIVATE ...)`
-  或 `target_compile_definitions` 为共享目标增加编译输入，禁止重复创建目标。
+- Host 和 Device 只使用本组件的原生源、挂载资源及已选公共头。CANN 统一生成注册信息时，Schema 文件以
+  相对自身的路径引用私有头。Torch 编译可使用本组件的 `torch/`、`ops/` 和它声明的 ACLNN 接口头。
+- 将 CMake 扩展放入本组件已声明的源目录。`HP_COMPONENT_DIR` 指向当前组件的编译输入。
+  用 `target_sources(${HP_TORCH_TARGET} PRIVATE ...)` 增加 C++ 源，用
+  `target_compile_definitions(${HP_TORCH_TARGET} PRIVATE ...)` 设置局部宏。
+  配置时会拒绝影响其他组件的目录级编译和链接设置，例如 `add_compile_definitions`。
+  相对路径中的 `..` 只能指向组件自身文件或声明的挂载资源。
+  预编译的外部对象可通过 `target_sources(hyper_multicore_torch PRIVATE ...)` 加入最终链接。
 - 构建脚本和 CMake 会在构建机上执行，只选可信组件。额外构建脚本进入指纹，部署 wheel 不携带这些脚本。
   组件短名、公开导出、Torch 包装符号、Schema、制品键和运行时资源路径必须唯一。
   新程序用下文的局部编号和 `bind_dispatch`，无需向 SDK 增加全局枚举。
@@ -362,11 +375,19 @@ validate_channel_owners([(2, 0, owner), (2, 1, owner)])
 | 首次使用 | 定义 `resource_root()` 指定通信组，`resource_signature(tensor)` 返回各 rank 一致的静态签名。一个 rank 输入非法时调用 `reject_execution_binding(error)` 参与同一轮校验 |
 | 创建与访问 | `execution_resources(tensor)` 按设备和类型绑定并复用资源。`bound_resources` 仅查询。实现 `create_execution_resources(tensor, *, shared, active_specifications)` 返回支持 `lifecycle_signature()`、`can_close()`、`close()` 的对象 |
 | 租约 | 实现 `runtime_owner(resources)`，无额外租约时返回 `None`。一份租约始终返回同一对象，独立租约使用不同对象。持有者实现 `detach_runtime()`，失败时保留可重试状态 |
+| 绑定回滚 | 工厂返回后，若任一 rank 获取 owner 失败或共享关系不一致，SDK 调用 `abort_execution_resources(resources)`。默认调用 `resources.close()`。工厂还申请了专属租约时，重写此方法归还未转交的引用，保留仍在共享的引用 |
 
-各 rank 必须使用一致的通信根、绑定顺序和租约共享关系。最后一次反向及异步读写完成后，各 rank 按相同顺序
+各 rank 必须使用一致的通信根、绑定顺序和租约共享关系。进程内有活动工作区、待回滚资源或待释放的租约时，
+不能切换通信根。全部清理后可在新根上重新绑定。默认根 `None` 与已初始化的 WORLD 等价。
+
+只有全部 rank 确认后，`bound_resources` 才返回新工作区，租约才转交 SDK。
+工厂在返回前失败时自行撤销本地申请。若工厂内部需要集合通信，应在进入集合调用前先协调本地失败。
+回滚失败时，保留模块并在参与 rank 上重试 `close()`，再创建新绑定。回滚实现必须支持重试。
+最后一次反向及异步读写完成后，各 rank 按相同顺序
 调用模块的 `close()`。资源清理需支持重试。先关闭工作区，再释放已无工作区使用的租约。
 同一持有者只释放一次。对端失败时已成功的 rank 仍需参加重试协商，不能自行重新绑定。
-垃圾回收仅撤销本地成员资格，孤儿工作区在后续集体绑定时协商复用或回收。设备 trap 后需重启进程。
+垃圾回收只撤销本地成员资格。下次集体绑定时先协商复用或回收孤儿工作区，再按交接结果释放空闲租约。
+复用同一持有者时保留一份租约。设备 trap 后需重启进程。
 
 ## 编排本地静态任务
 

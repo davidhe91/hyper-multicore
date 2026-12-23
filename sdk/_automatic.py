@@ -79,8 +79,13 @@ class _Cleanup:
         """Keep both the callback and communication available if release fails."""
         if self.callback is not None:
             self.callback()
-            self.callback = None
-            self.dependencies.clear()
+            self.clear()
+
+    def clear(self) -> None:
+        """Forget dependencies only after every owner on this root has retired."""
+        self.callback = None
+        self.root_group = None
+        self.dependencies.clear()
 
     def at_exit(self) -> None:
         """Best-effort cleanup before torch_npu closes its device runtime."""
@@ -131,7 +136,17 @@ def register(callback: Callable[[], None], root_group: Any) -> None:
         callback: Collective release operation; failures must preserve ownership.
         root_group: SHMEM Root dependency and lifecycle metadata group.
     """
+    if root_group is None:
+        root_group = dist.group.WORLD
+    if _CLEANUP.callback is not None and _CLEANUP.root_group is not root_group:
+        raise RuntimeError("Close active multicore resources before switching communication root")
     _CLEANUP.install()
     _CLEANUP.root_group = root_group
     _CLEANUP.callback = callback
     _CLEANUP.dependencies.update(group for group in (root_group, dist.group.WORLD) if group is not None)
+
+
+def unregister(callback: Callable[[], None]) -> None:
+    """End an idle generation without invoking the backend hook a second time."""
+    if _CLEANUP.callback == callback:
+        _CLEANUP.clear()

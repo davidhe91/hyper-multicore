@@ -345,6 +345,12 @@ class MegaMoeExperts(MulticoreModule):
         """Choose the private precision provider behind the common public contract."""
         return get_backend(self.precision)
 
+    def abort_execution_resources(self, resources: _MegaMoeExecutionResources) -> None:
+        """Release a rejected workspace without detaching a heap still used by other layers."""
+        resources.close()
+        if not resources.heap_manager.workspaces:
+            resources.heap_manager.detach_runtime()
+
     def runtime_owner(self, resources: _MegaMoeExecutionResources) -> RuntimeOwner:
         """All workspaces on the same heap share its one communication lease."""
         return resources.heap_manager

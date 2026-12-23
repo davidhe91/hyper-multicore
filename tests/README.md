@@ -52,7 +52,10 @@ python -m pip install --no-deps --no-build-isolation -e .
 
 CPU 单测不需要分配 NPU 卡；若环境中安装了 torch-npu，需先激活配套 CANN 以便加载 `libhccl.so` 等动态库。
 C++ runtime ABI reader 检查需要支持 C++17 的 G++。示例模型检查需要配套的 `examples/` 源码。
-构建源码检查单独执行，不要求安装态 UT 具备 native 源码、CMake 配置或仓库检查脚本。
+完整 wheel 随包提供 ABI 测试所需的头文件。单独选编的 MegaMoE 运行包不携带开发头。
+在该包上运行 `test_probability_abi.py` 时，仅为测试进程设置 `CPLUS_INCLUDE_PATH`，指向同次构建中
+包含 `runtime/runtime_config.hpp` 和 `common/mega_moe/transport.h` 的组件头文件根目录。
+模型运行和 NPU 用例无需此设置。构建源码检查单独执行。
 支持从仓库根目录或 `tests/` 启动，例如：
 
 ```bash
@@ -119,8 +122,8 @@ python -m pytest tests/ut/test_native_loading.py -q
 
 ### 构建系统定向回归
 
-在源码根目录单独执行 SDK 接口、依赖和原生组装测试。测试覆盖通信声明缺失时的单选及组合规划，
-以及 Host 与设备公开头文件的可见范围。通过 [SDK 隔离验收](../sdk/README.md#隔离验收)
+在源码根目录单独执行 SDK 接口、依赖和原生组装测试。测试覆盖单选、合选与反序合选，
+检查 Host、Torch、Device 私有头以及 Python 导入、构建扩展、通信协议和公开导出名的归属。通过 [SDK 隔离验收](../sdk/README.md#隔离验收)
 检查只读开发包的实际编译和独立安装。使用未安装开发 SDK 的环境，每次指定一个新工作目录。
 
 ```bash
@@ -128,7 +131,7 @@ python -m pytest -q sdk/tests
 bash sdk/tests/verify_native.sh ascend950 /tmp/hmc-gate-test operators/mega_gate
 ```
 
-已安装带通信和模块能力的完整包时，可在测试目录用两张已分配的设备检查独立租约的关闭顺序。
+已安装带通信和模块能力的完整包时，可在测试目录用两张已分配的设备检查单侧 owner 回调失败后的回滚、孤儿资源淘汰、独立租约和共享租约的关闭顺序。
 
 ```bash
 python -m pytest -sv tests/torch/shmem/test_binding.py::test_binding_independent_module_owners

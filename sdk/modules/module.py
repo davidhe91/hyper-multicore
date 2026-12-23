@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import itertools
 import weakref
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Protocol
@@ -79,6 +79,20 @@ class _ExecutionResourceGroup:
         self.lease_number = None
 
 
+@dataclass
+class _PendingBinding:
+    """Keep unpublished workspaces reachable until commit or collective rollback."""
+
+    group: _ExecutionResourceGroup
+    abort: Callable[[], None] | None = None
+
+    def close_workspace(self) -> None:
+        """Do not repeat a successful local rollback on peer failure."""
+        if self.abort is not None:
+            self.abort()
+            self.abort = None
+
+
 class _MulticoreResourceManager:
     """Track lazy resources while their owning modules are alive."""
 
@@ -90,14 +104,72 @@ class _MulticoreResourceManager:
         self._groups: dict[int, _ExecutionResourceGroup] = {}
         self._leases: dict[int, _Lease] = {}
         self.device_failed = False
+        self._pending: _PendingBinding | None = None
 
-    def bind(self, group: _ExecutionResourceGroup, binding: Any, owner: RuntimeOwner | None) -> None:
-        """Deduplicate only the same owner object, even when distinct owners compare equal."""
+    def bind(self, module: MulticoreModule, tensor: Any, binding: Any) -> None:
+        """Publish only after every rank has constructed and agreed on lease identity."""
+        group = module._resource_group  # pylint: disable=protected-access
+        pending = _PendingBinding(group)
+        self._pending = pending
+        number = next(self._next_binding_id)
+        lease = None
+        error = None
+        try:
+            resources = module.create_execution_resources(
+                tensor, shared=group.shared, active_specifications=self.active_specifications(group.scope_key))
+            if resources is None:
+                raise ValueError("create_execution_resources must return a workspace")
+            pending.abort = lambda: module.abort_execution_resources(resources)
+            owner = module.runtime_owner(resources)
+            if owner is not None:
+                lease = self._leases.get(id(owner))
+                if lease is None:
+                    lease = _Lease(owner, number)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            # A local hook failure must still participate in the binding vote.
+            if _automatic.unwinding_device_trap():
+                self.device_failed = True
+                raise
+            error = exc
+        lease_number = lease.number if lease is not None else None
+        self._agree_binding(lease_number, error)
+        if lease is not None:
+            self._leases[id(lease.owner)] = lease
         group.binding = binding
-        group.binding_id = next(self._next_binding_id)
-        if owner is not None:
-            lease = self._leases.setdefault(id(owner), _Lease(owner, group.binding_id))
-            group.lease_number = lease.number
+        group.binding_id = number
+        group.lease_number = lease_number
+        group.resources = resources
+        self._pending = None
+
+    def _agree_binding(self, lease_number, error):
+        """Converge factory failures and compare shared owners before publication."""
+        failure = _collective.failure_report(error) if error is not None else None
+        peers = _automatic.exchange((lease_number, failure))
+        failures = [item[1] for item in peers]
+        if any(failures) or any(item[0] != lease_number for item in peers):
+            self._rollback()
+            if error is not None:
+                raise error
+            if any(failures):
+                details = _collective.format_collective_failures(failures)
+                raise RuntimeError(f"Multicore resource construction failed on {details}")
+            raise RuntimeError("multicore Runtime lease sharing differs across ranks")
+
+    def needs_rollback(self, group: _ExecutionResourceGroup) -> bool:
+        """Return whether this unbound module still owns a rollback retry."""
+        return self._pending is not None and self._pending.group is group
+
+    def _rollback(self):
+        pending = self._pending
+        if pending is None:
+            return
+        _automatic.collective_call(pending.close_workspace, stage="multicore workspace rollback")
+        self._pending = None
+
+    def finish_binding(self) -> None:
+        """Wait for any same-heap handoff before retiring displaced owners."""
+        if self._pending is None and not self.device_failed:
+            self._release_idle_leases()
 
     def recycle(self, target: _ExecutionResourceGroup, binding: Any, signature: Any,
                 *, error: Exception | None = None) -> None:
@@ -212,6 +284,7 @@ class _MulticoreResourceManager:
         if self.device_failed or _automatic.unwinding_device_trap():
             self.device_failed = True
             return
+        self._rollback()
         groups = list(self._groups.values() if groups is None else groups)
         bound = self._bound_groups(groups)
         self._validate_collective_close(bound)
@@ -232,9 +305,14 @@ class _MulticoreResourceManager:
                 lease.closing = True
                 _automatic.collective_call(lease.release, stage="multicore Runtime release")
                 del self._leases[key]
+        if not live and not self._leases:
+            self._next_binding_id = itertools.count()
+            _automatic.unregister(self.close_groups)
 
     def require_bindable(self) -> None:
         """Do not reattach a lease whose collective retirement is still pending."""
+        if self._pending is not None:
+            raise RuntimeError("Finish pending multicore binding rollback before binding new resources")
         if any(lease.closing for lease in self._leases.values()):
             raise RuntimeError("Finish pending Runtime release before binding new resources")
 
@@ -424,7 +502,10 @@ class MulticoreModule(torch.nn.Module):
         """Join the existing first-use exchange even without a valid input tensor."""
         _RESOURCE_MANAGER.require_bindable()
         _automatic.register(_RESOURCE_MANAGER.close_groups, self.resource_root())
-        _RESOURCE_MANAGER.recycle(self._resource_group, None, None, error=error)
+        try:
+            _RESOURCE_MANAGER.recycle(self._resource_group, None, None, error=error)
+        finally:
+            _RESOURCE_MANAGER.finish_binding()
 
     def execution_resources(self, tensor: Any) -> Any:
         """Create or return resources bound to ``tensor`` device and dtype."""
@@ -440,15 +521,12 @@ class MulticoreModule(torch.nn.Module):
             _RESOURCE_MANAGER.require_bindable()
             group.module_type = type(self)
             _automatic.register(_RESOURCE_MANAGER.close_groups, self.resource_root())
-            _RESOURCE_MANAGER.recycle(group, binding, self.resource_signature(tensor))
-        if group.resources is None:
-            active_specs = _RESOURCE_MANAGER.active_specifications(group.scope_key)
-            group.resources = self.create_execution_resources(
-                tensor,
-                shared=group.shared,
-                active_specifications=active_specs,
-            )
-            _RESOURCE_MANAGER.bind(group, binding, self.runtime_owner(group.resources))
+            try:
+                _RESOURCE_MANAGER.recycle(group, binding, self.resource_signature(tensor))
+                if group.resources is None:
+                    _RESOURCE_MANAGER.bind(self, tensor, binding)
+            finally:
+                _RESOURCE_MANAGER.finish_binding()
         elif binding != group.binding:
             raise ValueError(
                 "multicore resources are bound to the first input device/dtype "
@@ -462,6 +540,14 @@ class MulticoreModule(torch.nn.Module):
     def resource_signature(self, tensor: Any) -> Any:
         """Identify a collective first binding without rank-local device indices."""
         return type(self).__module__, type(self).__qualname__, str(tensor.dtype)
+
+    def abort_execution_resources(self, resources: Any) -> None:
+        """Undo a completed factory on a rejected first binding, before lease transfer.
+
+        Override when the factory also acquires a private Runtime reference. The
+        default closes the workspace and leaves caller-owned leases untouched.
+        """
+        resources.close()
 
     def runtime_owner(self, resources: Any) -> RuntimeOwner | None:
         """Return the stable owner of one lease, or None for resources needing no final release."""
@@ -499,6 +585,8 @@ class MulticoreModule(torch.nn.Module):
         if self._resource_closed:
             return
         group = self._resource_group
+        if _RESOURCE_MANAGER.needs_rollback(group):
+            _RESOURCE_MANAGER.close_groups(())
         if group.resources is not None and group.members == {self._resource_member_token}:
             _RESOURCE_MANAGER.close_groups((group,))
         elif group.closed:

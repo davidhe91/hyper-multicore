@@ -260,6 +260,98 @@ class TestLifecycle(unittest.TestCase):
             b.close()
             second.detach_runtime.assert_called_once_with()
 
+    def test_binding_hook_failure_is_atomic(self):
+        """An exception after allocation cannot poison an existing group or leak the new workspace."""
+        healthy, _ = self._bind()
+        candidate = module_api.MulticoreModule(
+            resource_specification="new", resource_compatibility_key="new", resource_scope_key="new")
+        workspace = Mock()
+        tensor = SimpleNamespace(device="cpu", dtype="float32")
+        with (patch.object(candidate, "create_execution_resources", return_value=workspace),
+              patch.object(candidate, "runtime_owner", side_effect=ValueError("lookup failed")),
+              self.assertRaisesRegex(ValueError, "lookup failed")):
+            candidate.execution_resources(tensor)
+        self.assertIsNone(candidate.bound_resources)
+        workspace.close.assert_called_once_with()
+        healthy.close()
+        self.manager.close_groups()
+        self.assertFalse(self.manager._groups)
+
+    def test_remote_binding_failure_and_rollback_retry(self):
+        """Do not release a live heap or repeat a successful rollback on a failed peer vote."""
+        for shared in (True, False):
+            current = Mock()
+            healthy, _ = self._bind(current)
+            owner = current if shared else Mock()
+            candidate = module_api.MulticoreModule(
+                resource_specification="new", resource_compatibility_key="new", resource_scope_key="new")
+            workspace = Mock()
+            tensor = SimpleNamespace(device="cpu", dtype="float32")
+
+            def vote(value: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+                """Reject construction on the simulated peer after the initial agreement."""
+                if len(value) == 2:
+                    return [value, (None, ("ValueError", "peer owner failed"))]
+                return [value, value]
+
+            with (patch.object(candidate, "create_execution_resources", return_value=workspace),
+                  patch.object(candidate, "runtime_owner", return_value=owner),
+                  patch.object(_automatic, "exchange", side_effect=vote),
+                  patch.object(_collective, "exchange", return_value=[None, ("RuntimeError", "peer rollback")]),
+                  self.assertRaisesRegex(RuntimeError, "peer rollback")):
+                candidate.execution_resources(tensor)
+            self.assertIsNone(candidate.bound_resources)
+            with self.assertRaisesRegex(RuntimeError, "pending multicore binding rollback"):
+                self._bind()
+            candidate.close()
+            workspace.close.assert_called_once_with()
+            current.detach_runtime.assert_not_called()
+            healthy.close()
+            current.detach_runtime.assert_called_once_with()
+            if not shared:
+                owner.detach_runtime.assert_not_called()
+
+    def test_orphan_retirement_preserves_same_owner_handoff(self):
+        """Repeated scope changes retain exactly the lease of the last workspace."""
+        owners = [Mock() for _ in range(4)]
+        for index, owner in enumerate(owners):
+            member, _ = self._bind(owner, str(index))
+            self.assertEqual(len(self.manager._leases), 1)
+            del member
+        last, _ = self._bind(owners[-1], "replacement")
+        for owner in owners[:-1]:
+            owner.detach_runtime.assert_called_once_with()
+        owners[-1].detach_runtime.assert_not_called()
+        last.close()
+        owners[-1].detach_runtime.assert_called_once_with()
+
+    def test_root_switch_requires_complete_retirement(self):
+        """A rejected root must not redirect metadata or release even after a failed detach."""
+        first, second = object(), object()
+        cleanup = _automatic._Cleanup()
+        cleanup.installed = True
+        owner = Mock()
+        owner.detach_runtime.side_effect = [ValueError("busy"), None]
+        with (patch.object(_automatic, "_CLEANUP", cleanup),
+              patch.object(_automatic, "register", self.register),
+              patch.object(module_api.MulticoreModule, "resource_root", return_value=first) as root):
+            member, _ = self._bind(owner)
+            root.return_value = second
+            with self.assertRaisesRegex(RuntimeError, "communication root"):
+                self._bind()
+            self.assertIs(cleanup.root_group, first)
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                member.close()
+            with self.assertRaisesRegex(RuntimeError, "pending Runtime"):
+                self._bind()
+            self.assertIs(cleanup.root_group, first)
+            member.close()
+            replacement, _ = self._bind()
+            self.assertIs(cleanup.root_group, second)
+            self.assertNotIn(first, cleanup.dependencies)
+            replacement.close()
+            self.assertIsNone(cleanup.callback)
+
     def test_partial_release_retry(self):
         """Automatic cleanup resumes at the failed owner and blocks new bindings."""
         owners = [Mock() for _ in range(3)]
@@ -324,7 +416,7 @@ class TestLifecycle(unittest.TestCase):
         replacement, _ = self._bind()
         resources.close.assert_called_once_with()
         release = owner.detach_runtime
-        release.assert_not_called()
+        release.assert_called_once_with()
         replacement.close()
         release.assert_called_once_with()
 

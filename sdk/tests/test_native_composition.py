@@ -123,7 +123,7 @@ def test_two_independent_extensions(tmp_path):
     plan = _resolve(tmp_path, projects, ["arch35"])
     assert {c["namespace"] for c in plan["components"]} == {"example.first", "example.second"}
     cmake = (tmp_path / "output/selected.cmake").read_text()
-    assert cmake.count("list(APPEND HP_TORCH_EXTENSIONS ") == 2
+    assert cmake.count("set(HP_TORCH_EXTENSION_") == 2
 
 
 @pytest.mark.parametrize(("failure", "field", "value"), [
@@ -203,7 +203,7 @@ def test_peer_training_closure(tmp_path):
     assert component["sources"]["python"] == ["torch/peer_linear.py"]
     assert "ops/runtime/core/mm_tile.h" in dict(component["file_hashes"])
     root = tmp_path / "output/component"
-    header = (root / "ops/sdk_peer_linear/op_kernel/SdkPeerLinear_dispatch.h").read_text()
+    header = (tmp_path / "output/owners/peer_linear/ops/sdk_peer_linear/op_kernel/SdkPeerLinear_dispatch.h").read_text()
     index = (root / "runtime.py").read_text()
     for task in component["programs"][0]["tasks"]:
         assert f'case {task["local_id"]}u:' in header
@@ -364,3 +364,127 @@ def test_unselected_client_does_not_invalidate_plan(tmp_path):
                    env={**os.environ, "PYTHONPATH": str(checkout / "sdk/src")}, check=True)
     after = json.loads((dest / "plan.json").read_text())
     assert before["fingerprint"] == after["fingerprint"]
+
+
+@pytest.mark.parametrize("order", [("first",), ("first", "second"), ("second", "first")])
+def test_private_compilation_inputs(tmp_path, order):
+    """The public compile roots never supply a sibling's private files or CMake extension."""
+    clients = {name: _project(tmp_path / name, name) for name in order}
+    projects = list(clients.values())
+    if "second" in clients:
+        other = clients["second"] / "native/sdk_second"
+        (other / "private.cmake").write_text("# owned by second\n")
+        (other / "op_host/only_b.h").write_text("#define PRIVATE_VALUE 42\n")
+    work = tmp_path / "plan"
+    _resolve(work, projects, ["arch35"])
+    code = """from pathlib import Path
+from _hyper_multicore_bootstrap import load_module
+load_module('assemble_multicore_source').assemble(Path('output'), Path('assembly'), 'arch35', Path('cache'))
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=work, check=True,
+                   env={**os.environ, "PYTHONPATH": str(work / "checkout/sdk/_build")})
+    for name in order:
+        host = work / "assembly/source/units" / name
+        torch = work / "output/owners" / name / "ops"
+        for include in (host, torch):
+            result = subprocess.run(["c++", "-x", "c++", "-fsyntax-only", "-I", str(include), "-"],
+                                    input='#include "sdk_second/op_host/only_b.h"\nstatic_assert(PRIVATE_VALUE == 42);',
+                                    text=True, capture_output=True, check=False)
+            assert (result.returncode == 0) == (name == "second"), result.stderr
+    with (clients["first"] / "product.toml").open("a") as stream:
+        stream.write('torch_extension = "ops/sdk_second/private.cmake"\n')
+    _resolve(tmp_path / "bad", projects, ["arch35"], failure="Invalid Torch extension")
+
+
+@pytest.mark.parametrize("order", [("first",), ("first", "second"), ("second", "first")])
+@pytest.mark.parametrize("statement", ["from .private_helper import origin", "from . import private_helper"])
+def test_missing_local_python_file(tmp_path, order, statement):
+    """An unlisted Python dependency cannot silently resolve to a packaged sibling."""
+    clients = {name: _project(tmp_path / name, name) for name in order}
+    for name, project in clients.items():
+        (project / "python/torch/private_helper.py").write_text(f'origin = "{name}"\n')
+        if name == "second":
+            manifest = project / "component.toml"
+            manifest.write_text(manifest.read_text().replace('python = [', 'python = ["torch/private_helper.py", '))
+    (clients["first"] / "python/torch/first.py").write_text(statement + "\n")
+    _resolve(tmp_path / "plan", list(clients.values()), ["arch35"], failure="Undeclared or private dependency")
+
+
+@pytest.mark.parametrize("name", ["runtime", "modules", "torch", "scheduler", "shmem", "diagnostics", "tasks"])
+def test_reserved_modules_are_not_callable_exports(tmp_path, name):
+    """Lazy imports must not change the meaning of a public name."""
+    project = _project(tmp_path / "client", "first")
+    path = project / "component.toml"
+    path.write_text(path.read_text().replace('public_name="first"', f'public_name="{name}"'))
+    _resolve(tmp_path, [project], ["arch35"], failure="Duplicate public export")
+
+
+@pytest.mark.parametrize("field", ["export", "wrapper", "adapter_check"])
+def test_binding_ownership(tmp_path, field):
+    """Entry points must be shipped by the declaring component."""
+    first, second = [_project(tmp_path / key, key) for key in ("first", "second")]
+    manifest = first / "component.toml"
+    recipe = first / "product.toml"
+    if field == "export":
+        manifest.write_text(manifest.read_text().replace('module="torch.first"', 'module="torch.second"'))
+    elif field == "wrapper":
+        recipe.write_text(recipe.read_text().replace('wrapper = "first"', 'wrapper = "second"'))
+    else:
+        recipe.write_text(recipe.read_text() + 'adapter_check = "torch/second.py"\n')
+    _resolve(tmp_path, [first, second], ["arch35"],
+             failure="Invalid adapter_check" if field == "adapter_check" else "Undeclared Python entry")
+
+
+def test_program_cannot_borrow_communication(tmp_path):
+    """A sibling's provider cannot satisfy a known protocol, and custom protocols stay extensible."""
+    project = _project(tmp_path / "client", "first")
+    path = project / "component.toml"
+    original = path.read_text()
+    path.write_text(original.replace('protocol = "local"', 'protocol = "shmem"'))
+    peer = Path(__file__).parents[1] / "examples/peer_linear"
+    for index, projects in enumerate(([project], [peer, project], [project, peer])):
+        _resolve(tmp_path / str(index), projects, ["arch35"], ["shmem"], failure="requires provider shmem")
+    path.write_text(original.replace('protocol = "local"', 'protocol = "external"'))
+    plan = _resolve(tmp_path / "other", [project], ["arch22", "arch35"])
+    assert not any(target["providers"] for target in plan["targets"])
+
+
+@pytest.mark.parametrize("setting", [
+    "add_compile_definitions(OTHER=1)", "include_directories(private)", "add_compile_options(-Werror)",
+])
+def test_reject_directory_wide_torch_settings(tmp_path, setting):
+    """Changing the entire directory would also reconfigure other owners' compile commands."""
+    rules = Path(__file__).parents[1] / "cmake/torch_compat.cmake"
+    (tmp_path / "extension.cmake").write_text(setting + "\n")
+    (tmp_path / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.18)
+project(extension_check NONE)
+include("{rules.as_posix()}")
+set(HP_TORCH_TARGET hp_torch_first)
+hp_apply_torch_extension(first "${{CMAKE_CURRENT_SOURCE_DIR}}/extension.cmake")
+""")
+    run = subprocess.run(["cmake", "-S", str(tmp_path), "-B", str(tmp_path / "build")],
+                         check=False, text=True, capture_output=True)
+    assert run.returncode != 0 and "first changed directory-wide" in run.stderr, run.stderr
+
+
+@pytest.mark.parametrize("order", [("first",), ("first", "second"), ("second", "first")])
+def test_missing_relative_header_cannot_fall_through_to_sibling(tmp_path, order):
+    """The compiler retries missing quoted includes with each -I prefix, including parent paths."""
+    clients = {name: _project(tmp_path / name, name) for name in order}
+    source = next((clients["first"] / "native/sdk_first/op_host").glob("*_tiling.cpp"))
+    with source.open("a") as stream:
+        stream.write('#include "../second/sdk_second/op_host/only_b.h"\n')
+    if "second" in clients:
+        (clients["second"] / "native/sdk_second/op_host/only_b.h").touch()
+    _resolve(tmp_path / "bad", list(clients.values()), ["arch35"], failure="Include escapes component")
+
+
+@pytest.mark.parametrize("name", ["torch", "modules", "tasks", "scheduler", "shmem", "diagnostics"])
+def test_python_file_cannot_shadow_runtime_package(tmp_path, name):
+    """Reject root-level module files even when their matching optional package is absent."""
+    project = _project(tmp_path / "first", "first")
+    manifest = project / "component.toml"
+    (project / f"python/{name}.py").touch()
+    manifest.write_text(manifest.read_text().replace('python = [', f'python = ["{name}.py", '))
+    _resolve(tmp_path, [project], ["arch35"], failure="Reserved runtime path")

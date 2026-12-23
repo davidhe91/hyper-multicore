@@ -284,12 +284,62 @@ class _Client(MulticoreModule):
         return self.owner
 
 
+class _RejectedClient(_Client):
+    """Reject a client-owned reference on one rank before handoff."""
+
+    def __init__(self) -> None:
+        """Own one lease until a binding commits."""
+        super().__init__("rejected", _LeaseOwner())
+
+    def runtime_owner(self, resources: _Workspace) -> _LeaseOwner:
+        """Inject an error after successful symmetric allocation."""
+        if dist.get_rank() == 1:
+            raise ValueError("injected owner lookup failure")
+        return super().runtime_owner(resources)
+
+    def abort_execution_resources(self, resources: _Workspace) -> None:
+        """The lease has not transferred on either rank."""
+        super().abort_execution_resources(resources)
+        self.owner.detach_runtime()
+
+
+def _verify_binding_rollback(tensor: torch.Tensor) -> None:
+    """An uncommitted client cannot corrupt a live lease on either rank."""
+    healthy = _Client("healthy", _LeaseOwner())
+    healthy.execution_resources(tensor)
+    candidate = _RejectedClient()
+    with pytest.raises((RuntimeError, ValueError), match="injected owner lookup failure"):
+        candidate.execution_resources(tensor)
+    assert candidate.bound_resources is None
+    candidate.close()
+    state = shmem.debug_state()
+    assert state["reference_count"] == 1 and len(state["active_allocations"]) == 1, state
+    healthy.close()
+    assert shmem.debug_state()["state"] == "Uninitialized"
+    print(f"rank={dist.get_rank()} rejected owner rolled back", flush=True)
+
+
+def _verify_orphan_retirement(tensor: torch.Tensor) -> None:
+    """Replace independent workspaces repeatedly without growing the lease count."""
+    for index in range(4):
+        client = _Client(f"scope-{index}", _LeaseOwner())
+        client.execution_resources(tensor)
+        assert shmem.debug_state()["reference_count"] == 1
+        if index < 3:
+            del client
+    client.close()
+    assert shmem.debug_state()["state"] == "Uninitialized"
+    print(f"rank={dist.get_rank()} orphan leases retired", flush=True)
+
+
 def test_binding_independent_module_owners() -> None:
     """Check both close orders, including repeated close of an already retired member."""
     torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
     dist.init_process_group(backend="hccl")
     try:
         tensor = torch.empty(1, device="npu")
+        _verify_binding_rollback(tensor)
+        _verify_orphan_retirement(tensor)
         for reverse in (False, True):
             first, second = _LeaseOwner(), _LeaseOwner()
             clients = [_Client("a", first), _Client("b", second), _Client("c", first)]

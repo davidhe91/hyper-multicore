@@ -56,7 +56,9 @@ def test_user_component_closure(tmp_path, comm):
         assert (filename in hashes) is comm
     assert not any("mega_moe" in name for name in hashes)
     for name, digest in hashes.items():
-        assert hashlib.sha256((tmp_path / "out/component" / name).read_bytes()).hexdigest() == digest
+        private = name.startswith(("ops/", "torch/csrc/"))
+        root = tmp_path / "out" / ("owners/vector_double" if private else "component")
+        assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
 
 
 def test_native_headers_and_recipe_change_identity(tmp_path):
