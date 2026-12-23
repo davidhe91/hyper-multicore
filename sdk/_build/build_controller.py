@@ -123,7 +123,7 @@ def _export_shared_asset(export, asset, destination, candidates):
 
 
 def _hook_context(owner, python, args, run, common, sdks, env, *, export=None, variant=None,
-                  standard=None, output=None, host_arch=None):
+                  standard=None, host_arch=None):
     """Keep private workspace conventions and compiler environments inside the SDK."""
     api = load_module("context")
     workspace = common.parent / "extensions" / owner
@@ -139,8 +139,9 @@ def _hook_context(owner, python, args, run, common, sdks, env, *, export=None, v
         root = Path(selected["SHMEM_SOURCE_DIR"])
         includes = tuple(root / path for path in ("include", "include/device", "src", "src/device"))
         libraries = ("hyper_multicore_shmem", "hyper_multicore_shmem_utils")
+        adapter = workspace / "adapters" / variant / backend if variant else None
         targets.append(api.CommunicationTarget(backend, int(sdk["npu_arch"]), includes, root / "lib",
-                                               libraries, common / sdk["shmem_root"], output))
+                                               libraries, workspace / "device" / backend, adapter))
 
     def _run_python(arguments, *, label, target=None):
         selected = environments[target.backend] if target else env
@@ -166,9 +167,44 @@ def _hook_context(owner, python, args, run, common, sdks, env, *, export=None, v
         else:
             export(asset, destination, arch=backend or candidates[0])
 
-    return api.NativeBuildContext(tuple(args.soc_list.split(",")), workspace, tuple(targets), common / "host",
+    return api.NativeBuildContext(tuple(args.soc_list.split(",")), workspace, tuple(targets), workspace / "host",
                                   _run_python, _check_library, MANIFEST.ArtifactLayout,
                                   _export_headers if export else None, variant, standard)
+
+
+def _publish_outputs(owner: str, source: Path, destination: Path) -> None:
+    """Publish only additive contributions, retaining the private tree for later hooks."""
+    if source.is_symlink() or destination.is_symlink():
+        raise ValueError(f"Invalid output root for {owner}: {source} -> {destination}")
+    for path in sorted(source.rglob("*")):
+        target = destination / path.relative_to(source)
+        if path.is_symlink() or target.is_symlink():
+            raise ValueError(f"Invalid output link for {owner}: {target}")
+        if path.is_dir() and target.is_dir():
+            continue
+        if target.exists():
+            raise ValueError(f"Conflicting build output for {owner}: {target}")
+        if path.is_dir():
+            target.mkdir(parents=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+
+
+def torch_definitions(python: Path, args: argparse.Namespace, run: BuildContext, common: Path,
+                      sdks: dict[str, dict], env: dict[str, str]) -> list[str]:
+    """Pass each hook's CMake values through an owner-qualified cache namespace."""
+    flags = []
+    for owner, callback in getattr(args, "product", FULL).hooks("torch_definitions"):
+        keys = set()
+        for option in callback(_hook_context(owner, python, args, run, common, sdks, env)):
+            match = re.fullmatch(r"-D([A-Za-z_]\w*)(?::(BOOL|STRING|PATH|FILEPATH))?=(.*)", option)
+            if (not match or match[1] in keys or match[1].startswith(("hmc_", "before_"))
+                    or match[1] in {"HP_TORCH_TARGET", "HP_COMPONENT_DIR", "owner", "extension", "scoped_properties"}):
+                raise ValueError(f"Invalid or duplicate Torch definition for {owner}: {option}")
+            keys.add(match[1])
+            flags.append(f"-DHMC.{owner}.{option[2:]}")
+    return flags
 
 
 def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, dict],
@@ -186,8 +222,7 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
     env = adapter_environment(python, isolated=run.isolated)
     definitions = [f"-DHP_MULTICORE_VENDOR_ROOT={common / 'lib/vendors/hyper_multicore_nn'}"]
     product = getattr(args, "product", FULL)
-    for owner, definitions_for in product.hooks("torch_definitions"):
-        definitions.extend(definitions_for(_hook_context(owner, python, args, run, common, sdks, env)))
+    definitions.extend(torch_definitions(python, args, run, common, sdks, env))
     definitions.append(f"-DHP_SELECTED_SOURCES={common.parent / 'selected.cmake'}")
     compile_adapter(python, directory / "torch", payload, "torch", definitions, args, run, env, identifier)
     validate_elf(payload / "libhyper_multicore_torch.so", identity["host_arch"], run.commands, env)
@@ -203,7 +238,7 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
         for owner, adapter in product.hooks("adapter"):
             standard = (directory / "torch/torch_cxx_standard.txt").read_text().strip()
             context = _hook_context(owner, python, args, run, common, {backend: sdk}, env, variant=identifier,
-                                    standard=standard, output=output, host_arch=identity["host_arch"])
+                                    standard=standard, host_arch=identity["host_arch"])
             if not context.targets:
                 continue
             with run.commands.scope(owner):
@@ -211,6 +246,7 @@ def build_framework(python: Path, identity: dict, common: Path, sdks: dict[str, 
             if ((paths.keys() | identity.keys()) & additions.keys()
                     or not additions.keys() <= set(Product((owner,)).variant_keys)):
                 raise ValueError("Duplicate or undeclared adapter artifact")
+            _publish_outputs(owner, context.targets[0].adapter_output, output)
             paths.update(additions)
         with run.commands.scope("Load"):
             load_backend(python, payload, common, sdk, backend, run, selected_env, identifier)
@@ -485,7 +521,10 @@ def build_common(args: argparse.Namespace, run: BuildContext, python: Path,
         validate_elf(tiler, platform.machine(), run.commands, env)
     export = partial(selected.assembly.export_headers, pins, NATIVE / "deps")
     for owner, artifacts in product.hooks("common_artifacts"):
-        artifacts(_hook_context(owner, python, args, run, common, sdks, env, export=export))
+        context = _hook_context(owner, python, args, run, common, sdks, env, export=export)
+        artifacts(context)
+        for target in context.targets:
+            _publish_outputs(owner, target.device_output, common / sdks[target.backend]["shmem_root"])
     if product != FULL or not args.native_only:
         selected.stage_python(plan, directory, common, full=product == FULL)
     else:
@@ -523,7 +562,9 @@ def build_shared_host(python: Path, host_arch: str, args: argparse.Namespace, ru
     """Build each selected host contribution once per wheel."""
     for owner, callback in getattr(args, "product", FULL).hooks("shared_host"):
         env = adapter_environment(python, isolated=run.isolated)
-        callback(_hook_context(owner, python, args, run, common, {}, env, host_arch=host_arch))
+        context = _hook_context(owner, python, args, run, common, {}, env, host_arch=host_arch)
+        callback(context)
+        _publish_outputs(owner, context.host_output, common / "host")
 
 
 def compiler_budgets(count: int, jobs: int) -> list[int]:

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import itertools
+import pickle
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -85,6 +86,7 @@ class _PendingBinding:
 
     group: _ExecutionResourceGroup
     abort: Callable[[], None] | None = None
+    orphan: _ExecutionResourceGroup | None = None
 
     def close_workspace(self) -> None:
         """Do not repeat a successful local rollback on peer failure."""
@@ -148,6 +150,7 @@ class _MulticoreResourceManager:
         failures = [item[1] for item in peers]
         if any(failures) or any(item[0] != lease_number for item in peers):
             self._rollback()
+            self._pending = None
             if error is not None:
                 raise error
             if any(failures):
@@ -163,45 +166,80 @@ class _MulticoreResourceManager:
         pending = self._pending
         if pending is None:
             return
-        _automatic.collective_call(pending.close_workspace, stage="multicore workspace rollback")
-        self._pending = None
+        if pending.orphan is not None:
+            self._close_group_collectively(pending.orphan)
+            pending.orphan = None
+        else:
+            _automatic.collective_call(pending.close_workspace, stage="multicore workspace rollback")
 
-    def finish_binding(self) -> None:
-        """Wait for any same-heap handoff before retiring displaced owners."""
+    def finish_binding(self, target: _ExecutionResourceGroup) -> None:
+        """Retain the initiating module's retry path until displaced leases retire."""
         if self._pending is None and not self.device_failed:
+            self._pending = _PendingBinding(target)
             self._release_idle_leases()
+            self._pending = None
 
-    def recycle(self, target: _ExecutionResourceGroup, binding: Any, signature: Any,
-                *, error: Exception | None = None) -> None:
-        """Reconcile orphan slots on first binding, never on a local GC decision.
-
-        Args:
-            target: New owner requesting resources.
-            binding: Local device and dtype binding.
-            signature: Rank-independent configuration to compare across peers.
-            error: Local validation failure to include in the first binding vote.
-        """
-        bound = self._bound_groups(self._groups.values())
-        manifest = tuple((group.binding_id, group.lease_number, group.resources.lifecycle_signature())
-                         for group in bound)
-        states = []
-        for group in bound:
-            idle = not group.members and not group.closing and group.resources.can_close()
-            compatible = (
-                (group.compatibility_key, group.binding, group.scope_key, group.shared, group.module_type)
-                == (target.compatibility_key, binding, target.scope_key, target.shared, target.module_type)
-            )
-            states.append((idle, compatible))
+    def _metadata_vote(self, stage: str, prepare: Callable[[], tuple]) -> list:
+        """Send local preparation failures in the same exchange as successful metadata."""
+        error = None
+        try:
+            data = prepare()
+            # all_gather_object serializes locally before the first collective.
+            if dist.is_initialized():
+                pickle.dumps(data)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            if _automatic.unwinding_device_trap():
+                self.device_failed = True
+                raise
+            error = exc
+            data = ()
         failure = _collective.failure_report(error) if error is not None else None
-        peers = self._exchange((manifest, signature, states, failure))
+        peers = self._exchange((*data, failure))
         if error is not None:
             raise error
-        failures = [peer[3] for peer in peers]
+        failures = [peer[-1] for peer in peers]
         if any(failures):
             details = _collective.format_collective_failures(failures)
-            raise ValueError(f"Multicore resource binding rejected by {details}")
-        if any(peer[:2] != (manifest, signature) for peer in peers):
+            raise ValueError(f"Multicore resource {stage} rejected by {details}")
+        return peers
+
+    @staticmethod
+    def _manifest(bound):
+        """Identify workspaces and their shared owners in collective order."""
+        return tuple((group.binding_id, group.lease_number, group.resources.lifecycle_signature())
+                     for group in bound)
+
+    def recycle(self, module: MulticoreModule, tensor: Any, *, error: Exception | None = None) -> Any:
+        """Reconcile orphan slots on first binding, never on a local GC decision."""
+        target = module._resource_group  # pylint: disable=protected-access
+        bound = self._bound_groups(self._groups.values())
+        binding = None
+
+        def prepare() -> tuple:
+            """Include tensor validation and every local callback in the first vote."""
+            nonlocal binding
+            if error is not None:
+                raise error
+            binding = module._execution_binding(tensor)  # pylint: disable=protected-access
+            signature = module.resource_signature(tensor)
+            states = []
+            for group in bound:
+                idle = not group.members and not group.closing and bool(group.resources.can_close())
+                compatible = (
+                    (group.compatibility_key, group.binding, group.scope_key, group.shared, group.module_type)
+                    == (target.compatibility_key, binding, target.scope_key, target.shared, target.module_type)
+                )
+                states.append((idle, compatible))
+            return self._manifest(bound), signature, states
+
+        peers = self._metadata_vote("binding", prepare)
+        if any(peer[:2] != peers[0][:2] for peer in peers):
             raise RuntimeError("multicore resource binding order or specifications differ across ranks")
+        self._recycle_agreed(target, bound, peers)
+        return binding
+
+    def _recycle_agreed(self, target, bound, peers):
+        """Move a reusable workspace only after all prior retirements succeed."""
         reusable = None
         for index, group in enumerate(bound):
             if not all(peer[2][index][0] for peer in peers):
@@ -209,7 +247,9 @@ class _MulticoreResourceManager:
             if reusable is None and all(peer[2][index][1] for peer in peers):
                 reusable = group
             else:
+                self._pending = _PendingBinding(target, orphan=group)
                 self._close_group_collectively(group)
+                self._pending = None
         if reusable is not None:
             target.resources, reusable.resources = reusable.resources, None
             target.binding, target.binding_id = reusable.binding, reusable.binding_id
@@ -296,6 +336,7 @@ class _MulticoreResourceManager:
                 group.members.clear()
                 self._groups.pop(group.identifier, None)
         self._release_idle_leases()
+        self._pending = None
 
     def _release_idle_leases(self) -> None:
         """Retire leases in collective acquisition order after their last workspace closes."""
@@ -323,14 +364,15 @@ class _MulticoreResourceManager:
 
     def _validate_collective_close(self, bound: list[_ExecutionResourceGroup]) -> None:
         """Require matching idle resources on every rank before release."""
-        manifest = tuple((group.binding_id, group.lease_number, group.resources.lifecycle_signature())
-                         for group in bound)
-        # Explicit close can select only a subset. All peers must also agree which leases survive.
-        active = tuple((group.binding_id, group.lease_number) for group in self._bound_groups(self._groups.values()))
-        manifest = (manifest, active, tuple(lease.number for lease in self._leases.values()))
-        ready = all(group.resources.can_close() for group in bound)
-        peers = self._exchange((manifest, ready))
-        if any(peer[0] != manifest for peer in peers):
+        def prepare() -> tuple:
+            """Check readiness and the leases that will survive a partial close."""
+            groups = self._bound_groups(self._groups.values())
+            active = tuple((group.binding_id, group.lease_number) for group in groups)
+            manifest = self._manifest(bound), active, tuple(lease.number for lease in self._leases.values())
+            return manifest, all(group.resources.can_close() for group in bound)
+
+        peers = self._metadata_vote("close", prepare)
+        if any(peer[0] != peers[0][0] for peer in peers):
             raise RuntimeError("multicore resource manifests differ across ranks")
         if not all(peer[1] for peer in peers):
             raise RuntimeError("multicore cleanup requires idle workspaces and no pending backward graphs")
@@ -503,9 +545,9 @@ class MulticoreModule(torch.nn.Module):
         _RESOURCE_MANAGER.require_bindable()
         _automatic.register(_RESOURCE_MANAGER.close_groups, self.resource_root())
         try:
-            _RESOURCE_MANAGER.recycle(self._resource_group, None, None, error=error)
+            _RESOURCE_MANAGER.recycle(self, None, error=error)
         finally:
-            _RESOURCE_MANAGER.finish_binding()
+            _RESOURCE_MANAGER.finish_binding(self._resource_group)
 
     def execution_resources(self, tensor: Any) -> Any:
         """Create or return resources bound to ``tensor`` device and dtype."""
@@ -516,18 +558,17 @@ class MulticoreModule(torch.nn.Module):
         if self._resource_group.closing:
             raise RuntimeError("cannot execute a closing multicore module; finish cleanup before reuse.")
         group = self._resource_group
-        binding = self._execution_binding(tensor)
         if group.resources is None:
             _RESOURCE_MANAGER.require_bindable()
             group.module_type = type(self)
             _automatic.register(_RESOURCE_MANAGER.close_groups, self.resource_root())
             try:
-                _RESOURCE_MANAGER.recycle(group, binding, self.resource_signature(tensor))
+                binding = _RESOURCE_MANAGER.recycle(self, tensor)
                 if group.resources is None:
                     _RESOURCE_MANAGER.bind(self, tensor, binding)
             finally:
-                _RESOURCE_MANAGER.finish_binding()
-        elif binding != group.binding:
+                _RESOURCE_MANAGER.finish_binding(self._resource_group)
+        elif (binding := self._execution_binding(tensor)) != group.binding:
             raise ValueError(
                 "multicore resources are bound to the first input device/dtype "
                 f"{group.binding}, got {binding}."

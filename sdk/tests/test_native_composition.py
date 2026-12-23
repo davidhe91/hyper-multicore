@@ -137,6 +137,9 @@ def test_ambiguous_ownership_fails_before_compilation(tmp_path, failure, field, 
         path = project / ("component.toml" if field == "runtime_files" else "product.toml")
         text = "\n".join(line for line in path.read_text().splitlines() if not line.startswith(field + " ="))
         path.write_text(f'{field} = ["{value}"]\n{text}\n')
+        if field == "symbols":
+            with (project / f"python/torch/{project.name}.py").open("a") as wrapper:
+                wrapper.write(f"\nhelper = {project.name}\n")
         if field == "runtime_files":
             (project / "python/model.json").write_text("{}")
     _resolve(tmp_path, projects, ["arch35"], failure=failure)
@@ -231,7 +234,7 @@ def test_peer_training_closure(tmp_path):
 def test_private_dependency_rejected(tmp_path, line):
     """Both private paths and valid but unrequested optional APIs must fail before compilation."""
     project = _project(tmp_path / "client", "first")
-    source = project / "python/torch/probe.py"
+    source = project / "python/torch/first.py"
     source.write_text(line + "\n")
     _resolve(tmp_path, [project], ["arch35"], failure="Undeclared or private dependency")
 
@@ -261,6 +264,8 @@ def test_selected_task_index_and_diagnostics(tmp_path):
         content = manifest.read_text().replace("SdkPeerLinear", "Sdk" + name)
         content = content.replace("Projection", name + "Projection").replace("peer_linear", name.lower())
         manifest.write_text(content)
+        wrapper = project / "python/torch/peer_linear.py"
+        wrapper.write_text(wrapper.read_text().replace("peer_linear", name.lower()))
         for path in sorted(project.rglob("*"), key=lambda item: -len(item.parts)):
             if "peer_linear" in path.name:
                 path.rename(path.with_name(path.name.replace("peer_linear", name.lower())))
@@ -315,7 +320,7 @@ def test_module_state_is_not_a_component_api(tmp_path):
     project = _project(tmp_path / "client", "first")
     with (project / "product.toml").open("a") as recipe:
         recipe.write('capabilities = ["module"]\n')
-    (project / "python/torch/probe.py").write_text(
+    (project / "python/torch/first.py").write_text(
         "from hyper_multicore.runtime import MulticoreModule\n"
         "class Client(MulticoreModule):\n"
         "    def setup(self):\n"
@@ -488,3 +493,75 @@ def test_python_file_cannot_shadow_runtime_package(tmp_path, name):
     (project / f"python/{name}.py").touch()
     manifest.write_text(manifest.read_text().replace('python = [', f'python = ["{name}.py", '))
     _resolve(tmp_path, [project], ["arch35"], failure="Reserved runtime path")
+
+
+@pytest.mark.parametrize("order", [("first",), ("first", "second"), ("second", "first")])
+@pytest.mark.parametrize("access", [
+    'def first(): return __import__("hyper_multicore.runtime").runtime.MulticoreModule',
+    'def first(): return __import__("hyper_multicore.runtime", fromlist=["x"]).MulticoreModule',
+    'from importlib import import_module\nrt = import_module("hyper_multicore.runtime")\nother = rt\n'
+    'def first(): return other.MulticoreModule',
+    'from importlib import import_module as load\n'
+    'def first(): return load("hyper_multicore.runtime").MulticoreModule',
+    'import importlib as lib\nNAME = "hyper_multicore.runtime"\n'
+    'def first(): return getattr(lib.import_module(NAME), "MulticoreModule")',
+])
+def test_dynamic_capability_ownership(tmp_path, order, access):
+    """A sibling cannot satisfy dynamic accesses any more than ordinary imports."""
+    clients = {name: _project(tmp_path / name, name) for name in order}
+    for project in clients.values():
+        if project != clients["first"]:
+            with (project / "product.toml").open("a") as recipe:
+                recipe.write('capabilities = ["module"]\n')
+    (clients["first"] / "python/torch/first.py").write_text(access + "\n")
+    _resolve(tmp_path / "bad", list(clients.values()), ["arch35"], failure="Undeclared or private dependency")
+    with (clients["first"] / "product.toml").open("a") as recipe:
+        recipe.write('capabilities = ["module"]\n')
+    _resolve(tmp_path / "good", list(clients.values()), ["arch35"])
+
+
+@pytest.mark.parametrize("order", [("first",), ("first", "second"), ("second", "first")])
+@pytest.mark.parametrize("module", ["torch/ops", "modules/module", "_loader", "torch/_registration"])
+def test_package_cannot_shadow_sdk_file(tmp_path, order, module):
+    """Python prefers packages to sibling file modules with the same dotted name."""
+    clients = {name: _project(tmp_path / name, name) for name in order}
+    first = clients["first"]
+    package = first / "python" / module
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text('origin = "first"\n')
+    manifest = first / "component.toml"
+    manifest.write_text(manifest.read_text().replace('python = [', f'python = ["{module}/__init__.py", '))
+    _resolve(tmp_path / "plan", list(clients.values()), ["arch22"], failure="Reserved runtime path")
+
+
+def test_only_deployed_modules_supply_exports(tmp_path):
+    """Unused files cannot block the component or provide a missing export."""
+    project = _project(tmp_path / "client", "first")
+    (project / "python/unused.py").write_text('from . import unknown\npath = "sdk/_build/internal"\n')
+    _resolve(tmp_path / "clean", [project], ["arch35"])
+    manifest = project / "component.toml"
+    manifest.write_text(manifest.read_text().replace('symbol="first"', 'symbol="missing"'))
+    _resolve(tmp_path / "bad", [project], ["arch35"], failure="Missing Python symbol")
+
+
+@pytest.mark.parametrize("entry", ["wrapper", "adapter"])
+def test_missing_binding_symbol(tmp_path, entry):
+    """A nested function or a bare annotation cannot satisfy generated imports."""
+    project = _project(tmp_path / "first", "first")
+    recipe = project / "product.toml"
+    if entry == "wrapper":
+        recipe.write_text(recipe.read_text().replace('symbols = ["first"]', 'symbols = ["missing"]'))
+    else:
+        with recipe.open("a") as stream:
+            stream.write('adapter_check = "torch/first.py"\n')
+    (project / "python/torch/first.py").write_text("check_adapter: object\ndef first():\n    def missing(): pass\n")
+    _resolve(tmp_path / "bad", [project], ["arch35"], failure="Missing Python symbol")
+
+
+def test_selected_python_resource_is_checked(tmp_path):
+    """An explicit runtime file is deployed even if it is outside sources.python."""
+    project = _project(tmp_path / "first", "first")
+    manifest = project / "component.toml"
+    manifest.write_text('runtime_files = ["other.py"]\n' + manifest.read_text())
+    (project / "python/other.py").write_text("from hyper_multicore import shmem\n")
+    _resolve(tmp_path / "bad", [project], ["arch35"], failure="Undeclared or private dependency")

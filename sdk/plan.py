@@ -142,28 +142,31 @@ def _inputs(work, name, manifest):
     return component
 
 
+def _reserved_python():
+    """Reserve SDK import names even when their feature is absent from this composition."""
+    files = set(_NATIVE_MODULES).union(*_FEATURES.values())
+    files.update({"runtime.py", "shmem"})
+    for directory in (HERE / "tasks", SDK / "providers/compute"):
+        files.update("tasks/" + path.name for path in directory.glob("*.py"))
+    return {Path(name).with_suffix("") for name in files if not name.endswith("__init__.py") and name != "tasks"}
+
+
 def _claim_python(packages, component):
-    """An importable module or an initialized package has exactly one owner."""
+    """A package and a file with the same import name occupy the same slot."""
+    reserved = _reserved_python()
     for key in _deployment_files(component):
         path = Path(key)
         if path.suffix != ".py":
             continue
-        if path.parent == Path(".") and path.stem in {
-                "runtime", "modules", "torch", "tasks", "shmem", "scheduler", "diagnostics", "ops", "experimental",
-                "__init__", "_automatic", "_collective", "_core_spec", "_device", "_loader",
-                "_native_manifest", "_wire"}:
-            raise ValueError(f"Reserved runtime path: {key}")
-        if key in {"torch/ops.py", "torch/_registration.py", "torch/_checks.py", "torch/__init__.py",
-                   "modules/module.py", "modules/_precision.py", "modules/__init__.py", "tasks/__init__.py"}:
-            raise ValueError(f"Reserved runtime path: {key}")
-        if path.parts[0] in {"shmem", "diagnostics", "runtime", "scheduler"}:
-            raise ValueError(f"Reserved runtime path: {key}")
         module = path.parent if path.name == "__init__.py" else path.with_suffix("")
+        if (module.as_posix() in {".", "torch", "modules", "tasks"} or key in {"ops.py", "experimental.py"}
+                or reserved.intersection((module, *module.parents))):
+            raise ValueError(f"Reserved runtime path: {key}")
         if module in packages:
             raise ValueError(f"Duplicate Python module: {module}")
-        packages[module] = component.name
-    for module, owner in packages.items():
-        if any(packages.get(parent, owner) != owner for parent in module.parents):
+        packages[module] = (component.name, path.name == "__init__.py")
+    for module, (owner, _) in packages.items():
+        if any(parent in packages and packages[parent] != (owner, True) for parent in module.parents):
             raise ValueError(f"Conflicting Python package ownership: {module}")
 
 

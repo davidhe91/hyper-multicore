@@ -428,6 +428,71 @@ class BuildChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "python_dependencies"):
                 _ = products.Product(("comm",)).python_dependencies
 
+    def _hook_product(self, names):
+        """Make two trusted plugins which intentionally use identical local names."""
+        for name in names:
+            write(self.root / name / "component.toml", 'programs = []\n')
+            write(self.root / name / "product.toml",
+                  'build_hook = "plugin.py"\nwrapper = "wrapper"\nsymbols = []\nschemas = []\n')
+            write(self.root / name / "plugin.py", f"""
+def torch_definitions(ctx):
+    return ["-DBLOCK_SIZE={16 if name == 'first' else 64}", "-DARCH_LIST=22;35"]
+
+def shared_host(ctx):
+    ctx.host_output.mkdir(exist_ok=True, parents=True)
+    (ctx.host_output / "helper.txt").write_text("{name}")
+""")
+        return BUILD.Product(names)
+
+    def test_host_hook_collision(self):
+        """Both orders must fail before a previous contribution can be overwritten."""
+        products = BOOTSTRAP.load_module("products")
+        run = SimpleNamespace(isolated=False)
+        with (patch.object(products, "OPERATORS", self.root),
+              patch.object(BUILD, "adapter_environment", return_value={})):
+            for names in (("first", "second"), ("second", "first")):
+                common = self.root / names[0] / "work/payload"
+                args = SimpleNamespace(soc_list="ascend950", product=self._hook_product(names))
+                with self.assertRaisesRegex(ValueError, "helper.txt"):
+                    BUILD.build_shared_host(Path(sys.executable), "aarch64", args, run, common)
+                self.assertEqual((common / "host/helper.txt").read_text(), names[0])
+
+    def test_torch_hooks_keep_local_definitions(self):
+        """Observe the real CMake target properties after applying both private extensions."""
+        products = BOOTSTRAP.load_module("products")
+        run = SimpleNamespace(isolated=False)
+        with (patch.object(products, "OPERATORS", self.root),
+              patch.object(BUILD, "adapter_environment", return_value={})):
+            for names in (("first",), ("second",), ("first", "second"), ("second", "first")):
+                work = self.root / "-".join(names)
+                args = SimpleNamespace(soc_list="ascend950", product=self._hook_product(names))
+                definitions = BUILD.torch_definitions(Path(sys.executable), args, run, work / "payload", {}, {})
+                write(work / "unit.cpp", "// target fixture")
+                write(work / "extension.cmake", """
+if(NOT "${ARCH_LIST}" STREQUAL "22;35")
+    message(FATAL_ERROR "lost list definition")
+endif()
+target_compile_definitions(${HP_TORCH_TARGET} PRIVATE BLOCK_SIZE=${BLOCK_SIZE})
+""")
+                write(work / "CMakeLists.txt", f"""
+cmake_minimum_required(VERSION 3.18)
+project(private_definitions CXX)
+include("{ROOT}/sdk/cmake/torch_compat.cmake")
+add_library(hyper_multicore_torch SHARED unit.cpp)
+foreach(owner {' '.join(names)})
+    set(HP_TORCH_TARGET hp_torch_${{owner}})
+    add_library(${{HP_TORCH_TARGET}} OBJECT unit.cpp)
+    hp_apply_torch_extension("${{owner}}" "${{CMAKE_CURRENT_SOURCE_DIR}}/extension.cmake")
+    get_property(actual TARGET ${{HP_TORCH_TARGET}} PROPERTY COMPILE_DEFINITIONS)
+    file(WRITE "${{CMAKE_CURRENT_BINARY_DIR}}/${{owner}}.txt" "${{actual}}")
+endforeach()
+""")
+                subprocess.run(["cmake", "-S", str(work), "-B", str(work / "out"), *definitions],
+                               check=True, capture_output=True)
+                for owner in names:
+                    self.assertEqual((work / f"out/{owner}.txt").read_text(),
+                                     "BLOCK_SIZE=16" if owner == "first" else "BLOCK_SIZE=64")
+
     def test_hook_context_is_scoped_to_its_component(self) -> None:
         """A combined build cannot lend another component its providers or export workspace."""
         args = BUILD.parse_arguments(["--soc-list", "ascend950"])
@@ -445,7 +510,7 @@ class BuildChecks(unittest.TestCase):
         self.assertIsInstance(owner, public.NativeBuildContext)
         self.assertIsInstance(owner.targets[0], public.CommunicationTarget)
         self.assertFalse(local.targets)
-        self.assertEqual(owner.targets[0].device_output, self.root / "payload/relocated")
+        self.assertEqual(owner.targets[0].device_output, owner.workspace / "device/arch35")
         self.assertEqual(owner.targets[0].libraries, ("hyper_multicore_shmem", "hyper_multicore_shmem_utils"))
         asset = "token_permute.forward"
         with self.assertRaisesRegex(ValueError, "Undeclared provider"):
@@ -494,7 +559,7 @@ class BuildChecks(unittest.TestCase):
         for backend, (soc, key, arch) in expected:
             self.assertEqual(record[key]["soc"], soc)
             self.assertEqual(record[key]["planner"], "host/_replica_host.so")
-            device = common / f"shmem/lib/{backend}/hot_replica"
+            device = common.parent / "extensions/mega_moe/device" / backend / "hot_replica"
             common_call = next(call for call in replica_calls if "--npu-arch" in call and str(device) in call)
             self.assertEqual(common_call[common_call.index("--npu-arch") + 1], arch)
             adapter = next(call for call in replica_calls if "--device-root" in call and str(device) in call)

@@ -17,6 +17,7 @@
 import os
 import re
 import time
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -332,12 +333,52 @@ def _verify_orphan_retirement(tensor: torch.Tensor) -> None:
     print(f"rank={dist.get_rank()} orphan leases retired", flush=True)
 
 
+def _verify_metadata_rejection(tensor: torch.Tensor) -> None:
+    """A local exception must leave the HCCL group usable on both ranks."""
+    client = _Client("metadata", _LeaseOwner())
+    fault = ValueError("injected metadata failure") if dist.get_rank() == 1 else None
+    with patch.object(client, "resource_signature", side_effect=fault, return_value="metadata"):
+        with pytest.raises(ValueError, match="injected metadata failure"):
+            client.execution_resources(tensor)
+    assert client.bound_resources is None
+    workspace = client.execution_resources(tensor)
+    for method in ("can_close", "lifecycle_signature"):
+        with patch.object(workspace, method, side_effect=fault, return_value=True):
+            with pytest.raises(ValueError, match="injected metadata failure"):
+                client.close()
+        assert len(shmem.debug_state()["active_allocations"]) == 1
+    client.close()
+    assert shmem.debug_state()["state"] == "Uninitialized"
+    print(f"rank={dist.get_rank()} metadata rejection recovered", flush=True)
+
+
+def _verify_displaced_lease(tensor: torch.Tensor) -> None:
+    """Reject a candidate and fail retirement before entering the native collective."""
+    owner = _LeaseOwner()
+    orphan = _Client("displaced", owner)
+    orphan.execution_resources(tensor)
+    del orphan
+    candidate = _RejectedClient()
+    # Both ranks must hold off on the native collective. CPU tests also cover asymmetric release.
+    with patch.object(owner, "detach_runtime", side_effect=RuntimeError("injected retirement failure")):
+        with pytest.raises(RuntimeError, match="injected retirement failure"):
+            candidate.execution_resources(tensor)
+    assert candidate.bound_resources is None
+    assert shmem.debug_state()["reference_count"] == 1
+    candidate.close()
+    candidate.close()
+    assert shmem.debug_state()["state"] == "Uninitialized"
+    print(f"rank={dist.get_rank()} displaced lease recovered", flush=True)
+
+
 def test_binding_independent_module_owners() -> None:
     """Check both close orders, including repeated close of an already retired member."""
     torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
     dist.init_process_group(backend="hccl")
     try:
         tensor = torch.empty(1, device="npu")
+        _verify_metadata_rejection(tensor)
+        _verify_displaced_lease(tensor)
         _verify_binding_rollback(tensor)
         _verify_orphan_retirement(tensor)
         for reverse in (False, True):

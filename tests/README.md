@@ -131,7 +131,17 @@ python -m pytest -q sdk/tests
 bash sdk/tests/verify_native.sh ascend950 /tmp/hmc-gate-test operators/mega_gate
 ```
 
-已安装带通信和模块能力的完整包时，可在测试目录用两张已分配的设备检查单侧 owner 回调失败后的回滚、孤儿资源淘汰、独立租约和共享租约的关闭顺序。
+在源码根目录分别运行以下命令，检查组件单选、正反顺序合选、动态导入、同名包遮蔽、导出和构建回调。
+最后一项使用 CPU Gloo 双进程，注入单侧签名、就绪和租约释放异常，并在同一进程组内重试。
+
+```bash
+python -m pytest -q sdk/tests
+python tests/ut/build/check_build.py
+python -m pytest -q tests/ut/test_resource_agreement.py
+```
+
+安装带通信和模块能力的运行包后，用两张已分配的设备检查单侧回调异常、孤儿淘汰与候选绑定同时失败后的恢复，
+以及独立和共享租约的关闭顺序。各轮须能继续绑定，最终 SHMEM 回到 `Uninitialized`。
 
 ```bash
 python -m pytest -sv tests/torch/shmem/test_binding.py::test_binding_independent_module_owners
