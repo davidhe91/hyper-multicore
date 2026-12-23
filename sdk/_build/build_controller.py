@@ -131,9 +131,7 @@ def _hook_context(owner, python, args, run, common, sdks, env, *, export=None, v
     component = Product((owner,))
     targets = []
     environments = {}
-    for backend, sdk in sdks.items():
-        if "shmem" not in component.requirements((backend,)):
-            continue
+    for backend, sdk in component.communication_targets(sdks).items():
         selected = shmem_environment(env, common, sdk)
         environments[backend] = selected
         root = Path(selected["SHMEM_SOURCE_DIR"])
@@ -736,8 +734,8 @@ def _backend_inventory(args, architectures):
         name: {k: sdk[k] for k in ("shmem_root", "kernel_root", "npu_arch", "sdk_soc_type", "soc_list")}
         for name, sdk in architectures.items()
     }
-    for _, callback in getattr(args, "product", FULL).hooks("capabilities"):
-        for name, backend in backends.items():
+    for owner, callback in getattr(args, "product", FULL).hooks("capabilities"):
+        for name, backend in Product((owner,)).communication_targets(backends).items():
             features = callback(name, backend["soc_list"])
             if not features:
                 continue

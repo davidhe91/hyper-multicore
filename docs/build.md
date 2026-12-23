@@ -167,6 +167,11 @@ source "$(command -v hyper_multicore_set_env.bash)"
 python -c 'from hyper_multicore import MegaMoeExperts'
 ```
 
+主仓全量包及目录中已有的官方选编组合沿用既有版本名。使用独立 SDK 构建仓外组件时，
+版本的可读标签后会追加由组件命名空间、名称和版本生成的短摘要。组件输入顺序不影响结果。
+例如单个 `alpha_beta` 与组合 `alpha,beta` 的标签都可显示为 `alpha.beta`，摘要可以区分两份制品。
+摘要标识组件组合，核验文件内容仍应检查包内清单和哈希。
+
 选编沿用默认构建对 `dist/` 和正式 payload 的清理规则。需要保留上次产物时请先归档。
 `build/native/logs/build-plan.json` 记录所选源文件、目标架构和依赖版本。构建成功仅说明产物校验通过，
 训练前请在目标环境运行[设备测试](../tests/README.md#npu-系统测试)中对应组件的用例。

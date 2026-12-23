@@ -109,14 +109,20 @@ mounts = [
 `torch/measure.py` 和 `torch/helper.py`。只把文件放进工程目录不会让它进入运行包。
 合选组件可共享 `torch/` 等公共目录，但同一 Python 模块以及带 `__init__.py` 的组件包只能由一个组件提供。
 规划器只解析已选 Python 文件（包括显式列出的 Python 运行资源）及声明的构建脚本。
-未选文件不能提供导入、包装函数或导出。模块和同名包占用同一个导入名，例如
+未选文件不能提供导入、包装函数或导出。
+`runtime_files` 与 `sources.python` 始终从组件的 `python/` 取文件，包括以 `ops/` 或
+`torch/csrc/` 开头的路径。部署文件和编译输入不能占用同一路径。运行资源不能夹带字节码、原生扩展或动态库。
+将 Python 源文件显式列入清单，原生库通过构建回调交付。模块和同名包占用同一个导入名，例如
 `torch/ops/__init__.py` 会遮蔽 SDK 的 `torch/ops.py`，因此不能用于组件。
 用模块顶层的函数、类、显式导入或赋值声明导出、包装符号和 `check_adapter`。
+每个包装模块至少声明一个 `symbols` 符号。公开名不得使用 Python 关键字或以双下划线开头。
 仅有类型注解、嵌套定义或运行时生成的名字不能作为这些入口。安装后仍须逐一加载公开导出。
 
 优先使用普通导入。静态可解析的 `import_module`、`__import__`、直接别名和字面量 `getattr`
 也按当前组件的能力校验。例如 `import_module("hyper_multicore.runtime").MulticoreModule`
-要求当前组件声明 `module`。避免依赖反射、条件创建入口或运行时修改搜索路径。
+要求当前组件声明 `module`。把导入函数赋给变量、通过组件内其他模块重导出 SDK 模块时也遵循这一约定。
+单独构建每个组件并加载所有入口，再核对组合构建的行为。静态检查不能证明任意 Python 代码的运行行为。
+避免依赖反射、条件创建入口或运行时修改搜索路径。
 公开导出名不得占用 SDK 顶层模块名，例如 `runtime`、`scheduler`、`shmem`，也不得与部署的顶层包重名。
 
 SDK 根据能力声明提供对应的部署接口、编译输入和校验，未声明的可选能力不能通过私有导入补齐。
@@ -155,6 +161,10 @@ required_sources = ["my_kernel/op_kernel/private.h"]
 ### 构建扩展契约
 
 `build_api = "1"` 的回调接收 [NativeBuildContext](src/hmc_sdk/build/context.py)。构建器读取声明后校验版本。
+各程序的翻译单元按 `targets` 检查依赖。多个程序共用的文件须适用于所有使用它的目标。
+只在部分目标上使用的通信代码，应放进对应程序的专属源文件。公共头和共享源文件应能在所有选中目标编译。
+CANN 将 ACLNN 头安装在同一个目录。跨程序或跨组件的不同 API 头须使用不同的文件名，建议带上组件名。
+
 以下回调按需实现。每个组件有独立的 `ctx.workspace`。用 `ctx.socs` 读取所选目标，用 `ctx.targets` 遍历已声明的通信目标。
 
 | 回调 | 执行条件与职责 |
@@ -163,7 +173,7 @@ required_sources = ["my_kernel/op_kernel/private.h"]
 | `shared_host(ctx)` | 编译各框架版本共享的主机库，写入 `ctx.host_output` |
 | `torch_definitions(ctx)` | 为当前框架返回 CMake 定义列表，可引用本组件工作区 |
 | `adapter(ctx)` | 每个框架和通信目标调用一次，使用 `ctx.variant` 和 `ctx.cxx_standard`，返回以 `variant_keys` 声明的键组成的字典 |
-| `capabilities(backend, socs)` | 按目标返回组件能力字典。重复的能力名会导致构建失败 |
+| `capabilities(backend, socs)` | 仅在本组件声明通信依赖的目标上返回能力字典，与 `ctx.targets` 一致。重复的能力名会导致构建失败 |
 
 `torch_definitions` 返回形如 `["-DBLOCK_SIZE=16", "-DTILES:STRING=22;35"]` 的列表。
 变量名使用字母、数字和下划线，首字符不能是数字。可选类型为 `BOOL`、`STRING`、`PATH`、`FILEPATH`。
@@ -411,6 +421,10 @@ validate_channel_owners([(2, 0, owner), (2, 1, owner)])
 最后一次反向及异步读写完成后，各 rank 按相同顺序
 调用模块的 `close()`。资源清理需支持重试。先关闭工作区，再释放已无工作区使用的租约。
 同一持有者只释放一次。对端失败时已成功的 rank 仍需参加重试协商，不能自行重新绑定。
+已绑定共享工作区的成员都要按相同顺序显式关闭。各 rank 确认均为最后一个成员时才释放工作区。
+成员存活情况不一致时，各端先移除当前成员，保留工作区到后续集体回收或关闭。
+工作区的本地关闭成功后，SDK 在其他 rank 重试时只参加结果协商，不再访问该工作区。
+工作区内部若包含集合操作，需要先在组件内协调失败，保证尚未完成的集合步骤仍有全部参与者。
 垃圾回收只撤销本地成员资格。下次集体绑定时先协商复用或回收孤儿工作区，再按交接结果释放空闲租约。
 复用同一持有者时保留一份租约。如果旧工作区被淘汰、新绑定被拒绝且旧租约释放也失败，
 即使新模块的 `bound_resources` 为 `None`，也要在各 rank 上保留并调用该新模块的 `close()`，直到成功。

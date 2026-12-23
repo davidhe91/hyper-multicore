@@ -17,6 +17,7 @@
 import ast
 import json
 import os
+import py_compile
 from pathlib import Path
 import runpy
 import shutil
@@ -242,7 +243,7 @@ def test_private_dependency_rejected(tmp_path, line):
 def test_native_header_boundary(tmp_path):
     """Private runtime layout cannot be used by a native client."""
     project = _project(tmp_path / "client", "first")
-    (project / "native/probe.h").write_text('#include "runtime/core/mm_tile.h"\n')
+    (project / "native/sdk_first/probe.h").write_text('#include "runtime/core/mm_tile.h"\n')
     _resolve(tmp_path, [project], ["arch35"], failure="Private SDK include")
 
 
@@ -308,7 +309,7 @@ def test_unregistered_extension_is_inert(tmp_path):
 def test_native_communication_requires_own_declaration(tmp_path, header, combined):
     """A sibling selecting SHMEM must never supply implicit includes."""
     project = _project(tmp_path / "local", "first")
-    (project / "native/query.hpp").write_text(f'#include <{header}>\n')
+    (project / "native/sdk_first/query.hpp").write_text(f'#include <{header}>\n')
     inputs = [project]
     if combined:
         inputs.append(Path(__file__).parents[1] / "examples/peer_linear")
@@ -497,6 +498,8 @@ def test_python_file_cannot_shadow_runtime_package(tmp_path, name):
 
 @pytest.mark.parametrize("order", [("first",), ("first", "second"), ("second", "first")])
 @pytest.mark.parametrize("access", [
+    'import importlib as lib\nload = lib.import_module\nfetch = load\n'
+    'def first(): return fetch("hyper_multicore.runtime").MulticoreModule',
     'def first(): return __import__("hyper_multicore.runtime").runtime.MulticoreModule',
     'def first(): return __import__("hyper_multicore.runtime", fromlist=["x"]).MulticoreModule',
     'from importlib import import_module\nrt = import_module("hyper_multicore.runtime")\nother = rt\n'
@@ -565,3 +568,161 @@ def test_selected_python_resource_is_checked(tmp_path):
     manifest.write_text('runtime_files = ["other.py"]\n' + manifest.read_text())
     (project / "python/other.py").write_text("from hyper_multicore import shmem\n")
     _resolve(tmp_path / "bad", [project], ["arch35"], failure="Undeclared or private dependency")
+
+
+@pytest.mark.parametrize("order", [("first",), ("first", "second"), ("second", "first")])
+def test_local_import_graph_preserves_ownership(tmp_path, order):
+    """Follow re-exported handles and importer functions through the selected local package."""
+    clients = {name: _project(tmp_path / name, name) for name in order}
+    if "second" in clients:
+        with (clients["second"] / "product.toml").open("a") as recipe:
+            recipe.write('capabilities = ["module"]\n')
+    first = clients["first"]
+    manifest = first / "component.toml"
+    manifest.write_text(manifest.read_text().replace('python = [', 'python = ["torch/helper.py", '))
+    folder = first / "python/torch"
+    (folder / "helper.py").write_text(
+        "from hyper_multicore import runtime as rt\nfrom importlib import import_module\n")
+    for index, access in enumerate(("rt", 'import_module("hyper_multicore.runtime")')):
+        (folder / "first.py").write_text(
+            f"from .helper import rt, import_module\ndef first(): return {access}.RuntimeOwner")
+        _resolve(tmp_path / str(index), list(clients.values()), ["arch22", "arch35"],
+                 failure="Undeclared or private dependency")
+    with (first / "product.toml").open("a") as recipe:
+        recipe.write('capabilities = ["module"]\n')
+    _resolve(tmp_path / "valid", list(clients.values()), ["arch22", "arch35"])
+
+
+@pytest.mark.parametrize("key", ["torch/ops/__init__.pyc", "_loader.so", "torch/ops.abi3.so"])
+def test_runtime_data_cannot_supply_executable_modules(tmp_path, key):
+    """Python can resolve an extension or bytecode package before the SDK file."""
+    project = _project(tmp_path / "client", "first")
+    manifest = project / "component.toml"
+    manifest.write_text(f'runtime_files = ["{key}"]\n' + manifest.read_text())
+    path = project / "python" / key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".pyc":
+        py_compile.compile(str(project / "python/torch/first.py"), cfile=str(path), doraise=True)
+    else:
+        path.touch()
+    _resolve(tmp_path, [project], ["arch35"], failure="Executable runtime resource")
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_snapshot_is_the_checked_and_deployed_source(tmp_path, combined):
+    """Logical prefixes must not redirect runtime resources to the native source tree."""
+    first = _project(tmp_path / "first", "first")
+    projects = [first]
+    if combined:
+        projects.append(_project(tmp_path / "second", "second"))
+        with (projects[1] / "product.toml").open("a") as stream:
+            stream.write('capabilities = ["module"]\n')
+    manifest = first / "component.toml"
+    keys = ["ops/help.json", "torch/csrc/plugin.py"]
+    manifest.write_text(f'runtime_files = {json.dumps(keys)}\n' + manifest.read_text())
+    for key, body in zip(keys, ('{"version":1}', 'def foo(): return "checked"')):
+        path = first / "python" / key
+        path.parent.mkdir(parents=True)
+        path.write_text(body)
+    (first / keys[1]).write_text("from hyper_multicore.runtime import MulticoreModule")
+    (first / "python/torch/first.py").write_text("from .csrc.plugin import foo\ndef first(): return foo()")
+    _resolve(tmp_path, projects, ["arch22", "arch35"])
+    code = """from pathlib import Path
+import json
+from _build.selected import stage_python
+stage_python(json.loads(Path('output/plan.json').read_text()), Path('output'), Path('hyper_multicore'))
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=tmp_path, check=True,
+                   env={**os.environ, "PYTHONPATH": str(tmp_path / "checkout/sdk")})
+    for key in keys:
+        assert (tmp_path / "hyper_multicore" / key).read_bytes() == (first / "python" / key).read_bytes()
+    # The offline SDK test environment can lack the framework needed by the facade.
+    code = """import importlib.util, runpy
+assert runpy.run_path('hyper_multicore/torch/csrc/plugin.py')['foo']() == 'checked'
+if importlib.util.find_spec("torch"):
+    import hyper_multicore as h
+    assert h.first() == 'checked'
+"""
+    subprocess.run([sys.executable, "-c", code],
+                   cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)}, check=True)
+    (first / "python" / keys[1]).write_text("from hyper_multicore.runtime import MulticoreModule")
+    _resolve(tmp_path / "invalid", projects, ["arch35"], failure="Undeclared or private dependency")
+
+
+def test_target_scoped_device_sources(tmp_path):
+    """An inactive translation unit cannot acquire or block another target's dependencies."""
+    project = _project(tmp_path / "one", "first")
+    manifest = project / "component.toml"
+    text = manifest.read_text()
+    extra = text[text.index("[[programs]]"):].replace('entry = "forward"', 'entry = "other"\ntargets = ["arch35"]')
+    extra = extra.replace("SdkFirst", "SdkOther").replace('device_entry = "sdk_first"', 'device_entry = "sdk_other"')
+    source = "ops/sdk_other/op_kernel/sdk_other.cpp"
+    extra = extra.replace("ops/sdk_first/op_kernel/sdk_first.cpp", source)
+    extra = extra.replace('protocol = "local"', 'protocol = "shmem"\nrequires = ["shmem"]')
+    manifest.write_text(text + "\n" + extra)
+    path = project / "native" / Path(source).relative_to("ops")
+    path.parent.mkdir(parents=True)
+    path.write_text('#include "shmem.h"\n')
+    (project / "native/unused.cpp").write_text('#include "shmem.h"\n')
+    for selection in (["arch22"], ["arch35"], ["arch22", "arch35"]):
+        pins = ["shmem"] if "arch35" in selection else []
+        plan = _resolve(tmp_path / "-".join(selection), [project], selection, pins)
+        for target in plan["targets"]:
+            assert bool(target["providers"]) == (target["target"] == "arch35")
+    (project / "native/sdk_first/op_kernel/sdk_first.cpp").write_text('#include "shmem.h"\n')
+    _resolve(tmp_path / "invalid", [project], ["arch22", "arch35"], ["shmem"], failure="Undeclared shmem include")
+
+
+@pytest.mark.parametrize("targets", [["arch22"], ["arch35"], ["arch22", "arch35"]])
+def test_vendor_header_namespace(tmp_path, targets):
+    """Check the actual flat installation name independently of the source directory."""
+    projects = []
+    for name in ("first", "second"):
+        project = _project(tmp_path / name, name)
+        projects.append(project)
+        manifest = project / "component.toml"
+        basename = f"aclnn_sdk_{name}"
+        manifest.write_text(manifest.read_text().replace(basename, "aclnn_shared"))
+        for path in project.rglob(f"{basename}.*"):
+            path.rename(path.with_name("aclnn_shared" + path.suffix))
+        _resolve(tmp_path / ("solo-" + name), [project], targets)
+    for index, order in enumerate((projects, projects[::-1])):
+        _resolve(tmp_path / str(index), order, targets, failure="Conflicting ACLNN header aclnn_shared.h")
+
+
+@pytest.mark.parametrize("field, failure", [
+    ("empty", "Missing wrapper symbols"), ("builtin", "Duplicate public export"),
+])
+def test_generated_module_contract(tmp_path, field, failure):
+    """An accepted declaration must be representable in the generated Python modules."""
+    project = _project(tmp_path / "first", "first")
+    if field == "empty":
+        recipe = project / "product.toml"
+        recipe.write_text(recipe.read_text().replace('symbols = ["first"]', 'symbols = []'))
+    else:
+        manifest = project / "component.toml"
+        manifest.write_text(manifest.read_text().replace('public_name="first"', 'public_name="__path__"'))
+    _resolve(tmp_path, [project], ["arch35"], failure=failure)
+
+
+def test_wrapper_uses_final_module_bindings(tmp_path):
+    """A deleted name must be rebound before it can be exported."""
+    project = _project(tmp_path / "client", "first")
+    wrapper = project / "python/torch/first.py"
+    wrapper.write_text("def first(): return 1\ndel first\n")
+    _resolve(tmp_path / "bad", [project], ["arch35"], failure="Missing Python symbol")
+    with wrapper.open("a") as source:
+        source.write("def first(): return 2\n")
+    _resolve(tmp_path / "good", [project], ["arch35"])
+
+
+def test_native_and_deployed_files_cannot_share_a_snapshot_slot(tmp_path):
+    """Overlapping ownership is rejected even if the two inputs have identical bytes."""
+    project = _project(tmp_path / "client", "first")
+    key = "torch/csrc/first.cpp"
+    manifest = project / "component.toml"
+    manifest.write_text(f'runtime_files = ["{key}"]\n' + manifest.read_text())
+    path = project / "python" / key
+    path.parent.mkdir(parents=True)
+    shutil.copyfile(project / key, path)
+    _resolve(tmp_path, [project], ["arch35"], failure="Overlapping native and deployment inputs")

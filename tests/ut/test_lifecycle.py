@@ -237,7 +237,7 @@ class TestLifecycle(unittest.TestCase):
             self.assertEqual(release.call_count, int(stage == 2))
             member.close()
             release.assert_called_once_with()
-            self.assertEqual(resources.close.call_count, 3 - stage)
+            resources.close.assert_called_once_with()
             self.assertFalse(self.manager._groups)
             self.assertFalse(self.manager._leases)
 

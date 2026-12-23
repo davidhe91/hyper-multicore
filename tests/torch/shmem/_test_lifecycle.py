@@ -14,6 +14,7 @@
 # ============================================================================
 """NPU workers for SHMEM Runtime lifecycle system tests."""
 
+import gc
 import os
 import re
 import time
@@ -275,7 +276,7 @@ class _Client(MulticoreModule):
     def create_execution_resources(self, tensor: torch.Tensor, *, shared: bool,
                                    active_specifications: tuple[str, ...]) -> _Workspace:
         """Allocate only on first binding."""
-        assert tensor.device.type == "npu" and not shared
+        assert tensor.device.type == "npu" and shared == self.resources_shared
         assert active_specifications == (self.resource_specification,)
         return _Workspace(self.resource_specification)
 
@@ -371,12 +372,39 @@ def _verify_displaced_lease(tensor: torch.Tensor) -> None:
     print(f"rank={dist.get_rank()} displaced lease recovered", flush=True)
 
 
+def _verify_shared_retirement(tensor: torch.Tensor) -> None:
+    """One rank may collect the other member earlier, without stranding its peers."""
+    owner = _LeaseOwner()
+    first, second = _Client("shared", owner), _Client("shared", owner)
+    _Client.share_execution_resources([first, second])
+    first.execution_resources(tensor)
+    gc.disable()
+    try:
+        cycle = [second]
+        cycle.append(cycle)
+        del second, cycle
+        if dist.get_rank():
+            gc.collect()
+        first.close()
+        assert len(shmem.debug_state()["active_allocations"]) == 1
+    finally:
+        gc.enable()
+        gc.collect()
+    replacement = _Client("replacement", _LeaseOwner())
+    replacement.execution_resources(tensor)
+    assert shmem.debug_state()["reference_count"] == 1
+    replacement.close()
+    assert shmem.debug_state()["state"] == "Uninitialized"
+    print(f"rank={dist.get_rank()} shared retirement recovered", flush=True)
+
+
 def test_binding_independent_module_owners() -> None:
     """Check both close orders, including repeated close of an already retired member."""
     torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
     dist.init_process_group(backend="hccl")
     try:
         tensor = torch.empty(1, device="npu")
+        _verify_shared_retirement(tensor)
         _verify_metadata_rejection(tensor)
         _verify_displaced_lease(tensor)
         _verify_binding_rollback(tensor)

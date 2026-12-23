@@ -115,8 +115,9 @@ def _native_unit(source, component, arch, directory, pins):
     name = component["name"]
     inputs = directory / "owners" / name
     unit = source / "units" / name
+    runtime = set(component["runtime_files"])
     for key, _ in component["file_hashes"]:
-        if key.startswith("ops/") and key != "ops/runtime/component_ids.inc":
+        if key not in runtime and key.startswith("ops/") and key != "ops/runtime/component_ids.inc":
             _install_asset(inputs / key, unit / Path(key).relative_to("ops"))
     for program in component["programs"]:
         if program["tasks"]:

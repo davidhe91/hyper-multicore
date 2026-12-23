@@ -75,9 +75,16 @@ class _ExecutionResourceGroup:
         self.shared = False
         self.binding_id = None
         self.closing = False
+        self.workspace_released = False
         self.closed = False
         self.module_type = None
         self.lease_number = None
+
+    def release_workspace(self) -> None:
+        """Acknowledge local completion once, even when a peer must retry."""
+        if not self.workspace_released:
+            self.resources.close()
+            self.workspace_released = True
 
 
 @dataclass
@@ -206,7 +213,8 @@ class _MulticoreResourceManager:
     @staticmethod
     def _manifest(bound):
         """Identify workspaces and their shared owners in collective order."""
-        return tuple((group.binding_id, group.lease_number, group.resources.lifecycle_signature())
+        return tuple((group.binding_id, group.lease_number, group.closing,
+                      None if group.closing else group.resources.lifecycle_signature())
                      for group in bound)
 
     def recycle(self, module: MulticoreModule, tensor: Any, *, error: Exception | None = None) -> Any:
@@ -313,6 +321,27 @@ class _MulticoreResourceManager:
         """Exchange lifecycle metadata on the registered communication root."""
         return _automatic.exchange(value)
 
+    def close_member(self, group: _ExecutionResourceGroup, token: int) -> None:
+        """Agree before exiting a bound group. GC may have retired different peers locally."""
+        if self.needs_rollback(group):
+            self.close_groups(())
+        if group.closed:
+            # A prior attempt may still owe the final lease release.
+            self.close_groups(())
+            return
+        if group.resources is not None:
+            if group.shared and not self.device_failed and not _automatic.unwinding_device_trap():
+                peers = self._metadata_vote("retirement", lambda: (group.binding_id, group.members == {token}))
+                if any(item[0] != group.binding_id for item in peers):
+                    raise RuntimeError("multicore shared resource close order differs across ranks")
+                if not all(item[1] for item in peers):
+                    # A later close, first binding or collective shutdown handles any orphan.
+                    self.retire(group.identifier, token)
+                    return
+            self.close_groups((group,))
+            return
+        self.retire(group.identifier, token)
+
     def close_groups(self, groups: Iterable[_ExecutionResourceGroup] | None = None) -> None:
         """Close all automatic owners, or the last explicit member's group.
 
@@ -369,7 +398,7 @@ class _MulticoreResourceManager:
             groups = self._bound_groups(self._groups.values())
             active = tuple((group.binding_id, group.lease_number) for group in groups)
             manifest = self._manifest(bound), active, tuple(lease.number for lease in self._leases.values())
-            return manifest, all(group.resources.can_close() for group in bound)
+            return manifest, all(group.closing or group.resources.can_close() for group in bound)
 
         peers = self._metadata_vote("close", prepare)
         if any(peer[0] != peers[0][0] for peer in peers):
@@ -380,7 +409,7 @@ class _MulticoreResourceManager:
     def _close_group_collectively(self, group: _ExecutionResourceGroup) -> None:
         """Close group resources collectively while retaining ownership on failure."""
         group.closing = True
-        _automatic.collective_call(group.resources.close, stage="multicore resource close")
+        _automatic.collective_call(group.release_workspace, stage="multicore resource close")
         # Ownership transfers only after every peer succeeds; retries require the same manifest.
         group.resources = None
         group.binding = None
@@ -625,15 +654,6 @@ class MulticoreModule(torch.nn.Module):
         """
         if self._resource_closed:
             return
-        group = self._resource_group
-        if _RESOURCE_MANAGER.needs_rollback(group):
-            _RESOURCE_MANAGER.close_groups(())
-        if group.resources is not None and group.members == {self._resource_member_token}:
-            _RESOURCE_MANAGER.close_groups((group,))
-        elif group.closed:
-            # A previous attempt may have freed buffers but failed the final runtime release.
-            _RESOURCE_MANAGER.close_groups(())
-        else:
-            _RESOURCE_MANAGER.retire(group.identifier, self._resource_member_token)
+        _RESOURCE_MANAGER.close_member(self._resource_group, self._resource_member_token)
         self._resource_closed = True
         self._resource_finalizer.detach()

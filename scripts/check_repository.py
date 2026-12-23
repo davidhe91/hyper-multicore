@@ -20,6 +20,8 @@ import json
 from pathlib import Path
 import re
 import runpy
+import sys
+import tempfile
 
 ROOT = Path(__file__).absolute().parents[1]
 PRODUCT_ROOTS = (ROOT / "sdk", ROOT / "sdk/adapters", *sorted((ROOT / "operators").glob("*/python")))
@@ -27,15 +29,20 @@ PRODUCT_ROOTS = (ROOT / "sdk", ROOT / "sdk/adapters", *sorted((ROOT / "operators
 
 def _check_projects(failures):
     """Apply the same boundary as the standalone compiler, including component-owned patches."""
-    validate = runpy.run_path(str(ROOT / "sdk/_build/boundary.py"))["validate_project"]
-    products = runpy.run_path(str(ROOT / "sdk/_build/products.py"))
+    sdk = ROOT / "sdk"
+    sys.path[:0] = [str(sdk), str(sdk / "src")]
+    try:
+        planner = runpy.run_path(str(sdk / "plan.py"))
+    finally:
+        del sys.path[:2]
     patches = 0
     for path in (ROOT / "operators").glob("*/component.toml"):
-        declaration = products["_read"](path)
-        recipe = products["recipe"](path.parent.name)
-        providers = products["requirements"](declaration, declaration["targets"])
+        name = path.parent.name
+        declaration = planner["_declaration"](name)
+        recipe = planner["_product"](name)
         try:
-            validate(path.parent, declaration, recipe, "shmem" in providers)
+            with tempfile.TemporaryDirectory() as work:
+                planner["_project"](Path(work), [name], declaration["targets"])
         except ValueError as error:
             failures.append(str(error))
         for mount in recipe.get("mounts", ()):

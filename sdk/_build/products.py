@@ -16,6 +16,8 @@
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
 import re
 import runpy
@@ -92,6 +94,10 @@ class Product:
     def requirements(self, targets: Iterable[str]) -> set[str]:
         """Include requirements only from programs in the active target closure."""
         return {name for item in self.declarations for name in requirements(item, targets)}
+
+    def communication_targets(self, backends: dict[str, dict]) -> dict[str, dict]:
+        """Filter build contexts and capability publication by the same owner and target."""
+        return {name: backend for name, backend in backends.items() if "shmem" in self.requirements((name,))}
 
     @property
     def communication(self) -> bool:
@@ -185,8 +191,14 @@ def select(value: str | None) -> Product:
     names = tuple(selection(value).split(","))
     fragments = [recipe(name).get("wheel_label", name) for name in names]
     labels = [re.sub("_+", ".", fragment).strip(".").lower() for fragment in fragments]
-    if not all(labels):
-        raise ValueError("Empty component wheel label")
+    if not all(re.fullmatch(r"[a-z0-9]+(?:[.][a-z0-9]+)*", label) for label in labels):
+        raise ValueError("Invalid component wheel label")
+    # The repository catalog owns its established release labels. External projects
+    # need a stable identity across workspaces, even with identical display labels.
+    if not set(names).issubset(FULL.components):
+        identity = [(item["namespace"], item["name"], item["version"]) for item in Product(names).declarations]
+        digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+        labels.append("c" + digest[:16])
     return Product(names, ".".join(labels))
 
 

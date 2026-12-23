@@ -40,12 +40,16 @@ class _Workspace:
 
     def can_close(self) -> bool:
         """Fail only one rank's local readiness probe."""
+        assert not self.closes, "a released workspace cannot report readiness"
         if self.fault == "readiness":
             raise ValueError("injected readiness")
         return True
 
     def close(self) -> None:
         """Track duplicate retirement."""
+        if self.fault == "close":
+            self.fault = None
+            raise RuntimeError("injected close")
         self.closes += 1
 
 
@@ -83,7 +87,7 @@ class _Client(MulticoreModule):
 
     def create_execution_resources(self, tensor: torch.Tensor, **kwargs: object) -> _Workspace:
         """Return a local test workspace."""
-        assert tensor.device.type == "cpu" and not kwargs["shared"]
+        assert tensor.device.type == "cpu" and kwargs["shared"] == self.resources_shared
         return _Workspace(self.fault)
 
     def runtime_owner(self, resources: _Workspace) -> _Owner:
@@ -161,6 +165,43 @@ def _exercise_retirement(rank, tensor):
     other.close()
 
 
+def _exercise_shared_retirement(rank, tensor):
+    """The same public call order must work even with different local GC schedules."""
+    first, second = _Client("shared"), _Client("shared")
+    _Client.share_execution_resources([first, second])
+    workspace = first.execution_resources(tensor)
+    gc.disable()
+    try:
+        cycle = [second]
+        cycle.append(cycle)
+        del second, cycle
+        if rank:
+            gc.collect()
+        first.close()
+        assert workspace.closes == first.owner.releases == 0
+    finally:
+        gc.enable()
+        gc.collect()
+    other = _Client("other")
+    other.execution_resources(tensor)
+    assert workspace.closes == first.owner.releases == 1
+    other.close()
+
+
+def _exercise_partial_close(rank, tensor):
+    """Only the unsuccessful rank may access its workspace on a retry."""
+    client = _Client("retry", "close" if rank else None)
+    workspace = client.execution_resources(tensor)
+    with pytest.raises(RuntimeError, match="injected close"):
+        client.close()
+    assert workspace.closes == 1 - rank and client.owner.releases == 0
+    if not rank:
+        workspace.fault = "signature"
+    client.close()
+    client.close()
+    assert workspace.closes == client.owner.releases == 1
+
+
 def _worker(rank, url):
     """Exercise independent failures on a single reusable group."""
     dist.init_process_group("gloo", init_method=url, rank=rank, world_size=2, timeout=timedelta(seconds=15))
@@ -170,6 +211,8 @@ def _worker(rank, url):
         _exercise_serialization(rank, tensor)
         _exercise_recycle(rank, tensor)
         _exercise_retirement(rank, tensor)
+        _exercise_shared_retirement(rank, tensor)
+        _exercise_partial_close(rank, tensor)
     finally:
         dist.destroy_process_group()
 

@@ -19,6 +19,10 @@ from importlib.util import resolve_name
 from pathlib import Path
 import re
 
+from hmc_sdk.contract.component import ComponentSpec
+
+from .products import requirements
+
 _ROOT = Path(__file__).resolve().parents[1]
 _PRIVATE = re.compile(
     r"(?:^|[/\\])(sdk|hmc_sdk|providers|_build|_core)(?:[/\\]|$)|shmem/ccsrc|ops/runtime|runtime/core")
@@ -102,28 +106,6 @@ def _import_result(node, module, function):
         raise ValueError(f"Undeclared dynamic dependency at line {node.lineno}") from error
 
 
-def _dynamic_calls(tree, package):
-    """Use a single resolution for both dependency and member checks."""
-    constants = _literal_import_names(tree)
-    dynamic = {"import_module": "import_module", "__import__": "__import__"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in {"importlib", "builtins"}:
-            dynamic.update({item.asname or item.name: item.name for item in node.names
-                            if item.name in {"import_module", "__import__"}})
-    calls = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        function = getattr(node.func, "id", getattr(node.func, "attr", ""))
-        if function in dynamic:
-            argument = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
-            if argument:
-                module = _dynamic_module(argument, package, constants)
-                if module:
-                    calls[node] = (module, _import_result(node, module, dynamic[function]))
-    return calls
-
-
 def _references(tree, package, calls):
     """Resolve relative references and literal dynamic imports."""
     for node in ast.walk(tree):
@@ -151,16 +133,11 @@ def _python_modules(paths):
     return modules
 
 
-def _bindings(project, declaration, product):
-    """Require every Python entry point to be part of this component's wheel."""
-    root = project / "python"
-    files = set(map(Path, declaration.get("runtime_files", ())))
-    for key in declaration["sources"].get("python", ()):
-        path = root / key
-        if path.is_dir():
-            files.update(child.relative_to(root) for child in path.rglob("*.py"))
-        elif path.is_file():
-            files.add(Path(key))
+def _bindings(project, deployment, declaration, product):
+    """Validate entries against precisely the frozen deployment files."""
+    if not product["symbols"]:
+        raise ValueError(f"Missing wrapper symbols for {project.name}")
+    files = set(map(Path, deployment))
     modules = _python_modules(files)
     entries = ["torch." + product["wrapper"], *(item["module"] for item in declaration["exports"])]
     for module in entries:
@@ -174,17 +151,20 @@ def _bindings(project, declaration, product):
 
 
 def _defined_names(tree):
-    """Only direct module-level bindings can serve as static entry points."""
+    """Track direct top-level bindings in execution order, without running the module."""
+    names = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            yield node.name
+            names.add(node.name)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for item in node.names:
-                yield item.asname or item.name.split(".")[0]
+            names.update(item.asname or item.name.split(".")[0] for item in node.names)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
-            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                if isinstance(target, ast.Name):
-                    yield target.id
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names.update(target.id for target in targets if isinstance(target, ast.Name))
+        elif isinstance(node, ast.Delete):
+            names.difference_update(item.id for item in ast.walk(node)
+                                    if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Del))
+    return names
 
 
 def _check_entries(declaration, product, symbols):
@@ -198,23 +178,20 @@ def _check_entries(declaration, product, symbols):
             raise ValueError(f"Missing Python symbol: {module}.{symbol}")
 
 
-def _module_aliases(tree, surface, package):
-    """Resolve the local names of publicly imported modules."""
-    aliases = {}
+_IMPORTERS = {"importlib.import_module": "import_module", "builtins.__import__": "__import__"}
+
+
+def _imports(tree, package):
+    """Record fully qualified origins, including local re-exports."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for item in node.names:
-                if item.name.split(".")[0] == "hyper_multicore":
-                    aliases[item.asname or "hyper_multicore"] = item.name.partition(".")[2] if item.asname else ""
+                name = item.name.partition(".")[0]
+                yield item.asname or name, item.name if item.asname else name
         elif isinstance(node, ast.ImportFrom):
             source = resolve_name("." * node.level + (node.module or ""), package)
-            if source.partition(".")[0] != "hyper_multicore":
-                continue
             for item in node.names:
-                module = (source + "." + item.name).partition(".")[2]
-                if module in surface:
-                    aliases[item.asname or item.name] = module
-    return aliases
+                yield item.asname or item.name, f"{source}.{item.name}"
 
 
 def _member(node):
@@ -226,50 +203,82 @@ def _member(node):
     return None, None
 
 
-def _check_aliases(tree, surface, path, package, calls):
-    """Follow module handles through direct calls, attribute chains and simple assignments."""
-    aliases = _module_aliases(tree, surface, package)
+class _ModuleReferences:
+    """Propagate module and importer identities through the selected component graph."""
 
-    def resolve(node: ast.AST | None) -> str | None:
-        """Return the public module handle produced by an expression, if known."""
+    def __init__(self, root: Path, path: Path, tree: ast.Module) -> None:
+        """Index a single selected source without importing the client."""
+        self.path = root / path
+        self.package = ".".join(("hyper_multicore", *path.parent.parts))
+        self.tree = tree
+        self.constants = _literal_import_names(tree)
+        self.imports = list(_imports(tree, self.package))
+        self.aliases = {"__import__": {"builtins.__import__"}}
+        self.calls = {}
+        self.nodes = list(ast.walk(tree))
+
+    def origins(self, node: ast.AST | None, index: dict[str, set[str]]) -> set[str] | tuple[str, ...]:
+        """Return only known module or importer handles. A call result is not a module by default."""
         if isinstance(node, ast.Name):
-            return aliases.get(node.id)
-        if calls.get(node) and calls[node][1].partition(".")[0] == "hyper_multicore":
-            return calls[node][1].partition(".")[2]
-        base, attr = _member(node)
-        name = resolve(base) if base else None
-        if name not in surface:
-            return None
-        if attr not in surface[name]:
-            raise ValueError(f"Undeclared or private dependency at {path}:{node.lineno}: {name}.{attr}")
-        return ".".join(filter(None, (name, attr)))
-
-    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
-    previous = -1
-    while len(aliases) != previous:
-        previous = len(aliases)
-        for node in assignments:
-            module = resolve(node.value)
-            if module in surface:
-                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                    if isinstance(target, ast.Name):
-                        aliases.setdefault(target.id, module)
-    for node in ast.walk(tree):
+            return self.aliases.get(node.id, ())
+        if node in self.calls:
+            return (self.calls[node][1],)
         base, attr = _member(node)
         if base is None:
-            continue
-        if "MulticoreModule" in surface.get("runtime", ()) and attr in {
-                "_resource_group", "_resource_member_token", "_resource_closed", "_resource_finalizer",
-                "_get_execution_resources", "_reject_execution_binding", "_RESOURCE_MANAGER"}:
-            raise ValueError(f"Private SDK resource access at {path}:{node.lineno}: {attr}")
-        resolve(node)
+            return ()
+        return {ref for name in self.origins(base, index) for ref in index.get(f"{name}.{attr}", ())}
+
+    def _import_call(self, node, index):
+        for origin in self.origins(node.func, index):
+            if origin not in _IMPORTERS:
+                continue
+            argument = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+            if argument:
+                module = _dynamic_module(argument, self.package, self.constants)
+                if module:
+                    self.calls[node] = (module, _import_result(node, module, _IMPORTERS[origin]))
+
+    def propagate(self, index: dict[str, set[str]], module: str) -> bool:
+        """Add known identities monotonically, including cyclic explicit re-exports."""
+        for local, origin in self.imports:
+            if origin in index:
+                self.aliases.setdefault(local, set()).update(index[origin])
+        for node in self.nodes:
+            if isinstance(node, ast.Call):
+                self._import_call(node, index)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                origins = self.origins(node.value, index)
+                if origins:
+                    for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                        if isinstance(target, ast.Name):
+                            self.aliases.setdefault(target.id, set()).update(origins)
+        changed = False
+        for name, values in self.aliases.items():
+            entry = index.setdefault(f"{module}.{name}", set())
+            if not values.issubset(entry):
+                entry.update(values)
+                changed = True
+        return changed
+
+    def check_members(self, surface: dict[str, set[str]], index: dict[str, set[str]]) -> None:
+        """Check each possible SDK origin at the point where its attribute is consumed."""
+        for node in self.nodes:
+            base, attr = _member(node)
+            if base is None:
+                continue
+            if "MulticoreModule" in surface.get("runtime", ()) and attr in {
+                    "_resource_group", "_resource_member_token", "_resource_closed", "_resource_finalizer",
+                    "_get_execution_resources", "_reject_execution_binding", "_RESOURCE_MANAGER"}:
+                raise ValueError(f"Private SDK resource access at {self.path}:{node.lineno}: {attr}")
+            for origin in self.origins(base, index):
+                prefix, _, name = origin.partition(".")
+                if prefix == "hyper_multicore" and name in surface and attr not in surface[name]:
+                    raise ValueError(f"Undeclared or private dependency at {self.path}:{node.lineno}: {name}.{attr}")
 
 
-def _check_imports(root, path, surface, symbols, tree, *, build=False):
+def _check_imports(refs, surface, symbols, *, build=False):
     """Enforce ownership of imported names."""
-    package = ".".join(("hyper_multicore", *path.relative_to(root).parent.parts))
-    calls = _dynamic_calls(tree, package)
-    _check_aliases(tree, surface, path, package, calls)
+    tree, package, calls, path = refs.tree, refs.package, refs.calls, refs.path
     for line, module, symbol in _references(tree, package, calls):
         prefix, _, name = module.partition(".")
         if build and module == "hmc_sdk.build.context" and symbol in {"NativeBuildContext", "CommunicationTarget"}:
@@ -289,20 +298,33 @@ def _check_sources(root, modules, surface, *, build=False):
     """Resolve local submodules and attributes against exactly the selected files."""
     trees = {name: ast.parse((root / path).read_text(encoding="utf-8"), filename=str(root / path))
              for name, path in modules.items()}
-    symbols = {name: set(_defined_names(tree)) for name, tree in trees.items()}
-    for name, tree in trees.items():
-        _check_imports(root, root / modules[name], surface, symbols, tree, build=build)
+    symbols = {name: _defined_names(tree) for name, tree in trees.items()}
+    references = {"hyper_multicore." + name: _ModuleReferences(root, modules[name], tree)
+                  for name, tree in trees.items()}
+    handles = {"hyper_multicore", "importlib", "builtins", *_IMPORTERS, *references}
+    handles.update(f"hyper_multicore.{key}" for key in surface if key)
+    index = {name: {name} for name in handles}
+    changed = True
+    while changed:
+        changed = False
+        for name, refs in references.items():
+            changed |= refs.propagate(index, name)
+    for refs in references.values():
+        refs.check_members(surface, index)
+        _check_imports(refs, surface, symbols, build=build)
     return symbols
 
 
-def validate_project(project: Path, declaration: dict, product: dict, communication: bool) -> None:
-    """A project may import its own helpers and explicitly available public SDK APIs."""
+def validate_project(project: Path, owner: Path, component: ComponentSpec, declaration: dict, product: dict,
+                     targets: list[str] | tuple[str, ...]) -> None:
+    """Check the frozen inputs against this owner's selected capabilities."""
     if "build_hook" in product and product.get("build_api") != "1":
         raise ValueError(f"Unsupported build_api for {project.name}")
+    communication = {target for target in targets if "shmem" in requirements(declaration, (target,))}
     surface = _surface(product, communication)
-    modules = _bindings(project, declaration, product)
-    root = project / "python"
-    symbols = _check_sources(root, modules, surface)
+    deployment = set(component.runtime_files)
+    modules = _bindings(project, deployment, declaration, product)
+    symbols = _check_sources(owner, modules, surface)
     _check_entries(declaration, product, symbols)
     hooks = list(product.get("build_inputs", ()))
     if "build_hook" in product:
@@ -314,8 +336,10 @@ def validate_project(project: Path, declaration: dict, product: dict, communicat
             if _PRIVATE.search(value):
                 raise ValueError(f"Private SDK source in {project}: {value}")
     _check_mounts(project, product)
-    _check_paths(project, communication, product, {root / path for path in modules.values()} |
-                 {project / hook for hook in hooks})
+    for path in [project / hook for hook in hooks] + [project / "component.toml", project / "product.toml"]:
+        if path.is_file():
+            _check_private_paths(path)
+    _check_paths(owner, component, product, set(targets), communication, deployment)
 
 
 def _check_mounts(project, product):
@@ -351,16 +375,29 @@ def _relative_header(project, path, name, product):
                for root in roots for mount in mounts for dest in mount["into"])
 
 
-def _check_paths(project, communication, product, python_files):
-    """Reject references to the internal SDK tree in build files and includes."""
-    for path in project.rglob("*"):
-        if path in python_files or path.suffix in {".cmake", ".sh", ".toml"}:
-            source = path.read_text(encoding="utf-8")
-            if re.search(
-                r"(?:^|[/'\"\s])(?:sdk/|providers/|shmem/ccsrc/|hmc_sdk/|_build/)", source):
-                raise ValueError(f"Private SDK path in component: {path}")
-        if path.suffix in {".h", ".hpp", ".cpp", ".asc", ".cuh", ".inl", ".inc"}:
-            _check_includes(project, path, communication, product)
+def _check_private_paths(path):
+    source = path.read_text(encoding="utf-8")
+    if re.search(r"""(?:^|[/'"\s])(?:sdk/|providers/|shmem/ccsrc/|hmc_sdk/|_build/)""", source):
+        raise ValueError(f"Private SDK path in component: {path}")
+
+
+def _check_paths(owner, component, product, targets, communication, deployment):
+    """Use program ownership for translation units and component scope for shared inputs."""
+    scopes = {}
+    for program in component.programs:
+        for key in program.host_sources + program.device_sources:
+            scopes.setdefault(key, set()).update(program.targets)
+    for key in component.sources.host + component.sources.device:
+        scopes[key] = targets
+    for key, _ in component.file_hashes:
+        path = owner / key
+        active = targets.intersection(scopes.get(key, targets))
+        if not active:
+            continue
+        if path.suffix in {".cmake", ".sh", ".toml"} or (key in deployment and path.suffix == ".py"):
+            _check_private_paths(path)
+        if key not in deployment and path.suffix in {".h", ".hpp", ".cpp", ".asc", ".cuh", ".inl", ".inc"}:
+            _check_includes(owner, path, active <= communication, product)
 
 
 def _check_includes(project, path, communication, product):

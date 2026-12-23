@@ -444,6 +444,44 @@ def shared_host(ctx):
 """)
         return BUILD.Product(names)
 
+    def test_capabilities_follow_owner_communication_targets(self):
+        """Another owner's transport cannot enable a feature on a local-only backend."""
+        products = BOOTSTRAP.load_module("products")
+        targets = ("arch22", "arch35")
+        sdks = {arch: {"npu_arch": int(arch[-2:]), "sdk_soc_type": arch, "soc_list": [arch],
+                       "kernel_root": "kernels", "shmem_root": arch, "install_root": str(self.root)}
+                for arch in targets}
+        with patch.object(products, "OPERATORS", self.root):
+            for names in (("first",), ("first", "second"), ("second", "first")):
+                args = SimpleNamespace(product=self._hook_product(names), soc_list="ascend910_93,ascend950")
+                write(self.root / "first/component.toml",
+                      'targets = ["arch22", "arch35"]\n[[programs]]\ntargets = ["arch22"]\nrequires = ["shmem"]\n'
+                      '[[programs]]\ntargets = ["arch35"]\n')
+                write(self.root / "first/plugin.py", 'def capabilities(backend, socs): return {"feature": True}\n')
+                write(self.root / "second/component.toml", 'requires = ["shmem"]\nprograms = []\n')
+                active = args.product.communication_targets(sdks)
+                context = BUILD._hook_context(  # pylint: disable=protected-access
+                    "first", Path(sys.executable), args, None, self.root / "work", active, {})
+                inventory = BUILD._backend_inventory(args, active)  # pylint: disable=protected-access
+                self.assertEqual([target.backend for target in context.targets], ["arch22"])
+                self.assertEqual(set(inventory), set(targets[:len(names)]))
+                self.assertEqual(inventory["arch22"]["capabilities"], {"feature": True})
+                self.assertNotIn("capabilities", inventory.get("arch35", {}))
+
+    def test_external_product_identity(self):
+        """Readable labels can normalize identically without collapsing different wheels."""
+        products = BOOTSTRAP.load_module("products")
+        with patch.object(products, "OPERATORS", self.root):
+            for name in ("alpha", "beta", "alpha_beta"):
+                write(self.root / name / "component.toml",
+                      f'namespace = "example"\nname = "{name}"\nversion = "1"\n')
+                write(self.root / name / "product.toml", 'wrapper = "run"\nsymbols = ["run"]\nschemas = []\n')
+            version = products.select("alpha,beta").version("1.0+pt.2")
+            self.assertEqual(version, products.select("beta,alpha").version("1.0+pt.2"))
+            self.assertNotEqual(version, products.select("alpha_beta").version("1.0+pt.2"))
+            write(self.root / "alpha/component.toml", 'namespace = "other"\nname = "alpha"\nversion = "1"\n')
+            self.assertNotEqual(version, products.select("alpha,beta").version("1.0+pt.2"))
+
     def test_host_hook_collision(self):
         """Both orders must fail before a previous contribution can be overwritten."""
         products = BOOTSTRAP.load_module("products")
