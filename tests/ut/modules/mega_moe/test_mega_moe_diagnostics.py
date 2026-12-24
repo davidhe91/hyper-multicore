@@ -25,7 +25,8 @@ from hyper_multicore.modules.mega_moe.diagnostics import _mega_moe_owner_options
 from hyper_multicore.modules.mega_moe.backends.bf16.autograd import _diagnostic_runtime
 from hyper_multicore.modules.mega_moe.backends.bf16.forward.graph import build_forward_graph
 from hyper_multicore.modules.mega_moe.hot_replica.bf16.pipeline import ReplicaPipeline
-from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskSplitValue, TaskType
+from hyper_multicore.modules.mega_moe.topology import TaskSplitValue
+from hyper_multicore.scheduler.config import RuntimeConfigC, TaskDescC, TaskType
 from hyper_multicore.scheduler.runtime import allocate_runtime_config
 from tests.common.mark_utils import arg_mark
 

@@ -321,7 +321,7 @@ class TestMegaKernelProfileLayout(unittest.TestCase):
                         return_value=3,
                     ) as get_rank,
                     patch(
-                        "hyper_multicore.modules.mega_gate.plan.prepare_mega_kernel_diagnostics",
+                        "hyper_multicore.modules.mega_gate.plan.prepare_execution_plan",
                         side_effect=prepare_runtime,
                     ),
                     patch(

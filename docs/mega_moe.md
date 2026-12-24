@@ -75,7 +75,7 @@ output = experts(
 ### 执行预设
 
 `MegaMoeExperts(...)` 和 `MegaMoeExperts(..., preset="aiv_bound")` 等价。
-[预设文件](../hyper_multicore/modules/mega_moe/presets/aiv_bound.yaml)随 wheel 安装。
+[预设文件](../operators/mega_moe/python/presets/aiv_bound.yaml)随 wheel 安装。
 每个进程在首个适用的执行器构造时读取一次。后续实例复用解析结果，前反向只使用已确定的配置。
 文件按构造参数分组，`numerics_options` 管理归并顺序，`tuning_options` 管理通信和路由优化，
 `tuning_options.scheduler` 管理调度。表中的值为实例构造完成后的有效值，选项对象中可继承的字段以 `None` 表示未指定。

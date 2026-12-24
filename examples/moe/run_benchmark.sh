@@ -26,8 +26,9 @@ fi
 CANN_ENV_FILE="${CANN_ENV_FILE:-/usr/local/Ascend/cann/set_env.sh}"  # codespell:ignore cann
 NATIVE_ENV_FILE="${NATIVE_ENV_FILE:-}"
 if [[ -z "$NATIVE_ENV_FILE" ]]; then
-    if [[ -f "$ROOT/build/native/payload/hyper_multicore/lib/set_env.bash" ]]; then
-        NATIVE_ENV_FILE="$ROOT/build/native/payload/hyper_multicore/lib/set_env.bash"
+    if [[ -f "$ROOT/build/stage/hyper_multicore/lib/set_env.bash" ]]; then
+        export PYTHONPATH="$ROOT/build/stage${PYTHONPATH:+:$PYTHONPATH}"
+        NATIVE_ENV_FILE="$ROOT/build/stage/hyper_multicore/lib/set_env.bash"
     else
         NATIVE_ENV_FILE=$(command -v hyper_multicore_set_env.bash) || die "activate the installed component environment"
     fi

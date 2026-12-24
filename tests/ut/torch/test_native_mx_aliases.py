@@ -46,10 +46,10 @@ void Capture(const ByteBuffers&, const at::Tensor&, const at::Tensor&,
 }
 #define HYPER_EXEC_NPU_CMD_EXT(api, ...) launch_test::Capture(__VA_ARGS__)
 """)
-    byte_header = native_source(Path("hyper_multicore/torch/csrc/mxfp8_byte_tensor_list.h"), tmp_path)
+    byte_header = native_source(Path("operators/mega_moe/torch/csrc/mxfp8_byte_tensor_list.h"), tmp_path)
     shutil.copy2(byte_header, tmp_path / "csrc/mxfp8_byte_tensor_list.h")
-    source = native_source(Path("hyper_multicore/torch/csrc/mega_moe_mxfp8.cpp"), tmp_path)
-    contract = Path("hyper_multicore/ops/common/mega_moe/contracts/mx_launch_descriptor.h")
+    source = native_source(Path("operators/mega_moe/torch/csrc/mega_moe_mxfp8.cpp"), tmp_path)
+    contract = Path("operators/mega_moe/native/common/mega_moe/contracts/mx_launch_descriptor.h")
     contract_source = native_source(contract, tmp_path)
     contract_target = tmp_path / "common/mega_moe/contracts/mx_launch_descriptor.h"
     contract_target.parent.mkdir(parents=True, exist_ok=True)

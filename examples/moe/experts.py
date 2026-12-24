@@ -25,7 +25,6 @@ from torch import nn
 
 from examples._layers import SwiGLUMLP
 from examples._native import GroupedExperts
-from examples.moe.gate import Gate
 from hyper_multicore import MegaMoeExperts
 
 if TYPE_CHECKING:
@@ -137,6 +136,9 @@ class MoeTransformerBlock(nn.Module):
         """Initialize the router, routed experts, and shared expert."""
         super().__init__()
         self.config = config
+        # NativeExperts also serves as the reference for a standalone expert wheel.
+        from examples.moe.gate import Gate
+
         self.gate = Gate(
             hidden_size=config.hidden_size, num_experts=config.num_experts, top_k=config.top_k,
             routed_scaling_factor=config.routed_scaling_factor, use_mega_gate="gate" in mega_kernels,

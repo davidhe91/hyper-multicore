@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 import unittest
 from unittest.mock import patch
 import pytest
@@ -222,22 +222,27 @@ def test_annotation_failures_keep_base_trace_at_pending_limit():
     runtime = _FakeRuntime()
     profiler = torch_profiler.profile(detailed_task_names=True, max_pending_calls=1)
 
-    def capture_failed(granularity):
+    def capture_failed(granularity: str) -> None:
+        """Simulate missing invocation metadata."""
         del granularity
         raise ValueError("missing Wave metadata")
 
-    def annotate_failed(granularity):
+    def annotate_failed(granularity: str) -> Callable[[dict], None]:
+        """Return an annotator which fails after a partial edit."""
         del granularity
-        def annotate(trace):
+        def annotate(trace: dict) -> None:
+            """Fail after editing one event."""
             next(item for item in trace["traceEvents"] if item["ph"] == "X")["name"] = "Partial"
             raise ValueError("invalid Wave membership")
 
         return annotate
 
-    def capture_succeeded(granularity):
+    def capture_succeeded(granularity: str) -> Callable[[dict], None]:
+        """Return a valid trace annotator."""
         assert granularity == "task"
 
-        def annotate(trace):
+        def annotate(trace: dict) -> None:
+            """Label the recorded tile."""
             event = next(item for item in trace["traceEvents"] if item["ph"] == "X")
             event["name"] += "_tile_6"
 
@@ -358,6 +363,79 @@ class TestTorchMegaKernelProfiler(unittest.TestCase):
     def tearDown(self) -> None:
         """Reset the process-local diagnostic session after each test."""
         _reset_active_session_for_test()
+
+    @arg_mark(plat_marks=["cpu_linux", "cpu_macos"], level_mark="level0",
+              card_mark="allcards", essential_mark="essential")
+    def test_trace_callback_uses_ordinary_launch(self):
+        """Feature: Reentrant execution during trace export.
+        Description: Run a model from the callback at a step boundary and at context exit.
+        Expectation: Both use ordinary arguments without consuming or recycling a pending buffer.
+        """
+        ordinary = LaunchArguments(None, None, object(), None)
+        context = SimpleNamespace(ordinary_arguments=lambda: ordinary)
+        actions = []
+
+        def export(session: torch_profiler.ProfilerSession) -> None:
+            """Record each callback's actual execution path."""
+            with session.prepare_call(context) as nested:
+                actions.append(nested.arguments is ordinary)
+            with self.assertRaisesRegex(RuntimeError, "capture cleanup"):
+                session.acquire_call(_FakeRuntime(), None, "forward")
+
+        with patch.object(torch_profiler.torch, "npu", _FakeNpu(), create=True), \
+                patch.object(torch_profiler.torch, "empty", return_value=_FakeProfileBuffer(b"1000")) as reserve, \
+                torch_profiler.profile(schedule=schedule(wait=0, warmup=0, active=1), on_trace_ready=export) as session:
+            session.acquire_call(_FakeRuntime(), None, "forward").complete()
+            session.step()
+            self.assertTrue(session.should_prepare_call())
+            session.acquire_call(_FakeRuntime(), None, "backward").complete()
+        self.assertEqual(actions, [True, True])
+        self.assertEqual(reserve.call_count, 1)
+
+    @arg_mark(plat_marks=["cpu_linux", "cpu_macos"], level_mark="level0",
+              card_mark="allcards", essential_mark="essential")
+    def test_wait_failure_retains_buffer_until_verified_retry(self):
+        """Feature: Profile storage lifetime.
+        Description: Fail synchronization both on exit and when another session tries to recover.
+        Expectation: No release or read until a successful wait, even across different sessions.
+        """
+        buffer = _FakeProfileBuffer(b"1000")
+        npu = _FakeNpu()
+        primary = ValueError("model failure")
+        with patch.object(torch_profiler.torch, "npu", npu, create=True), \
+                patch.object(torch_profiler.torch, "empty", return_value=buffer), \
+                patch.object(npu, "synchronize", side_effect=[RuntimeError("wait"), RuntimeError("retry"), None]):
+            with self.assertRaises(ValueError) as error:
+                with torch_profiler.profile() as profiler:
+                    profiler.acquire_call(_FakeRuntime(), None, "forward").complete()
+                    raise primary
+            self.assertIs(error.exception, primary)
+            self.assertIsNone(_get_active_session())
+            self.assertFalse(buffer.storage.released)
+            with self.assertRaisesRegex(RuntimeError, "retry"):
+                with torch_profiler.profile():
+                    self.fail("unconfirmed device work must block another capture")
+            self.assertIsNone(_get_active_session())
+            self.assertEqual(buffer.storage.resize_calls, 0)
+            with torch_profiler.profile():
+                self.assertTrue(buffer.storage.released)
+            self.assertEqual(buffer.storage.resize_calls, 1)
+            self.assertEqual(buffer.cpu_calls, 0)
+
+    @arg_mark(plat_marks=["cpu_linux", "cpu_macos"], level_mark="level0",
+              card_mark="allcards", essential_mark="essential")
+    def test_invalid_tags_rejected_before_reservation(self):
+        """Feature: Profile input validation.
+        Description: Provide invalid tags and a failing cleanup callback.
+        Expectation: Preserve the tag error without allocating a buffer or cancelling a launch.
+        """
+        with torch_profiler.profile() as profiler, \
+                patch.object(profiler, "acquire_call") as reserve:
+            reserve.return_value.cancel.side_effect = RuntimeError("cleanup")
+            for tags in ({"bad": 1}, {1: "bad"}, ["bad"]):
+                with self.assertRaisesRegex(TypeError, "tags"):
+                    profiler.prepare_call(SimpleNamespace(tags=tags))
+            reserve.assert_not_called()
 
     @arg_mark(plat_marks=["cpu_linux", "cpu_macos"], level_mark="level0",
               card_mark="allcards", essential_mark="essential")

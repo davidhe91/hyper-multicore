@@ -116,7 +116,7 @@ def test_shared_tiling_failure_reports_rank_and_local_cause(monkeypatch, rank):
     resources = SimpleNamespace(spec=spec, workspace=workspace, prepare_auto_workspace=Mock(), placement=None)
     layer = SimpleNamespace(
         ep_size=2, _planner=None, _prepare_forward_inputs=Mock(return_value=(hidden, (hidden, hidden), None)),
-        _get_execution_resources=Mock(return_value=resources),
+        execution_resources=Mock(return_value=resources),
         _backend=SimpleNamespace(prepare_shared_tilings=backend.prepare_shared_tilings, forward=Mock()),
     )
     # pylint: disable-next=protected-access

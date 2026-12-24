@@ -127,7 +127,8 @@ Most guides are in Chinese.
 
 | Task | Guide |
 | --- | --- |
-| Choose a PyTorch component | [Python APIs](hyper_multicore/README.md) · [MegaGate](docs/mega_gate.md) · [MegaMoE](docs/mega_moe.md) · [MegaMHC](docs/mega_mhc.md) |
+| Choose a PyTorch component | [Python APIs](src/hyper_multicore/README.md) · [MegaGate](docs/mega_gate.md) · [MegaMoE](docs/mega_moe.md) · [MegaMHC](docs/mega_mhc.md) |
+| SDK | [SDK development](sdk/README.md) · [Component contract](sdk/docs/CONTRACT.md) · [SDK API inventory](sdk/docs/API.md) |
 | Build and install a wheel | [Build guide](docs/build.md) |
 | Integrate components and reuse model weights | [Model integration and examples](examples/README.md) |
 | Share the load of busy experts across ranks | [HotReplica guide](docs/hot_replica.md) · [Design](docs/design/hot_replica_design.md) |

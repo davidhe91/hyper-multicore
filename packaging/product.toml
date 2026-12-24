@@ -1,0 +1,5 @@
+name = "hyper-multicore"
+components = ["mega_moe", "mega_mhc", "mega_gate"]
+
+[api]
+scopes = ["public", "experimental"]

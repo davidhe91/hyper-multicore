@@ -28,7 +28,7 @@ import torch
 
 from hyper_multicore import MegaMoeExperts, MegaMoeRecomputeOptions, SwiGLUParameters
 from hyper_multicore.diagnostics.common.graph import validate_mega_kernel_diagnostic_contract
-from hyper_multicore.modules.mega_moe import invocation, workspace
+from hyper_multicore.modules.mega_moe import invocation, transport, workspace
 from hyper_multicore.modules.mega_moe.backends.mxfp8 import (
     backend, execution, replica_backend, replica_execution, replica_graph, shared_expert,
 )
@@ -912,6 +912,27 @@ def _shared_replica_spec(dispatch, experts, *, priority=True, replay=False):
                        apply_probs_before_fc2=True, shared_intermediate_size=1792, shared_single_axis=True,
                        shared_stage_endpoints=('down', 'dx') if priority else (None, None),
                        recompute=MegaMoeRecomputeOptions(permute=replay, activation=replay, shared='full'))
+
+
+@pytest.mark.parametrize("stripe,expected", [(False, {0}), (True, {0, 5})])
+def test_packed_replica_channel_contract(stripe, expected, dense_tiler):
+    """Validate actual queue assignments across the graph and the shared owner check."""
+    del dense_tiler
+    spec = _shared_replica_spec('push', 320)
+    tilings = shared_expert.prepare_shared_tilings(spec, 4096, 'cpu', with_backward=False)
+    channels = set()
+    validate = transport.validate_channel_owners
+
+    def observe(assignments):
+        observed = list(assignments)
+        channels.update(qp for _, qp, _ in observed)
+        validate(observed)
+
+    with patch.object(transport, "validate_channel_owners", side_effect=observe):
+        replica_graph.build_mxfp8_runtime(
+            spec, forward=True, home_experts=8, guest_bands=True, stripe=stripe,
+            shared_tilings=tilings, packed_input=True, row_only_input=True)
+    assert channels == expected
 
 
 @pytest.mark.parametrize("phase", ("F", "R", "B"))

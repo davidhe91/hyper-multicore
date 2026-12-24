@@ -72,3 +72,28 @@ inline aclTensorList* ConvertTypeV2(const std::vector<TensorStructPtr>&) { retur
 inline void add_param_to_buf(int64_t) {}
 inline void add_param_to_buf(at::TensorList) {}
 '''
+
+
+def native_includes(root: Path, work: Path) -> list[str]:
+    """Use production headers from the matching sources and wire constants from the tested package."""
+    checkout = Path(__file__).resolve().parents[2]
+    directories = ("sdk/runtime/device", "sdk/include/hmc_sdk", "operators/mega_moe/native/common")
+    if not all((checkout / path).is_dir() for path in directories):
+        headers = work / "source-headers"
+        with tarfile.open(checkout / "hyper-multicore.tar") as archive:
+            for member in archive:
+                path = Path(member.name)
+                if not member.isfile() or path.suffix not in {".h", ".hpp", ".inc"} or ".." in path.parts:
+                    continue
+                # CI bundles can have a single checkout prefix. Do not extract links or unrelated files.
+                for relative in (path, Path(*path.parts[1:])):
+                    if any(relative.is_relative_to(directory) for directory in directories):
+                        destination = headers / relative
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        with archive.extractfile(member) as stream, destination.open("xb") as output:
+                            output.write(stream.read())
+                        break
+        checkout = headers
+    paths = [checkout / "sdk/runtime/device", checkout / "operators/mega_moe/native",
+             Path(__file__).parent, root / "hyper_multicore"]
+    return [flag for path in paths for flag in ("-I", str(path))]

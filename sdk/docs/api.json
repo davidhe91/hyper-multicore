@@ -1,0 +1,356 @@
+{
+  "version": 1,
+  "targets": [
+    "arch22",
+    "arch35"
+  ],
+  "runtime": {
+    "base": {
+      "hyper_multicore": [
+        "diagnostics",
+        "runtime",
+        "scheduler",
+        "torch"
+      ],
+      "hyper_multicore.runtime": [
+        "CoreSpec",
+        "DEFAULT_CORE_SPEC",
+        "get_device_core_spec",
+        "load_native",
+        "load_torch_npu",
+        "query_npu_arch",
+        "validate_native_compatibility",
+        "PlanWriter",
+        "TaskBinding",
+        "TilePartition",
+        "program_tasks",
+        "task_binding",
+        "prepare_execution_plan",
+        "execute_plan",
+        "active_session"
+      ],
+      "hyper_multicore.scheduler": [
+        "ComputeGraph",
+        "DynamicType",
+        "OpType",
+        "OperatorNode",
+        "SplitSpec",
+        "TensorEffect",
+        "TensorSpec",
+        "RuntimeConfigC",
+        "SwiGluTilingDataC",
+        "TaskAiCoreType",
+        "TaskDescC",
+        "TaskType",
+        "TensorDescC",
+        "align_event_capacity",
+        "allocate_runtime_config",
+        "build_runtime_config",
+        "copy_runtime_config",
+        "event_pair",
+        "serialize_runtime_config",
+        "validate_runtime_queues",
+        "validate_task_bounds",
+        "install_strided_worker_queues",
+        "install_worker_queues",
+        "place_vector_candidates",
+        "serialize_worker_queues",
+        "worker_tasks",
+        "ACTIVATION_TASKS",
+        "ATOMIC_ADD_VALUE_LEN",
+        "EVENT_INVALID_ID",
+        "EVENT_PAIR_FLAG",
+        "EXPLICIT_QUEUE_LAYOUT",
+        "EXPLICIT_QUEUE_LAYOUTS",
+        "FAST_DEPENDENCY_POLL_INTERVAL_US",
+        "INVALID_PROFILE_OWNER_ID",
+        "MAX_READY_LOOKAHEAD",
+        "MAX_TENSOR_DIMS",
+        "MIN_EVENT_CAPACITY",
+        "READY_CACHE_LINE_BYTES",
+        "RUNTIME_HEADER_BYTES",
+        "SITU_RUNTIME_PROTOCOL_VERSION",
+        "SITU_TASKS",
+        "SPLIT_QUEUE_LAYOUT",
+        "WAIT_HEAD"
+      ],
+      "hyper_multicore.diagnostics": [
+        "DiagnosticAction",
+        "MegaKernelDiagnostics",
+        "TaskDumpTensorView",
+        "TaskDumpTensorViewContext",
+        "bind_graph_tensor_ports",
+        "is_tensor_dump_active",
+        "operator_stage_name",
+        "prepare_mega_kernel_diagnostics",
+        "schedule",
+        "validate_mega_kernel_diagnostic_contract"
+      ],
+      "hyper_multicore.torch": [
+        "ops"
+      ]
+    },
+    "module": {
+      "hyper_multicore.runtime": [
+        "MulticoreModule",
+        "RuntimeOwner"
+      ]
+    },
+    "parameter_precision": {
+      "hyper_multicore.runtime": [
+        "preserve_fp32_parameters"
+      ]
+    },
+    "typed_tiling": {
+      "hyper_multicore": [
+        "tasks"
+      ],
+      "hyper_multicore.tasks": [
+        "FillConfig",
+        "fill_task_block",
+        "quant_batch_matmul_tiling",
+        "tiling_cache_context",
+        "typed_tiling"
+      ]
+    },
+    "shmem": {
+      "hyper_multicore": [
+        "shmem"
+      ],
+      "hyper_multicore.runtime": [
+        "device_ub_bytes"
+      ],
+      "hyper_multicore.shmem": [
+        "acquire",
+        "all_gather",
+        "barrier",
+        "debug_state",
+        "empty",
+        "free",
+        "get",
+        "host_barrier",
+        "put",
+        "release",
+        "root_members",
+        "runtime",
+        "signal",
+        "wait_signal"
+      ],
+      "hyper_multicore.shmem.runtime": [
+        "AllocationReplacement",
+        "AllocationSpec",
+        "RestartResult",
+        "RuntimeLease",
+        "collective",
+        "is_healthy",
+        "restart",
+        "ComponentResources",
+        "SHMEM_DEPENDENCIES",
+        "component_resources",
+        "requested_transport",
+        "runtime_transport",
+        "select_shmem_backend",
+        "PeerStreamBatch",
+        "PeerWorkers",
+        "ShmemTaskPartition",
+        "ShmemTransferEngine",
+        "ShmemTransferOptions",
+        "put_sdma",
+        "rank_order",
+        "set_transfer_engine",
+        "validate_channel_owners"
+      ]
+    }
+  },
+  "build": {
+    "NativeBuildContext": [
+      "api_version",
+      "socs",
+      "workspace",
+      "targets",
+      "host_output",
+      "run_python",
+      "check_library",
+      "layout",
+      "export_headers",
+      "variant",
+      "cxx_standard"
+    ],
+    "CommunicationTarget": [
+      "backend",
+      "npu_arch",
+      "includes",
+      "library_dir",
+      "libraries",
+      "device_output",
+      "adapter_output"
+    ]
+  },
+  "development": {
+    "hmc_sdk": [
+      "BuildPlan",
+      "ComponentSpec",
+      "FrameworkVariant",
+      "ProgramSpec",
+      "Provider",
+      "SDK_API_VERSION",
+      "link_program",
+      "load_component",
+      "resolve"
+    ],
+    "hmc_sdk.build": [
+      "include_dir"
+    ],
+    "hmc_sdk.build.native": [
+      "initialize"
+    ],
+    "hmc_sdk.build.dispatch": [
+      "DispatchTable",
+      "ProgramPlan",
+      "bind_dispatch"
+    ],
+    "hmc_sdk.build.delivery": [
+      "package",
+      "verify"
+    ],
+    "hmc_sdk.core.abi": [
+      "ATOMIC_ADD_VALUE_LEN",
+      "DEFAULT_DEPENDENCY_POLL_INTERVAL_US",
+      "DynamicDataC",
+      "EVENT_INVALID_ID",
+      "EVENT_PAIR_FLAG",
+      "EventDescC",
+      "EventType",
+      "GROUP_LIST_CACHE_LINE_BYTES",
+      "INVALID_PROFILE_DESC_ID",
+      "INVALID_PROFILE_OWNER_ID",
+      "MAX_INPUTS_PER_TASK",
+      "MAX_OUTPUTS_PER_TASK",
+      "MAX_TENSOR_DIMS",
+      "MIN_CUBE_WORKER_CAPACITY",
+      "MIN_EVENT_CAPACITY",
+      "MIN_GROUP_LIST_CAPACITY",
+      "READY_CACHE_LINE_BYTES",
+      "RUNTIME_PROTOCOL_VERSION",
+      "RuntimeConfigC",
+      "TaskAiCoreType",
+      "TaskDescC",
+      "TensorDescC",
+      "align_event_capacity",
+      "event_pair"
+    ],
+    "hmc_sdk.core.graph": [
+      "ComputeGraph",
+      "OperatorNode",
+      "SplitSpec",
+      "TensorEffect",
+      "TensorSpec",
+      "TilePartition"
+    ],
+    "hmc_sdk.core.layout": [
+      "DenseLayout"
+    ],
+    "hmc_sdk.core.queues": [
+      "EXPLICIT_QUEUE_LAYOUT",
+      "EXPLICIT_QUEUE_LAYOUTS",
+      "FIFO_CANDIDATE_QUEUE_LAYOUT",
+      "MAX_READY_LOOKAHEAD",
+      "PRIORITY_QUEUE_LAYOUT",
+      "Placement",
+      "QueueView",
+      "RESCAN_WINDOW",
+      "SPLIT_QUEUE_LAYOUT",
+      "WAIT_HEAD",
+      "WorkerTasks",
+      "encode_queues",
+      "place_queues",
+      "place_vector_candidates",
+      "read_queue",
+      "strided_views"
+    ],
+    "hmc_sdk.core.resources": [
+      "CoreSpec"
+    ],
+    "hmc_sdk.core.runtime": [
+      "RUNTIME_FIXED_BYTES",
+      "RUNTIME_HEADER_BYTES",
+      "TASK_DESC_SIZE",
+      "allocate_runtime_config",
+      "copy_runtime_config",
+      "runtime_config_serialized_size",
+      "runtime_config_task_capacity",
+      "runtime_cube_worker_capacity",
+      "serialize_runtime_config",
+      "validate_runtime_queues",
+      "validate_task_bounds",
+      "worker_group_capacity"
+    ],
+    "hmc_sdk.core.worker_queues": [
+      "EXPLICIT_QUEUE_LAYOUT",
+      "EXPLICIT_QUEUE_LAYOUTS",
+      "FIFO_CANDIDATE_QUEUE_LAYOUT",
+      "MAX_READY_LOOKAHEAD",
+      "PRIORITY_QUEUE_LAYOUT",
+      "RESCAN_WINDOW",
+      "SPLIT_QUEUE_LAYOUT",
+      "WAIT_HEAD",
+      "WorkerQueueC",
+      "install_strided_worker_queues",
+      "install_worker_queues",
+      "place_vector_candidates",
+      "serialize_worker_queues",
+      "worker_queue_bounds",
+      "worker_tasks"
+    ],
+    "hmc_sdk.core.writer": [
+      "Plan",
+      "PlanWriter",
+      "TaskSpan",
+      "compile_plan"
+    ],
+    "hmc_sdk.providers.comm.lease": [
+      "CommunicationRuntime",
+      "RuntimeLease"
+    ],
+    "hmc_sdk.providers.comm.options": [
+      "ShmemTaskPartition",
+      "ShmemTransferEngine",
+      "ShmemTransferOptions",
+      "TransferDescriptor",
+      "set_transfer_engine"
+    ],
+    "hmc_sdk.providers.comm.peers": [
+      "PeerWorkers",
+      "rank_order",
+      "validate_channel_owners"
+    ],
+    "hmc_sdk.providers.comm.streams": [
+      "PeerStreamBatch"
+    ]
+  },
+  "headers": [
+    "hmc_sdk/comm/cann/device.h",
+    "hmc_sdk/comm/cann/signal.h",
+    "hmc_sdk/comm/data_plane/dual_qp_put.h",
+    "hmc_sdk/comm/data_plane/dual_qp_rma.h",
+    "hmc_sdk/comm/data_plane/dual_qp_split.h",
+    "hmc_sdk/comm/data_plane/generation.h",
+    "hmc_sdk/comm/data_plane/mte_rma.h",
+    "hmc_sdk/comm/data_plane/rma.h",
+    "hmc_sdk/comm/data_plane/sync.h",
+    "hmc_sdk/comm/data_plane/transfer_chunking.h",
+    "hmc_sdk/comm/data_plane/udma_gather.h",
+    "hmc_sdk/local_tiles.h",
+    "hmc_sdk/runtime/aiv_pipeline_worker.h",
+    "hmc_sdk/runtime/cycle_trace_recorder.h",
+    "hmc_sdk/runtime/graph_runtime_reader.h",
+    "hmc_sdk/runtime/mm_tile.h",
+    "hmc_sdk/runtime/native_runtime_reader.h",
+    "hmc_sdk/runtime/program_worker.h",
+    "hmc_sdk/runtime/runtime_config.hpp",
+    "hmc_sdk/runtime/runtime_storage_bounds.h",
+    "hmc_sdk/runtime/runtime_storage_bounds_host.h",
+    "hmc_sdk/runtime/task_tensor_dump.h",
+    "hmc_sdk/runtime/worker_ready_queue.h"
+  ]
+}

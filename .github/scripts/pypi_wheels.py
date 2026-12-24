@@ -28,11 +28,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
-from packaging.utils import parse_wheel_filename
-from packaging.version import Version
-
 from _hyper_multicore_bootstrap import load_module
 from pypi_wheel import PLATFORM, inspect_wheel
+
+from packaging.utils import parse_wheel_filename
+from packaging.version import Version
 
 PROJECT = "hyper-multicore"
 REPOSITORY = f"mindspore-ai/{PROJECT}"
@@ -83,14 +83,16 @@ def _check_build(source: str, version: str, directory: str) -> str:
 
 def _release_inputs(root: Path, commit: str) -> tuple[dict, list[tuple[str, str]]]:
     """Read the selected sources as data, using the trusted build helpers from master."""
-    guard = load_module("build_publication").SourceGuard(root)
+    catalog = load_module("products").select(None)
+    guard = load_module("build_publication").SourceGuard(root, catalog.components)
     identity, _ = guard.frozen
     if identity["build_commit"] != commit:
         raise ValueError("The selected checkout does not match the resolved commit")
-    config = root / "hyper_multicore/_build"
-    matrix = (config / "frameworks.lock.json").read_bytes()
+    matrix = (root / "packaging/frameworks.lock.json").read_bytes()
+    if matrix != (root / "sdk/tools/frameworks.lock.json").read_bytes():
+        raise ValueError("SDK framework snapshot differs from the release matrix")
     lock = json.loads(matrix)
-    dependencies = (config / "dependencies.lock.json").read_bytes()
+    dependencies = (root / "sdk/third_party/manifests/dependencies.lock.json").read_bytes()
     guard.check_source()
     expected = {
         **identity,

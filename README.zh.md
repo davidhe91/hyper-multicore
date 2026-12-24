@@ -111,7 +111,8 @@ source "$(command -v hyper_multicore_set_env.bash)"
 
 | 需求 | 阅读入口 |
 | --- | --- |
-| 选择 PyTorch 组件 | [Python 接口](hyper_multicore/README.md) · [MegaGate](docs/mega_gate.md) · [MegaMoE](docs/mega_moe.md) · [MegaMHC](docs/mega_mhc.md) |
+| 选择 PyTorch 组件 | [Python 接口](src/hyper_multicore/README.md) · [MegaGate](docs/mega_gate.md) · [MegaMoE](docs/mega_moe.md) · [MegaMHC](docs/mega_mhc.md) |
+| SDK | [仓外开发](sdk/README.md) · [组件契约](sdk/docs/CONTRACT.md) · [可用接口清单](sdk/docs/API.md) |
 | 构建和安装 wheel | [构建指南](docs/build.md) |
 | 接入已有模型并复用权重 | [模型接入与示例](examples/README.md) |
 | 跨卡分担热点专家的计算 | [HotReplica 指南](docs/hot_replica.md) · [设计](docs/design/hot_replica_design.md) |
