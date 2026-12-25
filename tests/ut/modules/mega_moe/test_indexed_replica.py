@@ -27,7 +27,9 @@ from hyper_multicore.experimental import (
     HotReplicaPlanner, MegaMoePriorityOptions, MegaMoeSchedulerOptions, MegaMoeTuningOptions,
     MoonEPPlanner, PhaseScheduleOptions, VectorScheduleOptions,
 )
+from hyper_multicore import _collective
 from hyper_multicore.modules.mega_moe import heap_manager, transport
+from hyper_multicore.modules.mega_moe.heap_manager import _HeapManager
 from hyper_multicore.modules.mega_moe import spec as spec_module
 from hyper_multicore.modules.mega_moe.backends.mxfp8 import fused_route
 from hyper_multicore.modules.mega_moe.backends.mxfp8.execution import _reduction_span
@@ -493,11 +495,11 @@ def test_replica_edges_use_current_root_and_epoch():
     """Probe through the real heap lease, including a failed probe and a restart."""
     tensor, group = torch.empty(1, 64, dtype=torch.bfloat16), object()
     with patch.object(heap_manager.shmem, "root_members", return_value=(2, 5)):
-        manager = heap_manager._HeapManager(group, tensor)
+        manager = _HeapManager(group, tensor)
     full = ((True, True), None)
     with patch.object(torch.distributed, "get_rank", return_value=0) as rank, \
             patch.object(replica_native, "_local_mte_peers", return_value=full[0]) as probe, \
-            patch.object(replica_native._collective, "exchange") as exchange:
+            patch.object(_collective, "exchange") as exchange:
         exchange.side_effect = [[full], [full, ((False, True), None)], [full, full]]
         with pytest.raises(RuntimeError, match="SHMEM Root"):
             replica_native.a5_mte_edges(tensor, manager)

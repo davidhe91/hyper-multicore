@@ -89,6 +89,23 @@ def _late_gradients(cfg, math, comm, gradients, cores, count):
     return sorted(borrowed, key=lambda t: cfg.all_tasks[t].task_index)
 
 
+def _move_gradient_tasks(
+    borrowed, vectors, source, math, candidates, fifo, depths, target, comm, prefix, candidate_depths, cores,
+    depth):
+    # Drain both Dispatch stages first. Ready gradients precede deferred X
+    # quantization, while Combine and RestoreDx retain their original FIFO.
+    """Reorder gradient work while retaining producer dependencies."""
+    selected = set(borrowed)
+    vectors[source] = [t for t in math if t not in selected]
+    primary = sum(t not in candidates and t not in fifo for t in vectors[source])
+    depths[source] = max(1, min(depths[source], primary))
+    vectors[target] = comm[:prefix] + borrowed + comm[prefix:]
+    depths[target] = 1
+    candidates.update(selected)
+    fifo.update(t for t in comm[prefix:] if t not in candidates)
+    candidate_depths[cores + target] = depth
+
+
 def finalize_backward_vector_schedule(host: MXFP8Runtime, spec: MegaMoeSpec) -> MXFP8Runtime:
     """Share gradients within a core only when all pairs preserve Dispatch progress."""
     phase = spec.backward_schedule
@@ -116,17 +133,9 @@ def finalize_backward_vector_schedule(host: MXFP8Runtime, spec: MegaMoeSpec) -> 
             return host
         prefix, depth = windows
 
-        # Drain both Dispatch stages first. Ready gradients precede deferred X
-        # quantization, while Combine and RestoreDx retain their original FIFO.
-        selected = set(borrowed)
-        vectors[source] = [t for t in math if t not in selected]
-        primary = sum(t not in candidates and t not in fifo for t in vectors[source])
-        depths[source] = max(1, min(depths[source], primary))
-        vectors[target] = comm[:prefix] + borrowed + comm[prefix:]
-        depths[target] = 1
-        candidates.update(selected)
-        fifo.update(t for t in comm[prefix:] if t not in candidates)
-        candidate_depths[cores + target] = depth
+        _move_gradient_tasks(
+            borrowed, vectors, source, math, candidates, fifo, depths, target, comm, prefix, candidate_depths,
+            cores, depth)
 
     result = install_worker_queues(
         cfg, cubes, vectors, cube_ready_depth=cfg.worker_queues[0].ready_depth,

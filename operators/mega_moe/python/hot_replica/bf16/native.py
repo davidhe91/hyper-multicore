@@ -14,6 +14,9 @@
 # ============================================================================
 """Load the private HotReplica communication and count kernels."""
 
+from __future__ import annotations
+
+from typing import Any
 import ctypes
 import importlib
 import importlib.util
@@ -47,7 +50,7 @@ def _local_mte_peers(tensor, rank, ranks):
     return tuple(value == 1 for value in peers.tolist())
 
 
-def a5_mte_edges(tensor, manager):
+def a5_mte_edges(tensor: torch.Tensor, manager: Any) -> Any:
     """Agree on bidirectional replica edges once per attached heap epoch."""
     epoch = manager.epoch
     cached = _MTE_EDGES.get(manager)

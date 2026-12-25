@@ -160,6 +160,21 @@ __aicore__ inline int64_t FullSourcePrefix(const MetadataLayout& layout, Metadat
     return prefix;
 }
 
+template <bool Summarize>
+__aicore__ inline void LoadSourceCounts(const MetadataLayout &layout, MetadataScratch &scratch, GM_ADDR input,
+                                        int32_t begin, int32_t owned, int32_t prefix_words) {
+  const auto &[p, e, rank, hidden, stride, local, row_stride, header, span, offset_unit_bytes, size_unit_bytes] =
+    layout;
+  auto &[counts, out, length, groups] = scratch;
+  if constexpr (Summarize) {
+    Load(counts, input, span);
+  } else {
+    Load(counts[prefix_words], input + static_cast<int64_t>(begin) * row_stride * 4,
+         static_cast<int64_t>(owned - 1) * row_stride + e + header);
+    if (prefix_words) Load(counts, input, header);
+  }
+}
+
 template <bool Summarize, typename Validation>
 __aicore__ inline void BuildSourceMetadata(const MetadataLayout& layout, MetadataScratch& scratch,
     GM_ADDR input, GM_ADDR offsets, GM_ADDR sizes, GM_ADDR summary,
@@ -170,13 +185,7 @@ __aicore__ inline void BuildSourceMetadata(const MetadataLayout& layout, Metadat
     // Summary also consumes destination columns. Other entries need only
     // their source rows; preserve the global mask separately on later groups.
     const int32_t prefix_words = header && begin ? 8 : 0;
-    if constexpr (Summarize) {
-        Load(counts, input, span);
-    } else {
-        Load(counts[prefix_words], input + static_cast<int64_t>(begin) * row_stride * 4,
-             static_cast<int64_t>(owned - 1) * row_stride + e + header);
-        if (prefix_words) Load(counts, input, header);
-    }
+    LoadSourceCounts<Summarize>(layout, scratch, input, begin, owned, prefix_words);
     for (int32_t source = begin; source < begin + owned; ++source) {
         const int64_t base = Summarize ? static_cast<int64_t>(source) * row_stride :
             prefix_words + static_cast<int64_t>(source - begin) * row_stride;
@@ -236,6 +245,17 @@ __aicore__ inline void LoadDestinationColumns(LocalTensor<int32_t> counts, GM_AD
     WaitFlag<HardEvent::MTE2_S>(0);
 }
 
+__aicore__ inline void SetWaveDestination(__gm__ MulticoreMx::WaveDestination *wave_destinations, int32_t dest,
+                                          int32_t local, int32_t j, int64_t prefix, uint32_t &tile_prefix,
+                                          int64_t source_prefix, int32_t compute_rows) {
+  if (wave_destinations != nullptr) {
+    auto entry = wave_destinations + dest * local + j;
+    AscendC::WriteGmByPassDCache(&entry->row_begin, static_cast<uint32_t>(prefix));
+    AscendC::WriteGmByPassDCache(&entry->tile_begin, tile_prefix);
+    tile_prefix += source_prefix / compute_rows + (source_prefix % compute_rows != 0);
+  }
+}
+
 template <typename Validation>
 __aicore__ inline void BuildDestinationMetadata(const MetadataLayout& layout, MetadataScratch& scratch,
     GM_ADDR input, GM_ADDR offsets, GM_ADDR sizes, int32_t begin, int32_t owned,
@@ -279,12 +299,7 @@ __aicore__ inline void BuildDestinationMetadata(const MetadataLayout& layout, Me
                 groups.SetValue(j, prefix + source_prefix);
                 source_prefix += SumCounts(counts, base, step, rank, p, unchecked);
             }
-            if (wave_destinations != nullptr) {
-                auto entry = wave_destinations + dest * local + j;
-                AscendC::WriteGmByPassDCache(&entry->row_begin, static_cast<uint32_t>(prefix));
-                AscendC::WriteGmByPassDCache(&entry->tile_begin, tile_prefix);
-                tile_prefix += source_prefix / compute_rows + (source_prefix % compute_rows != 0);
-            }
+            SetWaveDestination(wave_destinations, dest, local, j, prefix, tile_prefix, source_prefix, compute_rows);
             prefix += source_prefix;
             if (dest == rank) groups.SetValue(j, prefix);
         }

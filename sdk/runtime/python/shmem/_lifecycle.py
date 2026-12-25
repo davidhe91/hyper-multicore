@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
-from .. import _collective
+from hyper_multicore import _collective
 from ._runtime import _load_native, _torch_modules
 
 if TYPE_CHECKING:
@@ -234,6 +234,12 @@ def acquire(root_group: ProcessGroup | None = None, *, heap_size_bytes: int | No
     _acquire(root_group, heap_size_bytes=heap_size_bytes, default_udma_qp_count=default_udma_qp_count)
 
 
+def _validate_heap_size(heap_size_bytes):
+    if heap_size_bytes is not None and (isinstance(heap_size_bytes, bool)
+                                        or not isinstance(heap_size_bytes, int) or heap_size_bytes <= 0):
+        raise ValueError("heap_size_bytes must be a positive integer")
+
+
 def _acquire(
     root_group: ProcessGroup | None, *, heap_size_bytes: int | None, default_udma_qp_count: int | None = None,
 ) -> None:
@@ -242,9 +248,7 @@ def _acquire(
     global _root_ranks, _device_index  # pylint: disable=global-statement
 
     with _lock:
-        if heap_size_bytes is not None and (isinstance(heap_size_bytes, bool)
-                                            or not isinstance(heap_size_bytes, int) or heap_size_bytes <= 0):
-            raise ValueError("heap_size_bytes must be a positive integer")
+        _validate_heap_size(heap_size_bytes)
         if _runtime_invalidated:
             raise RuntimeError(_INVALIDATED_RUNTIME_MESSAGE)
 

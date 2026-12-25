@@ -219,31 +219,7 @@ runtime::Result<std::string> get_unique_id() {
     std::string(reinterpret_cast<const char *>(&unique_id), sizeof(unique_id)));
 }
 
-runtime::Status initialize(const InitOptions &options) {
-  if (options.effective_bootstrap_endpoint.empty() ||
-      options.effective_bootstrap_endpoint.size() > kCannMaxEndpointBytes) {
-    return InvalidArgument("effective_bootstrap_endpoint must contain between 1 and " +
-                           std::to_string(kCannMaxEndpointBytes) +
-                           " bytes, but got size=" + std::to_string(options.effective_bootstrap_endpoint.size()));
-  }
-
-  const auto data_engine_mask = DataEngineMask(options.data_engine);
-  if (!data_engine_mask.ok()) {
-    return data_engine_mask.error();
-  }
-
-  const runtime::Status logging_status = ConfigureCannLogger();
-  if (logging_status.error_code != runtime::ErrorCode::Ok) {
-    return logging_status;
-  }
-
-  log::ErrorCapture config_store_tls_capture;
-  const int32_t tls_status = aclshmemx_set_conf_store_tls(false, nullptr, 0);
-  const std::string_view tls_detail = config_store_tls_capture.finish();
-  if (tls_status != ACLSHMEM_SUCCESS) {
-    return CannFailure("aclshmemx_set_conf_store_tls", tls_status, tls_detail);
-  }
-
+static runtime::Status ConfigureQueuePairs(const InitOptions &options) {
   if (options.data_engine == runtime::DataEngine::MteUdma) {
     const int32_t qp_status = aclshmemx_set_qp_num(ACLSHMEM_DATA_OP_UDMA, options.udma_qp_count);
     if (qp_status != ACLSHMEM_SUCCESS) {
@@ -270,6 +246,36 @@ runtime::Status initialize(const InitOptions &options) {
     }
 #endif
   }
+  return Success();
+}
+
+runtime::Status initialize(const InitOptions &options) {
+  if (options.effective_bootstrap_endpoint.empty() ||
+      options.effective_bootstrap_endpoint.size() > kCannMaxEndpointBytes) {
+    return InvalidArgument("effective_bootstrap_endpoint must contain between 1 and " +
+                           std::to_string(kCannMaxEndpointBytes) +
+                           " bytes, but got size=" + std::to_string(options.effective_bootstrap_endpoint.size()));
+  }
+
+  const auto data_engine_mask = DataEngineMask(options.data_engine);
+  if (!data_engine_mask.ok()) {
+    return data_engine_mask.error();
+  }
+
+  const runtime::Status logging_status = ConfigureCannLogger();
+  if (logging_status.error_code != runtime::ErrorCode::Ok) {
+    return logging_status;
+  }
+
+  log::ErrorCapture config_store_tls_capture;
+  const int32_t tls_status = aclshmemx_set_conf_store_tls(false, nullptr, 0);
+  const std::string_view tls_detail = config_store_tls_capture.finish();
+  if (tls_status != ACLSHMEM_SUCCESS) {
+    return CannFailure("aclshmemx_set_conf_store_tls", tls_status, tls_detail);
+  }
+
+  const auto qp_status = ConfigureQueuePairs(options);
+  if (qp_status.error_code != runtime::ErrorCode::Ok) return qp_status;
 
   aclshmemx_init_attr_t attributes{};
   attributes.my_pe = options.root_rank;

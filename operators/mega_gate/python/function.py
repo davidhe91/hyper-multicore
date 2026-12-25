@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from types import ModuleType
 
 import torch
@@ -77,7 +78,8 @@ def _launch_route_grad(
     diagnostics = plan.route_grad_k1_diagnostics if top_k == 1 else plan.route_grad_diagnostics
     inputs = (logits, route_scores, selected_scores, normalization_denominator, expert_indices, grad_routing_weights)
 
-    def submit(runtime, _, buffer):
+    def submit(runtime: torch.Tensor, _: Any, buffer: torch.Tensor) -> torch.Tensor:
+        """Submit the gradient and expose its output for diagnostics."""
         result = _native_ops()._mega_gate_route_grad(  # pylint: disable=protected-access
             *inputs, runtime, buffer, top_k=top_k, routed_scaling_factor=routed_scaling_factor,
         )
@@ -87,7 +89,8 @@ def _launch_route_grad(
 
     parameters = []
 
-    def bindings():
+    def bindings() -> list:
+        """Bind host positions for the RouteGrad tail."""
         # The zero-task ACLNN tail uses Host positions 9/10, never Device workspace pointers.
         runtime = diagnostics.runtime_config_tensor
         parameters.extend((selected_scores, normalization_denominator, grad_routing_weights, route_scores,

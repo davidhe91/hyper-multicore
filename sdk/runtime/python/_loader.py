@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from typing import Iterator
 import ctypes
 import json
 from functools import lru_cache
@@ -216,7 +217,7 @@ def native_ready(kind: str) -> bool:
 
 
 @contextmanager
-def native_loading(kind: str):
+def native_loading(kind: str) -> Iterator[bool]:
     """Serialize initial registration and make partial native initialization failures terminal."""
     global _native_failure
     with _NATIVE_LOCK:

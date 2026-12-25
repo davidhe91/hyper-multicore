@@ -24,6 +24,7 @@ from pathlib import Path
 
 import hyper_multicore
 from tests.common.native_sources import native_includes
+from tests.common.mark_utils import arg_mark
 from hyper_multicore.diagnostics.common.runtime import DeviceDiagnosticMode
 from hyper_multicore.tasks.gmm import GroupedMatmulTaskMode
 from hyper_multicore.tasks.alltoall import ShmemTaskPartition
@@ -70,7 +71,6 @@ from hyper_multicore.scheduler.runtime import (
 from hyper_multicore.scheduler.worker_queues import (
     FIFO_CANDIDATE_QUEUE_LAYOUT, MAX_READY_LOOKAHEAD, PRIORITY_QUEUE_LAYOUT, install_worker_queues,
 )
-from tests.common.mark_utils import arg_mark
 
 FORMER_TASK_LIMIT = 25600
 

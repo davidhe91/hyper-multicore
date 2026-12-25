@@ -181,6 +181,27 @@ def test_binding_final_release_with_active_allocation_is_retryable() -> None:
     dist.destroy_process_group()
 
 
+def _assert_runtime_failure_log(native_log):
+    """Check the native failure and cleanup sequence."""
+    runtime_failures = [
+        line
+        for line in native_log.splitlines()
+        if "[HYPER_MULTICORE_SHMEM " in line and "[Initialize|CannCall]" in line
+    ]
+    assert runtime_failures, f"expected a Runtime failure log, got output={native_log!r}"
+    runtime_prefix = re.compile(
+        r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6} error \d+ pid\[\d+\] "
+        r"\[HYPER_MULTICORE_SHMEM runtime\.cpp:\d+\] \[rank 0\] \[Initialize\|CannCall\] "
+    )
+    assert all(runtime_prefix.match(line) for line in runtime_failures), runtime_failures
+    for line in runtime_failures:
+        assert " op=" not in line and " phase=" not in line and " error=" not in line and " msg=" not in line, line
+        assert re.search(r"ACLSHMEM_[A-Z_]+\(-?\d+\)", line), line
+        assert "CANN_ERROR" not in line, line
+        assert "cann_detail=" not in line and "[SHM_SHMEM " not in line, line
+        assert '"' not in line, f"expected a single-line Runtime message without quoting, got line={line!r}"
+
+
 def test_binding_init_timeout_injection(capfd: pytest.CaptureFixture[str]) -> None:
     """Surface an unreachable bootstrap endpoint as a prompt RuntimeError, not a hang."""
     local_rank = int(os.environ["LOCAL_RANK"])
@@ -210,23 +231,7 @@ def test_binding_init_timeout_injection(capfd: pytest.CaptureFixture[str]) -> No
     )
     assert all(cann_prefix.match(line) for line in cann_failures), cann_failures
     assert "[rank -1]" not in native_log and "[rank unknown]" not in native_log, native_log
-    runtime_failures = [
-        line
-        for line in native_log.splitlines()
-        if "[HYPER_MULTICORE_SHMEM " in line and "[Initialize|CannCall]" in line
-    ]
-    assert runtime_failures, f"expected a Runtime failure log, got output={native_log!r}"
-    runtime_prefix = re.compile(
-        r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6} error \d+ pid\[\d+\] "
-        r"\[HYPER_MULTICORE_SHMEM runtime\.cpp:\d+\] \[rank 0\] \[Initialize\|CannCall\] "
-    )
-    assert all(runtime_prefix.match(line) for line in runtime_failures), runtime_failures
-    for line in runtime_failures:
-        assert " op=" not in line and " phase=" not in line and " error=" not in line and " msg=" not in line, line
-        assert re.search(r"ACLSHMEM_[A-Z_]+\(-?\d+\)", line), line
-        assert "CANN_ERROR" not in line, line
-        assert "cann_detail=" not in line and "[SHM_SHMEM " not in line, line
-        assert '"' not in line, f"expected a single-line Runtime message without quoting, got line={line!r}"
+    _assert_runtime_failure_log(native_log)
     dist.destroy_process_group()
 
 

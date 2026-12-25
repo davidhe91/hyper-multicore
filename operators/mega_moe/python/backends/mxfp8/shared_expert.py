@@ -14,6 +14,9 @@
 # ============================================================================
 """Lower a local dense expert onto the routed math workers."""
 
+from __future__ import annotations
+
+from typing import Any, Sequence, TYPE_CHECKING
 import functools
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -38,6 +41,9 @@ from hyper_multicore.tasks.quantization_mxfp8 import (
     MX_QUANT_TASK, MX_SWIGLU_GRAD_TASK, MX_SWIGLU_TASK, Mxfp8QuantFillConfig, MxQuantAxes,
 )
 from hyper_multicore.tasks.swiglu_mxfp8 import Mxfp8SwiGLUFillConfig
+
+if TYPE_CHECKING:
+    from hyper_multicore.scheduler import RuntimeConfigC, ComputeGraph
 
 
 @dataclass(frozen=True)
@@ -86,7 +92,9 @@ class SharedRows:
     count: int
 
 
-def prepare_shared_tilings(spec, rows, device, *, with_backward) -> SharedMatmulTilings:
+def prepare_shared_tilings(
+    spec: MegaMoeSpec, rows: int, device: torch.device, *, with_backward: bool,
+) -> SharedMatmulTilings:
     """Resolve the local matmuls before EP route agreement."""
     with mx_bmm_tiling_scope(device, spec.num_cube_cores):
         return _prepare_shared_tilings(spec, rows, device, with_backward=with_backward)
@@ -97,7 +105,8 @@ def _prepare_shared_tilings(spec, rows, device, *, with_backward) -> SharedMatmu
     h, width = spec.hidden_size, spec.shared_intermediate_size
     grad_bytes = 4 if spec.partial_weight_grad_dtype == 'float32' else 2
 
-    def stage(name, layout, m, n, k, output_bytes):
+    def stage(name: str, layout: str, m: int, n: int, k: int, output_bytes: int) -> MxBmmTiling:
+        """Build one named matmul tiling for this device."""
         try:
             return make_mx_bmm_tiling(layout, m, n, k, output_bytes, spec.num_cube_cores, device=device)
         except (ImportError, OSError, RuntimeError, TypeError, ValueError) as error:
@@ -122,7 +131,8 @@ def _prepare_shared_tilings(spec, rows, device, *, with_backward) -> SharedMatmu
     geometry = spec.num_experts, spec.ep_size, spec.precision, spec.shared_intermediate_size
     capacity, _ = expert_event_layout(*geometry)
 
-    def dense_tiles(dims, events):
+    def dense_tiles(dims: dict, events: Any) -> Mapping | None:
+        """Cache the tilings for each distinct tile height."""
         tiled_capacity, _ = expert_event_layout(*geometry, shared_events=events + 1)
         if tiled_capacity != capacity:
             return None
@@ -150,7 +160,7 @@ def _prepare_shared_tilings(spec, rows, device, *, with_backward) -> SharedMatmu
     return SharedMatmulTilings(rows, forward, backward, forward_tiles, backward_tiles)
 
 
-def shared_quantized_layout(name, rows, columns):
+def shared_quantized_layout(name: str, rows: int, columns: int) -> tuple:
     """Describe the packed row and column buffers for one local group."""
     return (
         (f'{name}_row', (rows, columns), torch.float8_e4m3fn),
@@ -160,13 +170,13 @@ def shared_quantized_layout(name, rows, columns):
     )
 
 
-def reuse_source_rows(spec, retain_backward):
+def reuse_source_rows(spec: MegaMoeSpec, retain_backward: bool) -> bool:
     """The dual-axis path still owns X when it must save columns for dW1."""
     return spec.forward_dispatch_dtype == "mxfp8" and (
         spec.shared_single_axis or not retain_backward or spec.recompute.shared == "full")
 
 
-def shared_forward_quantized_layout(spec, rows, retain_backward):
+def shared_forward_quantized_layout(spec: MegaMoeSpec, rows: int, retain_backward: bool) -> tuple:
     """Select the shared X and activation axes not provided by Dispatch or recomputation."""
     x = shared_quantized_layout('x', rows, spec.hidden_size)
     activation = shared_quantized_layout('activation', rows, spec.shared_intermediate_size)
@@ -194,7 +204,6 @@ def _weight(buffer, name, out_channels, in_channels, *, forward):
     scale = ((out_channels, in_channels // 64, 2) if forward
              else (out_channels // 64, in_channels, 2))
     return buffer(name, (out_channels, in_channels), 1), buffer(f'{name}_scale', scale, 1)
-
 
 
 def _add_forward_stages(spec, rows, retain_backward, buffer, quant, matmul, tiles, *, prioritize_x_col):
@@ -291,10 +300,12 @@ class _SharedRowFill:
     tile: SharedRows
 
     @property
-    def workers(self):
+    def workers(self) -> int:
+        """Expose the provider worker count."""
         return self.provider.workers
 
-    def fill(self, cfg, op, values):
+    def fill(self, cfg: RuntimeConfigC, op: Any, values: Any) -> None:
+        """Bind the provider tasks to this row range."""
         begin = values.pre_task_num
         self.provider.fill(cfg, op, values)
         source = op.inputs[0]
@@ -310,7 +321,7 @@ class _SharedTileJoin:
     """Join shared-expert tile completions into one dependency event."""
     count: int
 
-    def fill(self, cfg, op, values, stage_events):
+    def fill(self, cfg: RuntimeConfigC, op: Any, values: Any, stage_events: Any) -> None:
         """Encode the shared-expert tile join in the runtime configuration."""
         event = values.pre_event_num + 1
         for lane, predecessor in enumerate(op.predecessors):
@@ -394,7 +405,16 @@ def _link_stage(graph, op, after):
         graph.add_edge(source, op)
 
 
-def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, clamp_bits, tilings, *, head_only):
+def _protect_routed_weights(forward, spec, endpoint, matmuls):
+    protect_routed_weights = (not forward and spec.compute_split is not None and endpoint == Backward.DX
+                              and not any(tiling.native_cubes for tiling in matmuls.values()))
+    return protect_routed_weights
+
+
+def add_shared_expert(
+    graph: ComputeGraph, spec: MegaMoeSpec, forward: bool, tensors: Any, quant_table: Any, bmms: list,
+    quants: list, clamp_bits: int, tilings: SharedMatmulTilings, *, head_only: bool,
+) -> tuple:
     """Build local Dense BMM and quantization stages with the selected tail dependency."""
     cubes = spec.num_cube_cores
     matmuls = tilings.matmuls_for(spec, forward)
@@ -404,11 +424,11 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
     replay_up = not forward and Forward.UP in matmuls
     if replay_up:
         candidates.update((Forward.QUANT_X, Forward.UP))
-    protect_routed_weights = (not forward and spec.compute_split is not None and endpoint == Backward.DX
-                              and not any(tiling.native_cubes for tiling in matmuls.values()))
+    protect_routed_weights = _protect_routed_weights(forward, spec, endpoint, matmuls)
     buffers = {}
 
-    def buffer(name, shape, dtype_size=2):
+    def buffer(name: str, shape: tuple, dtype_size: int = 2) -> Any:
+        """Create or reuse a named graph buffer."""
         if name in buffers:
             return buffers[name]
         operand = TensorSpec(f'shared_{name}', list(shape), len(tensors) + len(buffers), dtype_size=dtype_size)
@@ -425,7 +445,11 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
     scratch_bytes = max(tiling.scratch_bytes for tiling in matmuls.values())
     scratch = buffer('bmm_scratch', (scratch_bytes,), 1) if scratch_bytes else None
 
-    def stage(name, kind, inputs, outputs, fill, after, *, suffix='', tail=False, tile=None):
+    def stage(
+        name: str, kind: Any, inputs: Sequence, outputs: Sequence, fill: Any, after: Sequence, *, suffix: str = '',
+        tail: bool = False, tile: Any = None,
+    ) -> Any:
+        """Declare a shared stage and its dependencies."""
         diagnostic_name = None
         if tile is not None:
             fill = _SharedRowFill(fill, tile)
@@ -443,8 +467,11 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
         _link_stage(graph, op, after)
         return op
 
-    def quant(name, kind, columns, inputs, outputs, after=None, *, axes=MxQuantAxes.DUAL, suffix='', tail=False,
-              tile=None):
+    def quant(
+        name: str, kind: Any, columns: int, inputs: Sequence, outputs: Sequence, after: Sequence = None, *,
+        axes: Any = MxQuantAxes.DUAL, suffix: str = '', tail: bool = False, tile: Any = None,
+    ) -> Any:
+        """Add a quantization stage with the selected axes."""
         fill = (Mxfp8QuantFillConfig(kind, columns, cubes, False, quants, axes=axes) if kind == MX_QUANT_TASK
                 else Mxfp8SwiGLUFillConfig(kind, columns, cubes, False, quants, clamp_bits, axes=axes))
         op_type = {MX_QUANT_TASK: OpType.QUANTIZE, MX_SWIGLU_TASK: OpType.SWIGLU_QUANT,
@@ -452,7 +479,8 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
         return stage(name, op_type, (*inputs, group, quant_table), outputs, fill, after,
                      suffix=suffix, tail=tail, tile=tile)
 
-    def cube_matmul(name, lhs, rhs, out, after, *, tile=None):
+    def cube_matmul(name: str, lhs: Any, rhs: Any, out: Any, after: Sequence, *, tile: Any = None) -> Any:
+        """Schedule one Cube matmul tile."""
         x, x_scale = lhs
         w, w_scale = rhs
         tiling = matmuls[name] if tile is None else row_tilings[tile.count][name]
@@ -464,13 +492,15 @@ def add_shared_expert(graph, spec, forward, tensors, quant_table, bmms, quants, 
         cube_ops.append(op)
         return op
 
-    def reduce_matmul(name, out, partial):
+    def reduce_matmul(name: str, out: Any, partial: Any) -> Any:
+        """Reduce partial matmul results when required."""
         if not matmuls[name].native_cubes:
             return partial
         fill = Mxfp8BmmReduceFillConfig(partial.fill_config)
         return stage(name, OpType.REDUCE, (scratch, bmm), (out,), fill, partial, suffix='_reduce')
 
-    def matmul(name, lhs, rhs, out, after, *, tile=None):
+    def matmul(name: str, lhs: Any, rhs: Any, out: Any, after: Sequence, *, tile: Any = None) -> Any:
+        """Bind a tiled or complete shared matmul."""
         partial = cube_matmul(name, lhs, rhs, out, after, tile=tile)
         return partial if tile is not None else reduce_matmul(name, out, partial)
 
@@ -537,7 +567,19 @@ def _stage_dependency(cfg, op, ready, stage_events):
     return event_pair(cfg, events[0], *events)
 
 
-def fill_shared_expert(cfg, values, ops, routed_events, event_start, *, head_only, candidate_ops, shared_x_event=0):
+def _bind_shared_input_event(shared_x_event, op, dependency, cfg):
+    if shared_x_event and op.op_type == OpType.BMM and op.inputs[0].name == 'shared_x_row':
+        # Local data readiness must not release a FIFO BMM ahead of the routed join.
+        dependency = (shared_x_event if dependency == EVENT_INVALID_ID else
+                      event_pair(cfg, shared_x_event, dependency, shared_x_event))
+        shared_x_event += 1
+    return dependency, shared_x_event
+
+
+def fill_shared_expert(
+    cfg: RuntimeConfigC, values: Any, ops: Sequence, routed_events: Any, event_start: int, *, head_only: bool,
+    candidate_ops: Sequence, shared_x_event: int = 0,
+) -> tuple:
     """Lower shared compute dependencies and the routed completion join."""
     start = values.pre_task_num
     ready = next((op for op in ops if op.name == 'shared_ready'), None)
@@ -556,11 +598,7 @@ def fill_shared_expert(cfg, values, ops, routed_events, event_start, *, head_onl
             # Share the dependency counter between the local producer and the route join.
             join_event = event_start if dependency == EVENT_INVALID_ID else dependency
             dependency = join_event
-        if shared_x_event and op.op_type == OpType.BMM and op.inputs[0].name == 'shared_x_row':
-            # Local data readiness must not release a FIFO BMM ahead of the routed join.
-            dependency = (shared_x_event if dependency == EVENT_INVALID_ID else
-                          event_pair(cfg, shared_x_event, dependency, shared_x_event))
-            shared_x_event += 1
+        dependency, shared_x_event = _bind_shared_input_event(shared_x_event, op, dependency, cfg)
         # One local expert: the task filler uses the event cursor plus one.
         local.pre_pre_event_num = dependency - 1
         stage_events[op.name] = local.pre_event_num + 1

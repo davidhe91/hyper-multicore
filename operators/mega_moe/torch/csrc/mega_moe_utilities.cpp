@@ -170,13 +170,17 @@ using RouteBuffers = std::tuple<at::Tensor, at::Tensor>;
 struct RouteLayout {
   int64_t peers, experts, local, stride, row_stride, bytes, group, programs, copies;
 };
+void CheckRouteGeometry(int64_t p, int64_t e, int64_t rank) {
+  TORCH_CHECK(p > 0 && e > 0 && e % p == 0 && rank >= 0 && rank < p && p <= INT32_MAX && e <= INT32_MAX / p,
+              "invalid geometry");
+}
+
 RouteLayout CheckRouteLayout(const at::Tensor& input, int64_t rank, int64_t ub,
                             int64_t hidden_size, int64_t header, bool bounded = false) {
   TORCH_CHECK(input.dim() == 2 && input.scalar_type() == at::kInt && input.stride(1) == 1,
               "expected row-contiguous int32 [source,expert] or [source,header+expert]");
   const int64_t p = input.size(0), e = input.size(1) - header;
-  TORCH_CHECK(p > 0 && e > 0 && e % p == 0 && rank >= 0 && rank < p && p <= INT32_MAX && e <= INT32_MAX / p,
-              "invalid geometry");
+  CheckRouteGeometry(p, e, rank);
   const auto row_stride = input.stride(0);
   TORCH_CHECK(row_stride >= e + header && row_stride <= INT32_MAX, "invalid count row stride");
   const auto span = (p - 1) * row_stride + e + header;
@@ -239,6 +243,14 @@ PreparedRoute PrepareRoute(const at::Tensor& payload, int64_t rank, int64_t ub, 
   });
   return {std::get<0>(buffers), std::get<1>(buffers), summary};
 }
+void CheckRouteStorage(const at::Tensor &payload, const at::Tensor &ids, const at::Tensor &probabilities,
+                       const at::Tensor &mapping, const at::Tensor &index_scratch) {
+  for (const auto *tensor : {&ids, &probabilities, &mapping, &index_scratch}) {
+    TORCH_CHECK(tensor->device() == payload.device() && tensor->is_contiguous(),
+                "indexed route operands must be contiguous on the routing device");
+  }
+}
+
 void CheckIndexedRouteOperands(const at::Tensor& payload, const RouteLayout& g, int64_t workers,
     int64_t routes, int64_t layout_routes, int64_t wave_compute_rows, const c10::optional<at::Tensor>& ids,
     const c10::optional<at::Tensor>& probabilities, const c10::optional<at::Tensor>& mapping,
@@ -256,10 +268,16 @@ void CheckIndexedRouteOperands(const at::Tensor& payload, const RouteLayout& g, 
               probabilities->numel() == routes && mapping->numel() == routes &&
               index_scratch->numel() >= index_words,
               "invalid indexed route operands");
-  for (const auto* tensor : {&*ids, &*probabilities, &*mapping, &*index_scratch}) {
-    TORCH_CHECK(tensor->device() == payload.device() && tensor->is_contiguous(),
-                "indexed route operands must be contiguous on the routing device");
-  }
+  CheckRouteStorage(payload, *ids, *probabilities, *mapping, *index_scratch);
+}
+
+void CheckIndexedRouteBounds(int64_t wave_compute_rows, bool pull, bool indexed, int64_t source_token_bound,
+                             int64_t hidden_size, int64_t topk) {
+  TORCH_CHECK(wave_compute_rows == 0 || (!pull && indexed && (wave_compute_rows == 256 || wave_compute_rows == 512)),
+              "invalid indexed Push Wave row split");
+  TORCH_CHECK(source_token_bound == 0 ||
+                (indexed && source_token_bound > 0 && source_token_bound <= INT32_MAX / std::max(hidden_size, topk)),
+              "invalid indexed source token bound");
 }
 
 void CheckBoundedRouteLimits(int64_t capacity, int64_t tokens, int64_t topk, int64_t hidden_size,
@@ -270,11 +288,7 @@ void CheckBoundedRouteLimits(int64_t capacity, int64_t tokens, int64_t topk, int
               tokens <= INT32_MAX / topk, "invalid device route capacity or input bound");
   TORCH_CHECK(scratch_bytes >= 0 && scratch_bytes <= INT32_MAX && scratch_bytes % 4 == 0,
               "invalid route scratch size");
-  TORCH_CHECK(wave_compute_rows == 0 || (!pull && indexed && (wave_compute_rows == 256 || wave_compute_rows == 512)),
-              "invalid indexed Push Wave row split");
-  TORCH_CHECK(source_token_bound == 0 || (indexed && source_token_bound > 0 &&
-              source_token_bound <= INT32_MAX / std::max(hidden_size, topk)),
-              "invalid indexed source token bound");
+  CheckIndexedRouteBounds(wave_compute_rows, pull, indexed, source_token_bound, hidden_size, topk);
 }
 
 std::vector<at::Tensor> RouteViews(const RouteBuffers& buffers, const RouteLayout& g, bool pull) {
@@ -634,15 +648,19 @@ extern "C" decltype(HmcLaunchCapacityReplicaPlan_arch2201) HmcLaunchCapacityRepl
 extern "C" void HmcLaunchTopEight_arch3510(unsigned, void*, uint8_t*, uint8_t*, uint8_t*,
                                            uint32_t, uint32_t, bool, bool);
 namespace {
-at::Tensor TopEightMeta(const at::Tensor& rows, const at::Tensor& mapping, bool expand) {
-  const bool packet = expand && rows.scalar_type() == at::kChar;
-  TORCH_CHECK(rows.dim() == 2 && (rows.scalar_type() == at::kBFloat16 || packet) && rows.is_contiguous(),
-              "Top8 rows must be a contiguous BF16 matrix or, for expansion only, an INT8 packet matrix");
+void CheckTopEightMapping(const at::Tensor &rows, const at::Tensor &mapping, bool expand) {
   TORCH_CHECK(mapping.dim() == 1 && mapping.scalar_type() == at::kInt && mapping.is_contiguous() &&
                   mapping.device() == rows.device(),
               "Top8 mapping must be a contiguous int32 vector on the input device");
   TORCH_CHECK(mapping.numel() % 8 == 0 && rows.size(0) == mapping.numel() / (expand ? 8 : 1),
               "Top8 mapping length does not match row count");
+}
+
+at::Tensor TopEightMeta(const at::Tensor &rows, const at::Tensor &mapping, bool expand) {
+  const bool packet = expand && rows.scalar_type() == at::kChar;
+  TORCH_CHECK(rows.dim() == 2 && (rows.scalar_type() == at::kBFloat16 || packet) && rows.is_contiguous(),
+              "Top8 rows must be a contiguous BF16 matrix or, for expansion only, an INT8 packet matrix");
+  CheckTopEightMapping(rows, mapping, expand);
   // Expansion only uses DMA. Packet strides count opaque 16-bit words and
   // need one 32-byte copy unit. BF16 arithmetic keeps its vector alignment.
   const auto words = packet ? rows.size(1) / 2 : rows.size(1);
@@ -727,35 +745,54 @@ std::pair<at::Tensor, at::Tensor> RouteMetadata(
   return {offsets, sizes};
 }
 
-template <bool Moon>
-std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> CapacityReplicaRoute(
-    const at::Tensor& payload, const at::Tensor& nodes, const at::Tensor& edges,
-    int64_t rank, int64_t ub, int64_t cap, int64_t source_cap, int64_t top_k, int64_t hidden_size,
-    int64_t receive_percent, int64_t slots, bool prefix, bool preserve_token_order) {
-  TORCH_CHECK(payload.dim() == 2 && payload.is_contiguous() && payload.scalar_type() == at::kInt,
-              "bounded replica planning needs a contiguous INT32 count wire");
-  const auto peers = payload.size(0), experts = payload.size(1) - 3;
-  TORCH_CHECK(peers > 1 && peers <= 4095 && experts >= peers && experts % peers == 0 && rank >= 0 && rank < peers &&
-                  cap > 0 && cap <= INT32_MAX && source_cap > 0 && source_cap <= INT32_MAX &&
-                  top_k > 0 && top_k <= experts,
-              "invalid bounded replica topology");
+void CheckReplicaCapacity(int64_t hidden_size, int64_t source_cap, int64_t top_k, int64_t peers,
+                          int64_t receive_percent) {
   TORCH_CHECK(hidden_size > 0 && hidden_size <= INT32_MAX &&
                   source_cap <= INT32_MAX / std::max(hidden_size, top_k),
               "invalid bounded route geometry");
   TORCH_CHECK(receive_percent >= 100 && receive_percent <= INT32_MAX &&
                   source_cap <= INT32_MAX / top_k / peers,
               "invalid replica receive percentage or group row bound");
+}
+
+void CheckReplicaTables(const at::Tensor &payload, const at::Tensor &nodes, const at::Tensor &edges, int64_t peers) {
   TORCH_CHECK(nodes.dim() == 1 && nodes.size(0) == peers && edges.dim() == 2 &&
                   edges.size(0) == peers && edges.size(1) == peers &&
                   nodes.is_contiguous() && edges.is_contiguous() &&
                   nodes.scalar_type() == at::kInt && edges.scalar_type() == at::kInt &&
                   nodes.device() == payload.device() && edges.device() == payload.device(),
               "replica node and MTE tables must be contiguous INT32 on the route device");
-  const auto aligned = [](int64_t value) { return (value + 7) / 8 * 8; };
+}
+
+void CheckReplicaTopology(int64_t peers, int64_t experts, int64_t rank, int64_t cap, int64_t source_cap,
+                          int64_t top_k) {
+  TORCH_CHECK(peers > 1 && peers <= 4095 && experts >= peers && experts % peers == 0 && rank >= 0 && rank < peers &&
+                cap > 0 && cap <= INT32_MAX && source_cap > 0 && source_cap <= INT32_MAX && top_k > 0 &&
+                top_k <= experts,
+              "invalid bounded replica topology");
+}
+
+template <bool Moon>
+void CheckReplicaSlots(int64_t slots, int64_t experts, int64_t peers, bool prefix, int64_t top_k) {
   TORCH_CHECK(slots > 0 && slots <= experts / peers,
               "invalid device replica slot budget");
   TORCH_CHECK(!Moon || (!prefix && peers * slots == experts && top_k == 8),
               "MoonEP requires Top8, full guest slots and source order");
+}
+
+template <bool Moon>
+std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> CapacityReplicaRoute(
+  const at::Tensor &payload, const at::Tensor &nodes, const at::Tensor &edges, int64_t rank, int64_t ub, int64_t cap,
+  int64_t source_cap, int64_t top_k, int64_t hidden_size, int64_t receive_percent, int64_t slots, bool prefix,
+  bool preserve_token_order) {
+  TORCH_CHECK(payload.dim() == 2 && payload.is_contiguous() && payload.scalar_type() == at::kInt,
+              "bounded replica planning needs a contiguous INT32 count wire");
+  const auto peers = payload.size(0), experts = payload.size(1) - 3;
+  CheckReplicaTopology(peers, experts, rank, cap, source_cap, top_k);
+  CheckReplicaCapacity(hidden_size, source_cap, top_k, peers, receive_percent);
+  CheckReplicaTables(payload, nodes, edges, peers);
+  const auto aligned = [](int64_t value) { return (value + 7) / 8 * 8; };
+  CheckReplicaSlots<Moon>(slots, experts, peers, prefix, top_k);
   const auto columns = experts + peers * slots;
   TORCH_CHECK(columns <= INT32_MAX / peers - 18, "replica table exceeds INT32");
   const auto width = columns + 3;

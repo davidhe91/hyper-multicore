@@ -14,10 +14,12 @@
 # ============================================================================
 """Byte-alias launch adapter for the native MXFP8 MegaMoE ABI."""
 
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
 from collections import OrderedDict
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import TYPE_CHECKING
 
 import torch
 
@@ -30,16 +32,19 @@ from .launch_contract import ROUTE_ABORT_VERSION, MxLaunchDescriptor, MxRowPlan,
 if TYPE_CHECKING:
     from ...workspace import MegaMoeWorkspace
 
+
 _MXFP8_ABI_VERSION = 34
 
 
 @lru_cache(maxsize=1)
 def mxfp8_backend_version() -> int:
+    """Read the ABI version exported by the installed MX backend."""
     _load_native()
     return torch.ops.hyper_multicore.mega_moe_mxfp8_abi_version()
 
 
 def require_mxfp8_backend() -> None:
+    """Reject a missing or incompatible MX backend before launch."""
     version = mxfp8_backend_version()
     if version == _MXFP8_ABI_VERSION:
         return
@@ -108,25 +113,35 @@ def _reuse_launch_bounds(cache, key, cached, stream):
     return tensor
 
 
+def _dispatch_modes(spec, direction, indexed_dispatch):
+    transport_dtype = spec.forward_dispatch_dtype if direction == 'forward' else spec.backward_dispatch_dtype
+    quantize_source = indexed_dispatch and transport_dtype == "mxfp8"
+    quantize_shared = direction == 'forward' and spec.shared_single_axis
+    indexed_push = indexed_dispatch and spec.dispatch_mode == 'push'
+    return quantize_source, quantize_shared, indexed_push
+
+
+def _launch_geometry(buffers, spec, runtime, events, replica):
+    sizes = tuple(tensor.numel() * tensor.element_size() for tensor in buffers)
+    geometry = (spec.rank_id, spec.ep_size, spec.num_experts, spec.hidden_size,
+                spec.local_num_tokens, spec.num_cube_cores, runtime.numel(), events.numel(),
+                len(buffers) - 2 if not replica and spec.compute_split is not None else 0)
+    return sizes, geometry
+
+
 def prepare_mxfp8_launch(buffers: Sequence[torch.Tensor], runtime: torch.Tensor,
                          events: torch.Tensor, spec: MegaMoeSpec, *,
                          cache: OrderedDict | None = None, direction: str = 'forward',
                          indexed_dispatch: bool = False, unpermute_event: int = 0,
                          source_quant_event: int = 0, row_plan: MxRowPlan = MxRowPlan(),
                          route_mask: int = 0, route_receive_bound: int = 0, reduction_span: int = 0,
-                         stream=None,
+                         stream: Any = None,
                          replica: bool = False, replica_operands: int = 0) -> torch.Tensor:
     """Reuse exact immutable bounds while retaining cross-stream upload ordering."""
     # Bounds describe storage sizes, never a previous invocation's addresses.
-    sizes = tuple(tensor.numel() * tensor.element_size() for tensor in buffers)
-    geometry = (spec.rank_id, spec.ep_size, spec.num_experts, spec.hidden_size,
-                spec.local_num_tokens, spec.num_cube_cores, runtime.numel(), events.numel(),
-                len(buffers) - 2 if not replica and spec.compute_split is not None else 0)
+    sizes, geometry = _launch_geometry(buffers, spec, runtime, events, replica)
     unpermute_top_k = spec.top_k if unpermute_event else 0
-    transport_dtype = spec.forward_dispatch_dtype if direction == 'forward' else spec.backward_dispatch_dtype
-    quantize_source = indexed_dispatch and transport_dtype == "mxfp8"
-    quantize_shared = direction == 'forward' and spec.shared_single_axis
-    indexed_push = indexed_dispatch and spec.dispatch_mode == 'push'
+    quantize_source, quantize_shared, indexed_push = _dispatch_modes(spec, direction, indexed_dispatch)
     # Match the layout encoded in the descriptor, even when the physical expert count is unchanged.
     replica_operands = spec.indexed_home_experts or replica_operands
     key = (runtime.device, sizes, geometry, direction, route_mask, route_receive_bound, indexed_dispatch,

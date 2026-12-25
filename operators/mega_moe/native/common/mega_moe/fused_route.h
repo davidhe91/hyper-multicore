@@ -396,7 +396,8 @@ struct LocalRoute {
     } else {
       // Use the physical record stride shared by all peers, not this rank's live rows.
       const uint32_t routes = launch->buffer_bytes[pair + 2] / sizeof(int32_t);
-      const uint64_t end = IndexedSortWords(routes) + uint64_t(kIndexedRecordWords) * IndexedAlignedRoutes(routes);
+      const uint64_t end =
+          IndexedSortWords(routes) + static_cast<uint64_t>(kIndexedRecordWords) * IndexedAlignedRoutes(routes);
       if (routes < slots || (end + 3 * launch->ep) * sizeof(int32_t) > launch->buffer_bytes[pair + 3])
         AscendC::Trap();
       records = reinterpret_cast<Global>(inputs[pair + 3]) + IndexedSortWords(routes);

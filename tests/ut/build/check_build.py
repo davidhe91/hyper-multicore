@@ -296,7 +296,7 @@ class BuildChecks(unittest.TestCase):
     def test_developer_links_reuse_the_release_plan(self):
         """Editable sources match copies. Never link generated files or publish source provenance."""
         roots = [self.root / "copy", self.root / "editable"]
-        command = [sys.executable, str(ROOT / "scripts/prepare_python.py"), "--component", "mega_gate"]
+        command = [sys.executable, str(ROOT / "scripts/prepare_python.py"), "--ops", "mega_gate"]
         for target, extra in zip(roots, [[], ["--link"]]):
             subprocess.run([*command, str(target), *extra], check=True, cwd=self.root)
         copies, links = roots
@@ -405,15 +405,25 @@ python -c 'import tbe, hyper_multicore as h; assert tbe.fixture and h.__all__ ==
 
     def test_composed_local_product_is_canonical_and_excludes_transport(self) -> None:
         """Order does not change the product, provider set or artifact version."""
-        product = BUILD.parse_arguments(["--component", "mega_mhc,mega_gate"]).product
-        self.assertEqual(product, BUILD.parse_arguments(["--component", "mega_gate,mega_mhc"]).product)
+        product = BUILD.parse_arguments(["--ops", "mega_mhc,mega_gate"]).product
+        self.assertEqual(product, BUILD.parse_arguments(["--ops=mega_gate,mega_mhc"]).product)
         self.assertFalse(product.communication)
         self.assertEqual(product.version("1.2.3+pt.2"), "1.2.3+pt.2.gate.mhc")
         self.assertEqual(set(product.kernels), {"hyper_mega_gate_route", "hyper_mega_gate_route_grad",
                                                "hyper_mega_mhc", "hyper_mega_mhc_grad"})
-        for value in ("mega_gate,mega_gate", "mega_mhc,", "mega_mhc,unknown"):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            BUILD.parse_arguments(["--component", "mega_gate"])
+        for value in ("", "mega_gate,mega_gate", "mega_mhc,", "mega_mhc,unknown"):
             with self.subTest(value=value), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                BUILD.parse_arguments(["--component", value])
+                BUILD.parse_arguments(["--ops", value])
+
+    def test_ops_retry_preserves_selection(self) -> None:
+        """A C++20 build retry must select exactly the same operator set."""
+        identity = {"torch_version": "2.12.0", "pta_version": "2.12.0.post3"}
+        args = BUILD.parse_arguments(["--ops=mega_mhc,mega_gate", "--all", "--soc-list", "ascend950"])
+        detail = BUILD.framework_failure(identity, args, Path(sys.executable), RuntimeError("C++20 required"))
+        self.assertIn("bash build.sh --all --ops mega_gate,mega_mhc --soc-list ascend950", detail)
+        self.assertNotIn("--component", detail)
 
     def test_selected_provider_and_device_closure(self) -> None:
         """Resolve all distributions without running an adapter compiler or importing Torch."""
@@ -427,7 +437,7 @@ python -c 'import tbe, hyper_multicore as h; assert tbe.fixture and h.__all__ ==
                     "torch_release": "2.12.0", "pta_release": "2.12.0", "pta_version": "2.12.0.post3",
                     "torch_cxx11_abi": True, "cann_version": "test"}
         all_names = ",".join(sorted(BUILD.full_product().components))
-        self.assertEqual(BUILD.parse_arguments(["--component", all_names]).product, BUILD.full_product())
+        self.assertEqual(BUILD.parse_arguments(["--ops", all_names]).product, BUILD.full_product())
         for name in [",".join(items) for size in (1, 2, 3)
                      for items in combinations(sorted(BUILD.full_product().components), size)]:
             product = BUILD.select(name)
@@ -445,7 +455,7 @@ python -c 'import tbe, hyper_multicore as h; assert tbe.fixture and h.__all__ ==
                     manifest.write_text(manifest.read_text().replace('namespace = "hyper_multicore"',
                                                                     'namespace = "acme"'))
                 run = SimpleNamespace(root=checkout, directory=work, commands=_invoke)
-                args = BUILD.parse_arguments(["--component", name])
+                args = BUILD.parse_arguments(["--ops", name])
                 plan, pins = selected.prepare_plan(args, run, work, [identity], os.environ.copy())
                 self.assertEqual("shmem" in pins, product.communication)
                 self.assertEqual("sinkhorn" in pins, "mega_mhc" in product.components)
@@ -479,16 +489,16 @@ python -c 'import tbe, hyper_multicore as h; assert tbe.fixture and h.__all__ ==
         full = BUILD.parse_arguments([]).product
         self.assertEqual(set(full.components), {"mega_gate", "mega_mhc", "mega_moe"})
         self.assertTrue(full.communication)
-        args = BUILD.parse_arguments(["--component", "mega_gate"])
+        args = BUILD.parse_arguments(["--ops", "mega_gate"])
         self.assertEqual(args.product.components, ("mega_gate",))
         self.assertFalse(args.product.communication)
         self.assertLess(set(args.product.kernels), set(full.kernels))
         with patch.object(BUILD, "adapter_environment") as adapter_env:
             BUILD.build_shared_host(Path(sys.executable), "aarch64", args, SimpleNamespace(), self.root)
             adapter_env.assert_not_called()
-        local = BUILD.parse_arguments(["--component", "mega_gate", "--native-only"])
+        local = BUILD.parse_arguments(["--ops", "mega_gate", "--native-only"])
         self.assertEqual(local.product, args.product)
-        for options in (["--component", "unknown"], ["--component", "mega_gate,mega_gate"]):
+        for options in (["--ops", "unknown"], ["--ops", "mega_gate,mega_gate"]):
             with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 BUILD.parse_arguments(options)
 
@@ -566,7 +576,7 @@ python -c 'import tbe, hyper_multicore as h; assert tbe.fixture and h.__all__ ==
 
         for name in ("sdk", "packaging", "operators/mega_gate", "src"):
             shutil.copytree(ROOT / name, project / name, ignore=ignore_outputs)
-        args = BUILD.parse_arguments(["--all", "--component", "mega_gate", "--soc-list", "ascend950"])
+        args = BUILD.parse_arguments(["--all", "--ops", "mega_gate", "--soc-list", "ascend950"])
         self.assertTrue(args.tests)
         run = BUILD.BuildContext(project, project / "build/native")
         run.directory.mkdir(parents=True, exist_ok=True)

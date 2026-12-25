@@ -27,11 +27,11 @@ import tempfile
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
+from _hyper_multicore_bootstrap import load_module
 from packaging.specifiers import SpecifierSet
 from packaging.tags import Tag
 from packaging.utils import parse_wheel_filename
 
-from _hyper_multicore_bootstrap import load_module
 
 PUBLICATION = load_module("build_publication")
 MANIFEST = load_module("native_manifest")

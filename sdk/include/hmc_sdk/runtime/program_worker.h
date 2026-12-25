@@ -424,14 +424,8 @@ class ProgramWorkerBase {
     }
   }
 
-  template <bool AllowSparse = false>
-  __aicore__ inline void ExecuteTask(TaskId task_id, DeviceDiagnosticMode mode, CycleTraceRecorder &recorder) {
-    TaskDesc task_desc;
-    LoadTaskDescriptor(task_id, task_desc);
-    const bool profile = isTaskProfileMode(mode);
-    const bool sparse = AllowSparse && mode == DeviceDiagnosticMode::WAVE_PROFILE;
-    const bool dump = mode == DeviceDiagnosticMode::TASK_TENSOR_DUMP;
-    const uint32_t owner_id = (profile || sparse) ? getTaskProfileOwnerId(this->runtimeConfigPtr, task_id) : 0;
+  __aicore__ inline void WaitForTaskInput(const TaskDesc &task_desc, TaskId task_id, uint32_t owner_id, bool profile,
+                                          CycleTraceRecorder &recorder) {
     if (task_desc.dependent_event != EVENT_INVALID_ID) {
       const uint64_t start = profile ? recorder.Now() : 0;
       WaitForDependency(task_desc.dependent_event, task_desc.dependency_poll_interval_us);
@@ -440,6 +434,17 @@ class ProgramWorkerBase {
                         start, recorder.Now());
       }
     }
+  }
+
+  template <bool AllowSparse = false>
+  __aicore__ inline void ExecuteTask(TaskId task_id, DeviceDiagnosticMode mode, CycleTraceRecorder &recorder) {
+    TaskDesc task_desc;
+    LoadTaskDescriptor(task_id, task_desc);
+    const bool profile = isTaskProfileMode(mode);
+    const bool sparse = AllowSparse && mode == DeviceDiagnosticMode::WAVE_PROFILE;
+    const bool dump = mode == DeviceDiagnosticMode::TASK_TENSOR_DUMP;
+    const uint32_t owner_id = (profile || sparse) ? getTaskProfileOwnerId(this->runtimeConfigPtr, task_id) : 0;
+    WaitForTaskInput(task_desc, task_id, owner_id, profile, recorder);
     if (dump) CaptureTaskTensors(task_id, TASK_DUMP_PHASE_BEFORE);
     const uint64_t compute_start = sparse ? recorder.Stamp() : (profile ? recorder.Now() : 0);
     static_cast<Derived *>(this)->ExecuteTaskKernel(task_desc, task_id, owner_id, profile ? &recorder : nullptr);

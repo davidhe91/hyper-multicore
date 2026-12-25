@@ -23,7 +23,7 @@ import torch
 from hyper_multicore.runtime import get_device_core_spec
 from hyper_multicore.torch import ops as multicore_ops
 
-from ..mega_mhc_common import (
+from hyper_multicore.modules.mega_mhc_common import (
     validate_mega_mhc_core_spec, validate_mega_mhc_native_inputs, validate_mega_mhc_token_count,
 )
 from .common import MegaMhcGradCache, MegaMhcGradOutputs, validate_mega_mhc_grad_tensors

@@ -25,7 +25,6 @@ from hyper_multicore.modules.mega_moe.rank_plan import (
     configure_ready_handshake,
     validate_runtime_config,
 )
-from hyper_multicore.modules.mega_moe.topology import TaskSplitValue, handshake_slots, routed_event_count
 from hyper_multicore.scheduler import (
     ComputeGraph, EVENT_INVALID_ID, OpType, OperatorNode, RuntimeConfigC, SplitSpec, TaskAiCoreType, TaskDescC,
     TaskType, TensorEffect, TensorSpec, allocate_runtime_config, event_pair,
@@ -39,6 +38,7 @@ from hyper_multicore.tasks.activation import encode_activation_bound
 from hyper_multicore.tasks.swiglu_mxfp8 import Mxfp8SwiGLUFillConfig
 from hyper_multicore.tasks.utils import advance_tsv_vector_only
 from ...spec import MegaMoeSpec, expert_event_layout
+from ...topology import TaskSplitValue, handshake_slots, routed_event_count
 from .backward_epilogue import append_epilogue_tasks, describe_epilogue
 from .launch_contract import INDEXED_INPUT_REPLAY, ROUTE_OPERANDS, MxRowPlan, replay_operands
 from .probability import probability_positions, declare_mx_probability_transport

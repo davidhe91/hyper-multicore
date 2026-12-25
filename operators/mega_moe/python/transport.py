@@ -56,16 +56,20 @@ def can_reserve_indexed_dispatch() -> bool:
     return (runtime_transport().engine or requested_transport()) != "mte"
 
 
-def bind_runtime_transport(spec: MegaMoeSpec, *, dual_qp: bool | None, paired_put: bool | None) -> MegaMoeSpec:
-    """Resolve the transport and its dependent features from the acquired Runtime."""
-    engine, qps = runtime_transport(spec.transport_engine)
-    use_indices = engine == "udma"
+def _validate_indexed_transport(use_indices, spec):
     if not use_indices and spec.fuse_token_permute and spec.route_mode == "bounded_device":
         raise ValueError("Bounded indexed Dispatch requires the UDMA runtime")
     if spec.reduction_cores and not use_indices:
         raise ValueError("expert_order_fp32 requires the UDMA runtime")
     if not use_indices and "mxfp8" in (spec.forward_dispatch_dtype, spec.backward_dispatch_dtype):
         raise ValueError("MXFP8 Dispatch requires the UDMA runtime")
+
+
+def bind_runtime_transport(spec: MegaMoeSpec, *, dual_qp: bool | None, paired_put: bool | None) -> MegaMoeSpec:
+    """Resolve the transport and its dependent features from the acquired Runtime."""
+    engine, qps = runtime_transport(spec.transport_engine)
+    use_indices = engine == "udma"
+    _validate_indexed_transport(use_indices, spec)
     # Keep four exclusive helper queues after the ordinary token queues.
     minimum = 6 if spec.device_replica_planner and spec.fuse_token_permute else 2
     dual = (spec.architecture == 3510 and qps >= minimum) if dual_qp is None else dual_qp

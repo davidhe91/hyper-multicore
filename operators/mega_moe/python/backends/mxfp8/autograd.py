@@ -36,6 +36,13 @@ class MXFP8ForwardState:
     routed_up_rows: int | None = None
 
 
+def _validate_destination_shapes(destinations, roots):
+    for target, root in zip(destinations, roots):
+        if (target.shape != root.shape or target.device != root.device or target.requires_grad
+                or target.dtype != torch.float32 or not target.is_contiguous()):
+            raise ValueError("MXFP8 weight-gradient destinations must be contiguous FP32 root-shaped tensors")
+
+
 def _weight_gradient_destinations(provider, bindings, physical_weights, direct_weight_grad):
     """Validate the per-backward external destinations before launch."""
     roots = tuple(binding.root for binding in bindings)
@@ -45,10 +52,7 @@ def _weight_gradient_destinations(provider, bindings, physical_weights, direct_w
     destinations, accumulate_mask, commit = external
     if len(destinations) != len(roots):
         raise ValueError("Each MXFP8 weight requires a corresponding gradient destination")
-    for target, root in zip(destinations, roots):
-        if (target.shape != root.shape or target.device != root.device or target.requires_grad
-                or target.dtype != torch.float32 or not target.is_contiguous()):
-            raise ValueError("MXFP8 weight-gradient destinations must be contiguous FP32 root-shaped tensors")
+    _validate_destination_shapes(destinations, roots)
     if (not isinstance(accumulate_mask, int) or isinstance(accumulate_mask, bool)
             or not 0 <= accumulate_mask < (1 << len(destinations))):
         raise ValueError("Invalid MXFP8 weight-gradient accumulation mask")

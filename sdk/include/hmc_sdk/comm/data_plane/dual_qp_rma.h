@@ -36,9 +36,8 @@ __aicore__ inline void post_udma_batch(const UdmaByteRequest &request, uint64_t 
   }
 }
 
-/** Caller exclusively owns the selected QPs until all batches drain. */
-template <bool IsGet, uint32_t Qps, uint32_t Count>
-__aicore__ inline void complete_udma_requests(UdmaByteRequest (&requests)[Count]) {
+template <uint32_t Qps, uint32_t Count>
+__aicore__ inline uint64_t validate_udma_requests(UdmaByteRequest (&requests)[Count]) {
   static_assert(Count == 1 || Count == 2);
   static_assert(Qps == 1 || Qps == 2);
   if (Qps == 2 && udma_qp_count() < Qps) AscendC::Trap();
@@ -50,6 +49,13 @@ __aicore__ inline void complete_udma_requests(UdmaByteRequest (&requests)[Count]
     if (requests[i].peer == my_pe()) AscendC::Trap();
     if (requests[i].bytes > maximum) maximum = requests[i].bytes;
   }
+  return maximum;
+}
+
+/** Caller exclusively owns the selected QPs until all batches drain. */
+template <bool IsGet, uint32_t Qps, uint32_t Count>
+__aicore__ inline void complete_udma_requests(UdmaByteRequest (&requests)[Count]) {
+  const uint64_t maximum = validate_udma_requests<Qps>(requests);
   if (maximum == 0) return;
   AscendC::TPipe pipe;
   AscendC::TBuf<AscendC::TPosition::VECOUT> staging;

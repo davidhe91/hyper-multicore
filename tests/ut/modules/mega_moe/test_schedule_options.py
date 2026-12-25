@@ -16,6 +16,8 @@
 
 # The assertions verify internal ownership and the native ABI.
 # pylint: disable=protected-access
+from __future__ import annotations
+
 from contextlib import closing, nullcontext
 from dataclasses import replace
 import json
@@ -229,6 +231,7 @@ def test_phase_schedule_requires_ep_agreement():
     phase = PhaseScheduleOptions(vector=VectorScheduleOptions(comm_aiv_work_sharing="swiglu_grad_quant"))
 
     def gather(reports: list, value: tuple, **_kwargs: object) -> None:
+        """Capture the assigned tasks in worker order."""
         manifest, has_ub, failure = value
         fields = manifest[-1][0]
         assert fields.count(phase) == 1
@@ -868,23 +871,8 @@ def test_builder_order_preserves_task_owners_events_and_transport(precision, mod
     assert changed
 
 
-@pytest.mark.parametrize('policy,local_experts', [
-    ('auto', 1), ('two_expert_pipeline', 3), ('builder_order', 3), ('token_wave', 3),
-])
-def test_mxfp8_backward_policies_prioritize_combine_producers(policy, local_experts):
-    """Release Combine per expert and gate whole-expert dW on rank-local dX completion."""
-    spec = MegaMoeSpec(512, 7168, 3072, 8 * local_experts, 2, None, 2048, 8, None, 1, 32,
-                       precision='mxfp8', dispatch_mode='pull', architecture=3510, transport_engine='udma',
-                       schedule_policy=policy, compute_split=256 if policy == 'token_wave' else None)
-    runtime = build_mxfp8_runtime(spec, forward=False)
-    cfg = runtime.config
-    plan = explain_schedule(cfg)
-    stages = plan['schedule']['template_stages' if runtime.wave_descriptor else 'stages']
-
-    def task_id(stage, expert, lane=0):
-        start, count = stages[stage]
-        return start + expert * (count // local_experts) + lane
-
+def _check_combine_producer_fences(runtime, local_experts, cfg, task_id, spec, plan):
+    """Verify the fences between producers and Combine tasks."""
     producers = [('quant_input', 'da'), ('activation_grad', 'dx')]
     if runtime.wave_descriptor:
         producers.extend((('quant_input', 'dw_down'), ('activation_grad', 'dw_up')))
@@ -900,19 +888,9 @@ def test_mxfp8_backward_policies_prioritize_combine_producers(policy, local_expe
             expert = put.inputs[0].base_ptr_offset % local_experts
             assert put.dependent_event == cfg.all_tasks[task_id('dx', expert)].trigger_event
 
-    if runtime.wave_descriptor:
-        roles = ('quant_input', 'da', 'activation_grad', 'dx', 'dw_down', 'dw_up')
-        assert struct.unpack_from('<12I', runtime.wave_descriptor)[6:] == tuple(stages[role][0] for role in roles)
-        return
 
-    joins = [cfg.all_tasks[tid] for tid, task in plan['tasks'].items()
-             if task['type'] == TaskType.TASK_BEGIN_TASK_GRAPH]
-    assert [task.dependent_event for task in joins] == [cfg.all_tasks[task_id('dx', expert)].trigger_event
-                                                        for expert in range(local_experts)]
-    join_event = joins[0].trigger_event
-    assert all(task.trigger_event == join_event for task in joins)
-    assert cfg.all_event_num_triggers[join_event] == local_experts
-
+def _check_cube_priority(policy, local_experts, cfg, task_id, join_event, spec, plan):
+    """Check Cube queue ordering and join events for this policy."""
     expected = []
     if policy == 'builder_order':
         expected.extend((stage, expert) for stage in ('da', 'dx')
@@ -930,6 +908,42 @@ def test_mxfp8_backward_policies_prioritize_combine_producers(policy, local_expe
                        for lane in range(spec.num_cube_cores))
     for lane, queue in enumerate(plan['queues'][:spec.num_cube_cores]):
         assert queue['tasks'] == [task_id(stage, expert, lane) for stage, expert in expected]
+
+
+@pytest.mark.parametrize('policy,local_experts', [
+    ('auto', 1), ('two_expert_pipeline', 3), ('builder_order', 3), ('token_wave', 3),
+])
+def test_mxfp8_backward_policies_prioritize_combine_producers(policy, local_experts):
+    """Release Combine per expert and gate whole-expert dW on rank-local dX completion."""
+    spec = MegaMoeSpec(512, 7168, 3072, 8 * local_experts, 2, None, 2048, 8, None, 1, 32,
+                       precision='mxfp8', dispatch_mode='pull', architecture=3510, transport_engine='udma',
+                       schedule_policy=policy, compute_split=256 if policy == 'token_wave' else None)
+    runtime = build_mxfp8_runtime(spec, forward=False)
+    cfg = runtime.config
+    plan = explain_schedule(cfg)
+    stages = plan['schedule']['template_stages' if runtime.wave_descriptor else 'stages']
+
+    def task_id(stage: str, expert: int, lane: int = 0) -> int:
+        """Resolve a stage, expert and lane to a task ID."""
+        start, count = stages[stage]
+        return start + expert * (count // local_experts) + lane
+
+    _check_combine_producer_fences(runtime, local_experts, cfg, task_id, spec, plan)
+
+    if runtime.wave_descriptor:
+        roles = ('quant_input', 'da', 'activation_grad', 'dx', 'dw_down', 'dw_up')
+        assert struct.unpack_from('<12I', runtime.wave_descriptor)[6:] == tuple(stages[role][0] for role in roles)
+        return
+
+    joins = [cfg.all_tasks[tid] for tid, task in plan['tasks'].items()
+             if task['type'] == TaskType.TASK_BEGIN_TASK_GRAPH]
+    assert [task.dependent_event for task in joins] == [cfg.all_tasks[task_id('dx', expert)].trigger_event
+                                                        for expert in range(local_experts)]
+    join_event = joins[0].trigger_event
+    assert all(task.trigger_event == join_event for task in joins)
+    assert cfg.all_event_num_triggers[join_event] == local_experts
+
+    _check_cube_priority(policy, local_experts, cfg, task_id, join_event, spec, plan)
 
 
 @pytest.mark.parametrize('lookahead', [0, 1, 8, 37, 256])

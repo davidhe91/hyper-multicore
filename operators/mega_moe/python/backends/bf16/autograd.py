@@ -472,7 +472,8 @@ def _launch_forward_kernel(
     )
     runtime_override = weight_binding.runtime(plan.fwd_runtime_config_tensor) if weight_binding is not None else None
 
-    def submit(runtime, events, buffer=None):
+    def submit(runtime: torch.Tensor, events: torch.Tensor, buffer: torch.Tensor = None) -> None:
+        """Launch the forward graph with diagnostic resources."""
         if buffer is None:
             operator, extra = multicore_ops.mega_moe, ()
         else:
@@ -495,7 +496,8 @@ def _launch_forward_kernel(
             getattr(spec, "plan_tokens", spec.local_num_tokens),
         )
 
-    def ordinary():
+    def ordinary() -> None:
+        """Run forward with the current execution buffers."""
         runtime = plan.fwd_runtime_config_tensor if runtime_override is None else runtime_override
         submit(runtime, execution.event_counters)
 
@@ -545,7 +547,8 @@ def _launch_backward_kernel(
             "Skipping Tensor Dump for active HotReplica backward; disable expert placement to capture ordinary MegaMoE"
         )
 
-    def submit(runtime, events, buffer=None):
+    def submit(runtime: torch.Tensor, events: torch.Tensor, buffer: torch.Tensor = None) -> None:
+        """Launch the backward graph with diagnostic resources."""
         if buffer is None:
             operator, extra = multicore_ops.mega_moe_grad, ()
         else:
@@ -571,7 +574,8 @@ def _launch_backward_kernel(
             getattr(spec, "plan_tokens", spec.local_num_tokens),
         )
 
-    def ordinary():
+    def ordinary() -> None:
+        """Run backward with the current execution buffers."""
         runtime = plan.bwd_runtime_config_tensor if runtime_override is None else runtime_override
         submit(runtime, execution.event_counters)
 

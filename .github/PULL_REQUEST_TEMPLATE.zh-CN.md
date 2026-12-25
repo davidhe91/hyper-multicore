@@ -5,9 +5,10 @@
 2) If you want to contribute your code but don't know who will review and merge, please add label `mindspore-assistant` to the pull request, we will find and do it as soon as possible.
 -->
 
-**What type of PR is this?**
+# What type of PR is this?
+
 <!--
-选择下面一种标签替换下方 `/kind <label>`，可选标签类型有：
+选择下面一种标签替换下方 `/kind LABEL`，可选标签类型有：
 - /kind bug
 - /kind task
 - /kind feature
@@ -15,7 +16,7 @@
 - /kind clean_code
 如PR描述不符合规范，修改PR描述后需要/check-pr重新检查PR规范。
 -->
-/kind <label>
+/kind LABEL
 
 ----
 

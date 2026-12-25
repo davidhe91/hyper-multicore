@@ -123,7 +123,7 @@ def build_native(args: Namespace) -> None:
         if root.is_relative_to(deps) or deps.is_relative_to(root):
             raise ValueError("Dependency cache and work directory must be separate")
         shutil.copytree(deps, root / "build/native/deps", symlinks=True)
-    command = [sys.executable, str(root / "sdk/_build/build_native.py"), "--component", ",".join(names),
+    command = [sys.executable, str(root / "sdk/_build/build_native.py"), "--ops", ",".join(names),
                "--soc-list", args.soc_list, "--tests", "off"]
     if args.jobs is not None:
         command.extend(["--jobs", str(args.jobs)])

@@ -14,6 +14,9 @@
 # ============================================================================
 """Keep source-to-runtime provenance local to the planning process."""
 
+from __future__ import annotations
+
+from typing import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
@@ -25,7 +28,7 @@ _origins = ContextVar("source_origins", default=None)
 
 
 @contextmanager
-def capture_sources(work):
+def capture_sources(work: Path) -> Iterator[None]:
     """Only the Host developer command requests this temporary, non-publishable map."""
     origins = {}
     token = _origins.set(origins)
@@ -39,7 +42,7 @@ def capture_sources(work):
         _origins.reset(token)
 
 
-def copy_input(root, name, source, *, origin):
+def copy_input(root: Path, name: str, source: Path, *, origin: Path) -> None:
     """Reject out-of-tree inputs and ambiguous ownership of a staged file."""
     target = root / name
     if (not target.resolve().is_relative_to(root.resolve()) or ".." in Path(name).parts
@@ -62,7 +65,18 @@ def copy_input(root, name, source, *, origin):
         raise ValueError(f"Conflicting component file: {name}")
 
 
-def project_python(root, name, deployment, prefix, *, source_path, copy):
+def _copy_package_root(source_path, name, reserved, copy, root, path):
+    source = source_path(name, ".", deployment=True)
+    if source.is_symlink() or not (source / "__init__.py").is_file():
+        raise ValueError(f"Missing package initializer for {name}")
+    for child in sorted(source.iterdir()):
+        if child.name not in reserved and child.name != "__pycache__":
+            copy(root, f"{path}/{child.name}", child, origin=source)
+
+
+def project_python(
+    root: Path, name: str, deployment: set[str], prefix: str, *, source_path: Callable, copy: Callable,
+) -> None:
     """Mount a flat Python source tree under a declared import prefix, preserving sibling resources."""
     if not prefix:
         for path in sorted(deployment):
@@ -84,9 +98,4 @@ def project_python(root, name, deployment, prefix, *, source_path, copy):
                 raise ValueError(f"Conflicting Python root for {name}: {path}")
             copy(root, path, source_path(name, str(relative), deployment=True))
             continue
-        source = source_path(name, ".", deployment=True)
-        if source.is_symlink() or not (source / "__init__.py").is_file():
-            raise ValueError(f"Missing package initializer for {name}")
-        for child in sorted(source.iterdir()):
-            if child.name not in reserved and child.name != "__pycache__":
-                copy(root, f"{path}/{child.name}", child, origin=source)
+        _copy_package_root(source_path, name, reserved, copy, root, path)

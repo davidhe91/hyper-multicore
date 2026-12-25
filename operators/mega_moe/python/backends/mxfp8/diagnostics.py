@@ -14,19 +14,24 @@
 # ============================================================================
 """MX task profiling bindings; tensor dumps require a separate physical-view contract."""
 
+from __future__ import annotations
+
+from typing import Any, Callable, Sequence, TYPE_CHECKING
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from itertools import accumulate
-from typing import Any, Callable, Sequence
 
 from hyper_multicore.diagnostics import operator_stage_name
 from hyper_multicore.runtime import execute_plan, prepare_execution_plan
 
 from .launch_contract import MAX_GRAPH_BUFFERS, RUNTIME_INPUT_COUNT
 from .token_wave import read_token_wave_packets, token_wave_profile_records, uses_wave_input_replay
+
+if TYPE_CHECKING:
+    import torch
 
 _SCOPE = ContextVar('mx_profile_scope', default=None)
 
@@ -105,7 +110,8 @@ def prepare_mx_diagnostics(host: Any, spec: Any, device: Any) -> Any:
     floors = (token_wave_profile_records(host.wave_descriptor, spec.local_experts, host.config, host.gmm_descriptors)
               if host.wave_descriptor else None)
     if floors and host.shared_buffer_names:
-        def max_tasks(queues):
+        def max_tasks(queues: Sequence) -> int:
+            """Return the largest task count assigned to one worker."""
             return max(len(range(queue.begin, queue.end, queue.stride)) for queue in queues)
 
         cubes = spec.num_cube_cores
@@ -263,6 +269,25 @@ def _append_wave_tile_labels(event, args, tiles, detailed):
             event['name'] += ''.join(f'_tile_{tile}' for tile in tiles)
 
 
+def _annotate_fix_event(args, waves_by_tile, stage, names, detailed, event):
+    tile = args['tile_id']
+    wave = waves_by_tile.get((stage, tile))
+    base = names[wave] if wave is not None else stage
+    if wave is not None:
+        args['wave_id'] = wave
+    if detailed:
+        event['name'] = f'{base}_FIX_task{tile + 1}'
+    tiles = (tile,)
+    return tiles
+
+
+def _expert_tile_starts(spec, row_ends):
+    tile_counts = [(end - start + spec.compute_split - 1) // spec.compute_split
+                   for start, end in zip(row_ends, row_ends[1:])]
+    expert_starts = tuple(zip(row_ends, accumulate(tile_counts, initial=0)))
+    return expert_starts
+
+
 def _annotate_token_wave_trace(trace, *, spec, quant_stages, wave_stages, packets, row_ends, transport,
                                resolve_task_index):
     """Add exact Wave membership and row-tile labels to a completed invocation."""
@@ -272,22 +297,13 @@ def _annotate_token_wave_trace(trace, *, spec, quant_stages, wave_stages, packet
     detailed = trace['megaKernelCycleTrace']['detailedTaskNames']
     names, tiles_by_wave, waves_by_tile, experts_by_schedule = _wave_trace_membership(packets, wave_stages)
 
-    tile_counts = [(end - start + spec.compute_split - 1) // spec.compute_split
-                   for start, end in zip(row_ends, row_ends[1:])]
-    expert_starts = tuple(zip(row_ends, accumulate(tile_counts, initial=0)))
+    expert_starts = _expert_tile_starts(spec, row_ends)
     for event in events:
         args = event['args']
         stage = args.get('task_stage')
         tiles = ()
         if args.get('end_kind') == 'fix_observed':
-            tile = args['tile_id']
-            wave = waves_by_tile.get((stage, tile))
-            base = names[wave] if wave is not None else stage
-            if wave is not None:
-                args['wave_id'] = wave
-            if detailed:
-                event['name'] = f'{base}_FIX_task{tile + 1}'
-            tiles = (tile,)
+            tiles = _annotate_fix_event(args, waves_by_tile, stage, names, detailed, event)
         elif 'wave_id' in args:
             wave = args['wave_id']
             if detailed:
@@ -356,18 +372,23 @@ def _token_wave_annotation_capture(buffers, host, spec, direction):
                    resolve_task_index=lambda task_id: int(host.config.all_tasks[task_id].task_index))
 
 
-def execute_mx_launch(buffers: Sequence[Any], runtime: Any, events: Any,
-                      direction: str, prepare: Callable, launch: Callable, *, scope, stream) -> None:
+def execute_mx_launch(
+    buffers: Sequence[Any], runtime: Any, events: Any, direction: str, prepare: Callable, launch: Callable, *,
+    scope: Callable | None, stream: Any,
+) -> None:
     """Bind the MX descriptor, retaining lazy Wave and route metadata."""
-    def submit(config, counters, buffer):
+    def submit(config: torch.Tensor, counters: torch.Tensor, buffer: torch.Tensor) -> None:
+        """Launch MX tasks with the selected counters."""
         descriptor = prepare(buffers, config, counters, runtime.spec)
         launch(buffers, config, counters, buffer, descriptor)
 
-    def ordinary():
+    def ordinary() -> None:
+        """Launch without a diagnostic override."""
         descriptor = prepare(buffers, runtime.runtime, events, runtime.spec, stream=stream)
         launch(buffers, runtime.runtime, events, events, descriptor)
 
-    def annotation():
+    def annotation() -> Callable | None:
+        """Capture token-wave attribution only when requested."""
         if runtime.wave is None:
             return None
         return _token_wave_annotation_capture(buffers, runtime.host, runtime.spec, direction)

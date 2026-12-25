@@ -36,6 +36,11 @@ const aclTensor *EnsureKernelMatrixMetadata(const aclTensor *tensor, int64_t row
   return matrix_view;
 }
 
+bool HasRouteGradInputs(const aclTensor *scores, const aclTensor *denominator, const aclTensor *gradient,
+                        const aclTensor *routes, const aclTensor *indices) {
+  return scores && denominator && gradient && routes && indices;
+}
+
 }  // namespace
 
 namespace l0op {
@@ -51,9 +56,9 @@ RouteGradOutputs HyperMegaGateRouteGradKernel(const aclTensor *selected_scores,
   L0_DFX(HyperMegaGateRouteGradKernel, selected_scores, normalization_denominator, grad_routing_weights, route_scores,
          expert_indices, runtime_config, diagnostic_buffer, top_k, routed_scaling_factor);
   RouteGradOutputs outputs{nullptr, nullptr};
-  CHECK_RET(selected_scores != nullptr && normalization_denominator != nullptr && grad_routing_weights != nullptr &&
-              route_scores != nullptr && expert_indices != nullptr && runtime_config != nullptr &&
-              diagnostic_buffer != nullptr && executor != nullptr && top_k > 0,
+  CHECK_RET(HasRouteGradInputs(selected_scores, normalization_denominator, grad_routing_weights, route_scores,
+                               expert_indices) &&
+              runtime_config && diagnostic_buffer && executor && top_k > 0,
             outputs);
   const auto &selected_shape = selected_scores->GetViewShape();
   const auto &score_shape = route_scores->GetViewShape();

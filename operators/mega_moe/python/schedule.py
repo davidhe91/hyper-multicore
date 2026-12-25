@@ -13,6 +13,9 @@
 # limitations under the License.
 # ============================================================================
 """MoE scheduling policies; task mathematics, transport and runtime remain separate."""
+from __future__ import annotations
+
+from typing import Any, Sequence, TYPE_CHECKING
 import argparse
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -33,6 +36,11 @@ from hyper_multicore.scheduler import (
 from .preset import BASE_PRESET
 from .spec import SharedBackwardStage, SharedForwardStage
 from .transport import TRANSPORT_TASKS, transport_queues
+
+if TYPE_CHECKING:
+    from hyper_multicore.scheduler import RuntimeConfigC, ComputeGraph
+    from hyper_multicore.modules.mega_moe.spec import MegaMoeSpec
+
 
 REPLICA_HELPERS = 4
 MX_GRADIENT_CUBE_CORES = 32
@@ -138,7 +146,7 @@ def validate_schedule_options(
     return _resolve_priority(options, defaults, shared=shared, replay=replay)
 
 
-def resolve_compute_split(tuning, scheduler, precision):
+def resolve_compute_split(tuning: Any, scheduler: Any, precision: str) -> int | None:
     """Resolve the row granularity before the execution configuration is shared."""
     split = tuning.compute_split
     if scheduler.policy != TOKEN_WAVE:
@@ -194,7 +202,7 @@ class ExpertStages:
     builder_cubes: tuple
     builder_vectors: tuple
 
-    def tasks(self, role, expert, lane):
+    def tasks(self, role: str, expert: int, lane: int) -> range:
         """Return the tasks for an expert stage and worker."""
         begin, count = self.ranges[role]
         if count % self.experts:
@@ -230,6 +238,14 @@ def _expert_stage_aliases(graph, spec, forward):
     return aliases
 
 
+def _vector_stage_names(forward, spec):
+    vectors = ('activation',) if forward else ('activation_grad',)
+    if spec.precision == 'mxfp8' and (not forward or spec.forward_dispatch_dtype == 'bf16'):
+        restore = ('restore_activation',) if not forward and spec.recompute.activation else ()
+        vectors = ('quant_input', *restore, *vectors)
+    return vectors
+
+
 def _expert_stages(graph, spec, forward, cfg, cube_path=(), deferred_cubes=(), *,
                    backward_cubes=('dw_down', 'da', 'dx', 'dw_up')):
     """Identify which expert and math stage own each scheduled task."""
@@ -241,10 +257,7 @@ def _expert_stages(graph, spec, forward, cfg, cube_path=(), deferred_cubes=(), *
         cube_roles = {aliases.get(role, role): role for role in cubes}
         cubes = tuple(cube_roles[op] for op in (*cube_path, *deferred_cubes))
         front, tail = 1, len(cube_path)
-    vectors = ('activation',) if forward else ('activation_grad',)
-    if spec.precision == 'mxfp8' and (not forward or spec.forward_dispatch_dtype == 'bf16'):
-        restore = ('restore_activation',) if not forward and spec.recompute.activation else ()
-        vectors = ('quant_input', *restore, *vectors)
+    vectors = _vector_stage_names(forward, spec)
     offsets, offset = {}, 0
     for op in graph.topological_sort():
         offsets[op.name] = (offset, op.task_num)
@@ -319,12 +332,12 @@ def _builder_vector_queues(stages):
 _WHOLE_EXPERT_POLICIES = (TWO_EXPERT_PIPELINE, BUILDER_ORDER)
 
 
-def list_schedule_policies():
+def list_schedule_policies() -> tuple:
     """List the supported explicit scheduling policies."""
     return (*_WHOLE_EXPERT_POLICIES, TOKEN_WAVE)
 
 
-def describe_schedule_policy(name):
+def describe_schedule_policy(name: str) -> dict:
     """Describe the requested scheduling policy."""
     if name == TOKEN_WAVE:
         return {'name': name, 'precision': ['mxfp8'], 'phases': ['forward', 'backward'],
@@ -338,7 +351,8 @@ def describe_schedule_policy(name):
 
 def _shared_cube_producers(cfg, shared_candidates, output_event):
     """Keep eligible shared producers of Vector work reachable before routed dW drains."""
-    def dependencies(task):
+    def dependencies(task: Any) -> tuple:
+        """Collect the producer events for one queued task."""
         event = task.dependent_event
         if event == EVENT_INVALID_ID:
             return ()
@@ -382,14 +396,27 @@ def _defer_input_columns(stages, vectors, fifo):
             fifo.update(tasks)
 
 
-def configure_expert_queues(cfg, graph, spec, *, forward, cube_path=(), deferred_cubes=(), tail_tasks=(),
-                          shared_candidates=(), weight_candidates=(), shared_output_event=EVENT_INVALID_ID,
-                          vector_epilogue=(), wave_transfers=(), shared_ready_depth=1, bf16_replica_helpers=False):
-    """Compile a policy over fixed QP0 owners and serialize the existing queue ABI."""
-    if spec.schedule_policy == 'auto':
-        spec = replace(spec, schedule_policy=TWO_EXPERT_PIPELINE)
-    stages = _expert_stages(graph, spec, forward, cfg, cube_path, deferred_cubes)
-    describe_schedule_policy(spec.schedule_policy)
+def _append_epilogue_tasks(tail_tasks, cfg, spec, cubes, vectors, producers, vector_epilogue):
+    """Attach the epilogue to its producers on the appropriate worker queues."""
+    for task_id in tail_tasks:
+        task = cfg.all_tasks[task_id]
+        lane = task.task_index % spec.num_cube_cores
+        on_cube = task.task_aicore_type == TaskAiCoreType.TASK_AICORE_CUBE
+        queue = cubes[lane] if on_cube else vectors[2 * lane]
+        queue.append(task_id)
+    if producers:
+        # Unlock shared Vector work and dX restore while routed dW can still run.
+        for queue in cubes:
+            queue.sort(key=lambda tid: tid not in producers)
+    for task_id in vector_epilogue:
+        task = cfg.all_tasks[task_id]
+        # Half-width restores use only AIV0. Full-width epilogues use both AIVs.
+        stride = len(vectors) // task.task_split_num
+        vectors[stride * task.task_index].append(task_id)
+
+
+def _initial_math_queues(spec, forward, stages, wave_transfers):
+    """Build the initial Cube and Vector queues before scheduling candidates."""
     phase = spec.forward_schedule if forward else spec.backward_schedule
     cube_order = (phase.cube.order if phase is not None else None) or spec.schedule_policy
     vector_order = (phase.vector.order if phase is not None else None) or spec.schedule_policy
@@ -406,6 +433,24 @@ def configure_expert_queues(cfg, graph, spec, *, forward, cube_path=(), deferred
                  else [list(queue) for queue in stages.builder_cubes])
         math = (_two_expert_vector_queues(stages) if vector_order == TWO_EXPERT_PIPELINE
                 else _builder_vector_queues(stages))
+    return phase, cube_order, vector_order, cubes, math, templates
+
+
+def _merge_transport_queues(cfg, wave_transfers, bf16_replica_helpers, math, spec):
+    communication = [tid for tid in cfg.vector_task_indices[:cfg.task_index_num[1]]
+                     if tid not in wave_transfers
+                     and cfg.all_tasks[tid].task_type in (*TRANSPORT_TASKS, TaskType.TASK_TERMINATE)]
+    if bf16_replica_helpers:
+        _reserve_replica_workers(math, mx=False)
+    vectors = transport_queues(cfg, spec, communication)
+    for queue, compute in zip(vectors, math):
+        queue.extend(compute)
+    return vectors
+
+
+def _prioritize_cube_candidates(
+    cfg, shared_candidates, shared_output_event, weight_candidates, shared_ready_depth, cubes):
+    """Order Cube candidates according to the configured scheduling policy."""
     producers = _shared_cube_producers(cfg, shared_candidates, shared_output_event) if weight_candidates else set()
     window_candidates = set(weight_candidates) | producers
     if shared_ready_depth > 1:
@@ -415,29 +460,10 @@ def configure_expert_queues(cfg, graph, spec, *, forward, cube_path=(), deferred
             weights = [tid for tid in queue if tid in weight_candidates]
             queue[:] = [tid for tid in queue if tid not in weight_candidates]
             queue.extend(sorted(weights, key=lambda tid: cfg.all_tasks[tid].task_index))
-    communication = [tid for tid in cfg.vector_task_indices[:cfg.task_index_num[1]]
-                     if tid not in wave_transfers
-                     and cfg.all_tasks[tid].task_type in (*TRANSPORT_TASKS, TaskType.TASK_TERMINATE)]
-    if bf16_replica_helpers:
-        _reserve_replica_workers(math, mx=False)
-    vectors = transport_queues(cfg, spec, communication)
-    for queue, compute in zip(vectors, math):
-        queue.extend(compute)
-    for task_id in tail_tasks:
-        task = cfg.all_tasks[task_id]
-        lane = task.task_index % spec.num_cube_cores
-        on_cube = task.task_aicore_type == TaskAiCoreType.TASK_AICORE_CUBE
-        queue = cubes[lane] if on_cube else vectors[2 * lane]
-        queue.append(task_id)
-    if producers:
-        # Unlock shared Vector work and dX restore while routed dW can still run.
-        for queue in cubes:
-            queue.sort(key=lambda tid: tid not in producers)
-    for task_id in vector_epilogue:
-        task = cfg.all_tasks[task_id]
-        # Half-width restores use only AIV0. Full-width epilogues use both AIVs.
-        stride = len(vectors) // task.task_split_num
-        vectors[stride * task.task_index].append(task_id)
+    return producers, window_candidates
+
+
+def _queue_windows(spec, window_candidates, cubes, shared_ready_depth, vectors, shared_candidates, stages):
     depth = spec.ready_depth or 0
     candidate_depth = min(MAX_READY_LOOKAHEAD, max(
         sum(tid in window_candidates for tid in queue) for queue in cubes)) if window_candidates else 1
@@ -445,6 +471,28 @@ def configure_expert_queues(cfg, graph, spec, *, forward, cube_path=(), deferred
                         else [candidate_depth] * len(cubes) + [1] * len(vectors))
     fifo = set(shared_candidates) - window_candidates
     _defer_input_columns(stages, vectors, fifo)
+    return depth, candidate_depths, fifo
+
+
+def configure_expert_queues(
+    cfg: RuntimeConfigC, graph: ComputeGraph, spec: MegaMoeSpec, *, forward: bool, cube_path: Sequence = (),
+    deferred_cubes: Sequence = (), tail_tasks: Sequence = (), shared_candidates: Sequence = (),
+    weight_candidates: Sequence = (), shared_output_event: int = EVENT_INVALID_ID, vector_epilogue: Sequence = (),
+    wave_transfers: Sequence = (), shared_ready_depth: int = 1, bf16_replica_helpers: bool = False,
+) -> RuntimeConfigC:
+    """Compile a policy over fixed QP0 owners and serialize the existing queue ABI."""
+    if spec.schedule_policy == 'auto':
+        spec = replace(spec, schedule_policy=TWO_EXPERT_PIPELINE)
+    stages = _expert_stages(graph, spec, forward, cfg, cube_path, deferred_cubes)
+    describe_schedule_policy(spec.schedule_policy)
+    phase, cube_order, vector_order, cubes, math, templates = _initial_math_queues(
+        spec, forward, stages, wave_transfers)
+    producers, window_candidates = _prioritize_cube_candidates(
+        cfg, shared_candidates, shared_output_event, weight_candidates, shared_ready_depth, cubes)
+    vectors = _merge_transport_queues(cfg, wave_transfers, bf16_replica_helpers, math, spec)
+    _append_epilogue_tasks(tail_tasks, cfg, spec, cubes, vectors, producers, vector_epilogue)
+    depth, candidate_depths, fifo = _queue_windows(
+        spec, window_candidates, cubes, shared_ready_depth, vectors, shared_candidates, stages)
     result = install_worker_queues(
         cfg, cubes, vectors, cube_ready_depth=depth,
         vector_ready_depths=[depth if i % 2 == 0 else 0 for i in range(2 * stages.cores)],
@@ -604,7 +652,7 @@ def _describe_worker_queues(cfg, token_wave):
     return queues
 
 
-def explain_schedule(cfg):
+def explain_schedule(cfg: RuntimeConfigC) -> dict:
     """Export static execution queues and identify any device-scheduled math templates."""
     if cfg.queue_layout not in EXPLICIT_QUEUE_LAYOUTS:
         return {'layout': 'implicit'}
@@ -636,7 +684,7 @@ def explain_schedule(cfg):
     return result
 
 
-def main():
+def main() -> None:
     """Inspect or compare the scheduling policies from the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('list', 'describe', 'compare'))

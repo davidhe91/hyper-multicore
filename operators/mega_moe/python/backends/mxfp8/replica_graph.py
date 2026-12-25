@@ -13,12 +13,13 @@
 # limitations under the License.
 # ============================================================================
 """Compose forward/backward expert DAGs from standard MX mathematical tasks."""
+from __future__ import annotations
+
+from typing import Any, Sequence, TYPE_CHECKING
 from dataclasses import replace
 from hyper_multicore.modules.mega_moe.numerics import validate_mxfp8_activation
-from ...rank_plan import add_dynamic_data, add_terminate, configure_ready_handshake, validate_runtime_config
 from hyper_multicore.scheduler import ComputeGraph, OpType
 from hyper_multicore.scheduler import allocate_runtime_config
-from ...rank_queues import revise_task_queue
 from hyper_multicore.scheduler import WAIT_HEAD
 from hyper_multicore.tasks.gmm_mxfp8 import (MX_GMM_LAYOUTS,
                                             Mxfp8GmmFillConfig, serialize_mx_gmm_descriptors)
@@ -27,6 +28,8 @@ from hyper_multicore.tasks.quantization_mxfp8 import (MX_QUANT_TASK, MX_SWIGLU_T
                                                       Mxfp8QuantFillConfig, MxReplicaQuantDescriptor,
                                                       serialize_mx_quant_descriptors)
 from hyper_multicore.tasks.activation import encode_activation_bound
+from ...rank_plan import add_dynamic_data, add_terminate, configure_ready_handshake, validate_runtime_config
+from ...rank_queues import revise_task_queue
 from .graph import (MXFP8Runtime, _mx_gradient_ready_events, _add_compute, _add_transport, _buffer_specs, _MXTaskValues,
                     _declare_forward_experts, _declare_backward_experts)
 from .shared_expert import SharedMatmulTilings, add_shared_expert, fill_shared_expert
@@ -37,6 +40,10 @@ from ...spec import MegaMoeSpec, expert_event_layout
 from ...probability import probability_stride
 from .probability import declare_mx_probability_transport
 from ...schedule import REPLICA_HELPERS, TWO_EXPERT_PIPELINE, _configure_mx_replica_queues
+
+if TYPE_CHECKING:
+    from hyper_multicore.scheduler import RuntimeConfigC
+
 
 _PACKED_DISPATCH_ROW_OFFSETS = 1 << 5
 _PACKED_DISPATCH_EMPTY_CREDITS = 1 << 6
@@ -55,10 +62,28 @@ def _validate_transport(spec, guest_bands, packed_input):
         raise ValueError("Ordered guest bands require unsplit FIFO Dispatch")
 
 
+def _configure_fifo_admission(spec, cfg, shared_candidates):
+    """Configure which replica candidates can enter the FIFO."""
+    if not spec.ready_depth:
+        if not cfg.ready_event or any(q.ready_depth for q in cfg.worker_queues):
+            raise ValueError('MX admission interval requires FIFO queues')
+        for index, queue in enumerate(cfg.worker_queues):
+            # A blocked tail can depend on a local candidate. Rescan these
+            # queues, keeping head-only admission on the routed path.
+            if not shared_candidates or cfg.worker_queue_splits[index] == queue.end:
+                queue.wait_mode = WAIT_HEAD
+            queue.poll_interval_us = 5
+        cfg.schedule_info['mx_ready_head_us'] = 5
+
+
 class _ReplicaSchedule:
     """Per-graph queue choices shared by sizing, task expansion and dependency binding."""
 
-    def __init__(self, spec, forward, home_experts, guest_bands, packed_input, stripe):
+    def __init__(
+        self, spec: MegaMoeSpec, forward: bool, home_experts: int, guest_bands: bool, packed_input: bool,
+        stripe: bool,
+    ) -> None:
+        """Record the home and guest geometry for one replica schedule."""
         self.spec, self.forward = spec, forward
         self.guest_bands, self.stripe = guest_bands, stripe
         self.cubes = spec.num_cube_cores
@@ -73,7 +98,7 @@ class _ReplicaSchedule:
         self.rows = 128 * max(1, (spec.local_num_tokens + 1023) // 1024)
         self.stripes = (spec.local_num_tokens + self.rows - 1) // self.rows if guest_bands else 1
 
-    def bind_transport(self, cfg, op, values, start):
+    def bind_transport(self, cfg: RuntimeConfigC, op: Any, values: Any, start: int) -> None:
         """Bind the wire flags and append split tasks after each rectangular peer table."""
         dispatch = op.name == 'dispatch'
         flags = self.packet_flags if dispatch else 0
@@ -89,7 +114,7 @@ class _ReplicaSchedule:
         if not dispatch and self.stripes > 1:
             stripe_local_bands(cfg, op, values, self.rows, self.stripes)
 
-    def bind_activation(self, cfg, op, start, dy_fences):
+    def bind_activation(self, cfg: RuntimeConfigC, op: Any, start: int, dy_fences: Sequence) -> None:
         """Fence the column consumers on both waves and the row consumers on their own wave."""
         for offset in range(op.task_num):
             index = offset // self.cubes
@@ -99,7 +124,7 @@ class _ReplicaSchedule:
                 index = 2 * index + 1
             cfg.all_tasks[start + offset].dependent_event = dy_fences[index]
 
-    def bind_dx(self, cfg, op, start, dw1_start):
+    def bind_dx(self, cfg: RuntimeConfigC, op: Any, start: int, dw1_start: int) -> None:
         """Keep TN before dX on each Cube while only gradient return waits for every producer."""
         cubes = self.cubes
         for offset in range(op.task_num):
@@ -110,7 +135,18 @@ class _ReplicaSchedule:
                 raise ValueError('Independent dX requires a matching TN producer per expert')
             dx.dependent_event = dw1.dependent_event
 
-    def fill_routed(self, cfg, values, ops, waves, quants, gmms):
+    def _expand_projection_waves(self, op, waves, cfg, values, quants, gmms):
+        if op.name in waves:
+            if isinstance(op.fill_config, Mxfp8GmmFillConfig):
+                # Both tasks in a row pair use the same home or guest projection.
+                op.fill_config.diagnostic_waves = 2
+            stage = waves[op.name]
+            expand_row_waves(cfg, op, values, stage, quants if stage in (-1, 1) else gmms,
+                             backward=self.backward_bands, home_output=self.home_output)
+
+    def fill_routed(
+        self, cfg: RuntimeConfigC, values: Any, ops: Sequence, waves: Any, quants: list, gmms: list,
+    ) -> tuple:
         """Expand routed tasks in topological order and defer the shared tail."""
         vectors = self.vectors
         dy_fences = []
@@ -125,13 +161,7 @@ class _ReplicaSchedule:
             if op.name == 'combine':
                 combine_vector_start = values.pre_vector_task_num
             op.fill_config.fill(cfg, op, values)
-            if op.name in waves:
-                if isinstance(op.fill_config, Mxfp8GmmFillConfig):
-                    # Both tasks in a row pair use the same home or guest projection.
-                    op.fill_config.diagnostic_waves = 2
-                stage = waves[op.name]
-                expand_row_waves(cfg, op, values, stage, quants if stage in (-1, 1) else gmms,
-                                 backward=self.backward_bands, home_output=self.home_output)
+            self._expand_projection_waves(op, waves, cfg, values, quants, gmms)
             if op.name in ('dispatch', 'combine'):
                 self.bind_transport(cfg, op, values, start)
             if self.activation_first:
@@ -149,7 +179,9 @@ class _ReplicaSchedule:
                     self.bind_dx(cfg, op, start, dw1_start)
         return combine_vector_start, shared_ops
 
-    def configure(self, cfg, graph, shared_tasks, shared_candidates):
+    def configure(
+        self, cfg: RuntimeConfigC, graph: ComputeGraph, shared_tasks: Sequence, shared_candidates: Sequence,
+    ) -> RuntimeConfigC:
         """Assign the worker queues and record the active transport and admission policy."""
         spec, guest_bands, stripes = self.spec, self.guest_bands, self.stripes
         peer_drain = (guest_bands and spec.combine_split >= spec.local_num_tokens and spec.apply_probs_before_fc2
@@ -168,16 +200,7 @@ class _ReplicaSchedule:
                    "mx_early_heads": self.early_heads, "mx_home_output": self.home_output,
                    "mx_guest_dx_bands": self.backward_bands, "mx_dx_from_activation": self.independent_dx}
         cfg.schedule_info.update((key, value) for key, value in options.items() if value)
-        if not spec.ready_depth:
-            if not cfg.ready_event or any(q.ready_depth for q in cfg.worker_queues):
-                raise ValueError('MX admission interval requires FIFO queues')
-            for index, queue in enumerate(cfg.worker_queues):
-                # A blocked tail can depend on a local candidate. Rescan these
-                # queues, keeping head-only admission on the routed path.
-                if not shared_candidates or cfg.worker_queue_splits[index] == queue.end:
-                    queue.wait_mode = WAIT_HEAD
-                queue.poll_interval_us = 5
-            cfg.schedule_info['mx_ready_head_us'] = 5
+        _configure_fifo_admission(spec, cfg, shared_candidates)
         return cfg
 
 
@@ -282,6 +305,15 @@ def _rotate_cubes(gmms, hidden):
             record.cube_index = (record.cube_index - shift) % record.cube_count
 
 
+def _validate_replica_input(home_experts, spec, row_only_input, forward, packed_input):
+    if not 0 < home_experts < spec.local_experts:
+        raise ValueError("An MX replica graph requires an original home bank and guest slots")
+    if row_only_input and not forward:
+        raise ValueError("Row-only input quantization requires an MX forward graph")
+    if packed_input and not row_only_input:
+        raise ValueError("Packed native input requires a row-only MX Push forward graph")
+
+
 def build_mxfp8_runtime(spec: MegaMoeSpec, *, forward: bool, home_experts: int, guest_bands: bool,
                        stripe: bool, row_only_input: bool = False, packed_input: bool = False,
                        shared_tilings: SharedMatmulTilings | None = None, include_shared: bool = True) -> MXFP8Runtime:
@@ -291,12 +323,7 @@ def build_mxfp8_runtime(spec: MegaMoeSpec, *, forward: bool, home_experts: int, 
     activation_parameters = spec.activation_parameters
     validate_mxfp8_activation(activation_parameters)
     clamp_bits = encode_activation_bound(activation_parameters.clamp_limit, name="clamp_limit")
-    if not 0 < home_experts < spec.local_experts:
-        raise ValueError("An MX replica graph requires an original home bank and guest slots")
-    if row_only_input and not forward:
-        raise ValueError("Row-only input quantization requires an MX forward graph")
-    if packed_input and not row_only_input:
-        raise ValueError("Packed native input requires a row-only MX Push forward graph")
+    _validate_replica_input(home_experts, spec, row_only_input, forward, packed_input)
     values = _MXTaskValues(tp=1, ep=spec.ep_size, seq_size=spec.local_num_tokens,
                            all_expert_num=spec.num_experts, top_k=spec.top_k,
                            compute_stages=4 if forward else 6 + spec.recompute.activation,

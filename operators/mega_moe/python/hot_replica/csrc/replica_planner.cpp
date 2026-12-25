@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <new>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "csrc/prefix_search.h"

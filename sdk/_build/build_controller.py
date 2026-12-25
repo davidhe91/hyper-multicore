@@ -857,10 +857,10 @@ def publish_build_payload(payload: Path, run_id: str, transaction: SourceGuard) 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """Resolve source-check defaults without importing frameworks or reading the matrix."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--all", action="store_true",
                         help="Build every configured framework target; adapter concurrency follows --jobs")
-    parser.add_argument("--component", type=selection, metavar="NAME[,NAME...]",
+    parser.add_argument("--ops", type=selection, metavar="NAME[,NAME...]",
                         help="Comma-separated training components")
     parser.add_argument("--soc-list", default=DEFAULT_SOC_LIST)
     parser.add_argument("--jobs", type=int, default=os.cpu_count(),
@@ -870,7 +870,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Run lightweight build source checks (default: on with --all, otherwise off)")
     parser.add_argument("--native-only", action="store_true", help="Publish a complete package in build/stage only")
     args = parser.parse_args(argv)
-    args.product = select(args.component)
+    args.product = select(args.ops)
     args.tests = args.all if args.tests is None else args.tests == "on"
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -951,9 +951,9 @@ def framework_failure(identity: dict, args: argparse.Namespace, python: Path, er
               f"; Python={python}; compiler={compiler}\n{error}")
     if re.search(r"C\+\+20.*(?:required|support)|cxx_std_20|(?:gnu|c)\+\+20.*(?:invalid|unrecognized)",
                  str(error), re.IGNORECASE):
-        component = getattr(args, "component", None)
+        component = getattr(args, "ops", None)
         command = ["bash", "build.sh", *(["--all"] if args.all else []),
-                   *(["--component", component] if component else []),
+                   *(["--ops", component] if component else []),
                    "--soc-list", args.soc_list, "--jobs", str(args.jobs),
                    "--tests", "on" if args.tests else "off"]
         detail += (

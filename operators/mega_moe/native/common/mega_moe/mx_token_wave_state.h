@@ -234,6 +234,34 @@ class TokenWaveFixRing {
     AscendC::WriteGmByPassDCache(slots_ + slot_, UINT32_MAX);
   }
 #else
+  __aicore__ inline void TraceCompletion(uint32_t message, bool first, uint64_t start, uint64_t last_credit) {
+    const uint32_t task = first ? state_.plan.first_gmm_task : state_.plan.last_gmm_task;
+    const uint64_t end = last_credit != 0 ? last_credit : trace_->Stamp();
+    if (sparse_trace_) {
+      trace_->RecordSparse(CYCLE_TRACE_TILE_FIX, task, message - 1, UINT32_MAX, end, end);
+    } else {
+      // Leave the slot release independent of the recorder's PIPE_ALL flush.
+      trace_->RecordSparse(CYCLE_TRACE_TILE_FIX_TRIGGER, task, message - 1, UINT32_MAX, start, end);
+    }
+  }
+
+  __aicore__ inline void CompleteTile(uint32_t message) {
+    AscendC::CrossCoreWaitFlag<4, PIPE_S>(8 + slot_);
+    const bool first = stage_ == WaveStage::FIRST_GMM;
+    const uint64_t start = trace_ != nullptr && !sparse_trace_ ? trace_->Stamp() : 0;
+    const auto done = state_.Credit(message - 1, first ? TileEvent::FIRST_GMM : TileEvent::LAST_GMM) + 1;
+    if ((first || trace_ != nullptr) && (done == columns_ || done == 2 * columns_)) {
+      const uint64_t last_credit = !first && start != 0 ? trace_->Stamp() : 0;
+      const auto rows = state_.Tile(message - 1).rows;
+      if (done == PartitionCount(rows.end - rows.begin, state_.plan.base_m) * columns_) {
+        if (first) state_.MarkQuantInputReady(message - 1, QuantInput::FIRST_GMM);
+        if (trace_ != nullptr) {
+          TraceCompletion(message, first, start, last_credit);
+        }
+      }
+    }
+  }
+
   __aicore__ inline bool Poll() {
     if (finished_) return false;
     const uint32_t message = AscendC::ReadGmByPassDCache(slots_ + slot_);
@@ -241,30 +269,9 @@ class TokenWaveFixRing {
     if (message == UINT32_MAX) {
       finished_ = true;
     } else {
-      AscendC::CrossCoreWaitFlag<4, PIPE_S>(8 + slot_);
-      const bool first = stage_ == WaveStage::FIRST_GMM;
-      const uint64_t start = trace_ != nullptr && !sparse_trace_ ? trace_->Stamp() : 0;
-      const auto done = state_.Credit(message - 1, first ? TileEvent::FIRST_GMM : TileEvent::LAST_GMM) + 1;
-      if ((first || trace_ != nullptr) && (done == columns_ || done == 2 * columns_)) {
-        const uint64_t last_credit = !first && start != 0 ? trace_->Stamp() : 0;
-        const auto rows = state_.Tile(message - 1).rows;
-        if (done == PartitionCount(rows.end - rows.begin, state_.plan.base_m) * columns_) {
-          if (first) state_.MarkQuantInputReady(message - 1, QuantInput::FIRST_GMM);
-          if (trace_ != nullptr) {
-            const uint32_t task = first ? state_.plan.first_gmm_task : state_.plan.last_gmm_task;
-            const uint64_t end = last_credit != 0 ? last_credit : trace_->Stamp();
-            if (sparse_trace_) {
-              trace_->RecordSparse(CYCLE_TRACE_TILE_FIX, task, message - 1, UINT32_MAX, end, end);
-            } else {
-              // Leave the slot release independent of the recorder's PIPE_ALL flush.
-              trace_->RecordSparse(CYCLE_TRACE_TILE_FIX_TRIGGER, task, message - 1, UINT32_MAX,
-                                   start, end);
-            }
-          }
-        }
-      }
+      CompleteTile(message);
     }
-    AscendC::WriteGmByPassDCache(slots_ + slot_, uint32_t(0));
+    AscendC::WriteGmByPassDCache(slots_ + slot_, 0U);
     Advance();
     return true;
   }

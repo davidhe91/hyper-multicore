@@ -1,7 +1,22 @@
 # Copyright 2026 Huawei Technologies Co., Ltd. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Bind aligned Ascend950 routes to the shared MegaMoe MXFP8 executor."""
 
+from __future__ import annotations
+
+from typing import Any, Callable
 from dataclasses import dataclass, replace
 
 import torch
@@ -150,7 +165,7 @@ class MXPlacementResources:
     """Select MXFP8 routes and own their lazy prefetch and FP32 return banks."""
 
     @staticmethod
-    def initial_bank_bytes(parent, tensor, requested):
+    def initial_bank_bytes(parent: Any, tensor: torch.Tensor, requested: int | None) -> int:
         """Size the mandatory first bank without allocating or binding it."""
         spec = parent.spec
         manager = parent.heap_manager
@@ -161,8 +176,11 @@ class MXPlacementResources:
         )
         return pool.allocation_bytes
 
-    def __init__(self, parent, *, replica_slots_per_rank, dedicated_bank, receive_percent,
-                 rank_nodes, mte_edges):
+    def __init__(
+        self, parent: Any, *, replica_slots_per_rank: int | None, dedicated_bank: bool, receive_percent: int,
+        rank_nodes: Any, mte_edges: Any,
+    ) -> None:
+        """Bind route limits and defer allocation of replica banks."""
         self.parent = parent
         self.route_spec = _planning_limits(parent.spec)
         self.pool = None
@@ -223,7 +241,10 @@ class MXPlacementResources:
                 work.wait()
         return counts, gathered, invalid, permuted
 
-    def prepare_route(self, hidden, ids, probs, supplied_counts, mask, prepare_workspace, policy=None):
+    def prepare_route(
+        self, hidden: torch.Tensor, ids: torch.Tensor, probs: torch.Tensor, supplied_counts: torch.Tensor | None,
+        mask: torch.Tensor | None, prepare_workspace: Callable, policy: Any = None,
+    ) -> PreparedTopKRoute:
         """Gather logical counts once and materialize only the route selected for this invocation."""
         parent = self.parent
         spec, workspace = self.route_spec, parent.workspace
@@ -286,10 +307,10 @@ class MXPlacementResources:
             weight_binding=MXBindings(placement, self.pool.prefetch, self.pool, bands, strict_top8=moon),
         )
 
-    def can_close(self):
+    def can_close(self) -> bool:
         """Check whether saved graphs still reference the FP32 return bank."""
         return self.pool is None or self.pool.can_close()
 
-    def close(self):
+    def close(self) -> None:
         """Release the bank and cached route metadata."""
         _release_mega_bank(self)

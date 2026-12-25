@@ -371,6 +371,15 @@ def _build_invocation(
     )
 
 
+def _check_wave_event_coverage(grouped_events, metadata_by_invocation):
+    if grouped_events.keys() - metadata_by_invocation.keys() or any(
+        (item.get("recordCount", 0) and key not in grouped_events)
+        or ((item.get("recordCount") == 0 or item.get("skipped")) and key in grouped_events)
+        for key, item in metadata_by_invocation.items()
+    ):
+        raise ValueError("Wave trace invocation metadata does not match its recorded events")
+
+
 def _load_invocations(mega_kernel_trace: Any, kernel_pattern: str | None = None) -> tuple[list[_InvocationTrace], bool]:
     """Validate and group standalone internal events into invocations."""
     metadata, internal_events = _load_cycle_trace(mega_kernel_trace)
@@ -387,12 +396,7 @@ def _load_invocations(mega_kernel_trace: Any, kernel_pattern: str | None = None)
             raise ValueError("Wave trace assigns the same invocationId to a recorded and skipped call")
         metadata_by_invocation.update({key: {**item, "skipped": True} for key, item in skipped.items()})
         if skipped or any(item.get("recordCount") == 0 for item in metadata_by_invocation.values()):
-            if grouped_events.keys() - metadata_by_invocation.keys() or any(
-                (item.get("recordCount", 0) and key not in grouped_events)
-                or ((item.get("recordCount") == 0 or item.get("skipped")) and key in grouped_events)
-                for key, item in metadata_by_invocation.items()
-            ):
-                raise ValueError("Wave trace invocation metadata does not match its recorded events")
+            _check_wave_event_coverage(grouped_events, metadata_by_invocation)
             return [
                 _build_invocation(key, grouped_events.get(key, []), metadata, metadata_by_invocation)
                 for key in sorted(metadata_by_invocation)

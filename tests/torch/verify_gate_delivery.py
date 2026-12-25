@@ -14,6 +14,8 @@
 # ============================================================================
 """Exercise automatic profiling on an installed Gate-only wheel, without any development SDK."""
 
+from __future__ import annotations
+
 from importlib.util import find_spec
 from pathlib import Path
 import tempfile
@@ -27,7 +29,7 @@ import hyper_multicore as hmc
 from hyper_multicore.diagnostics import profiler
 
 
-def main():
+def main() -> None:
     """Check disabled, enabled, recomputed and disabled-again calls on two streams."""
     assert find_spec("hmc_sdk") is None and find_spec("hyper_multicore.ops") is None
     assert set(hmc.__all__) == {"MegaGate"}
@@ -42,7 +44,8 @@ def main():
     gate.bias = torch.nn.Parameter(torch.zeros(384, device="npu"), requires_grad=False)
     hidden = torch.randn(1, 49, 5120, device="npu", dtype=torch.bfloat16, requires_grad=True)
 
-    def step(recompute=False):
+    def step(recompute: bool = False) -> tuple:
+        """Run one normal or checkpointed gate step."""
         if "--forward-only" in sys.argv:
             return gate(hidden)
         logits, scores, indices = checkpoint(gate, hidden, use_reentrant=False) if recompute else gate(hidden)

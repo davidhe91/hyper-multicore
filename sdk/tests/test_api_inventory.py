@@ -48,7 +48,7 @@ def test_component_api_inventory(monkeypatch):
             for module, names in entries[condition].items():
                 key = module.removeprefix("hyper_multicore").lstrip(".")
                 expected.setdefault(key, set()).update(names)
-        assert boundary._surface(selected, "shmem" in enabled) == expected, enabled
+        assert boundary.runtime_surface(selected, "shmem" in enabled) == expected, enabled
 
 
 def test_development_api_inventory():

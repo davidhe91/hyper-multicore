@@ -99,6 +99,17 @@ def require_capability(
 class _MegaMoeExecutionResources:
     """Own one shape-bound plan and workspace in the shared SHMEM lifecycle."""
 
+    def _apply_route_ub_constraints(self, has_route_ub):
+        if not has_route_ub:
+            if (self.spec.device_replica_planner or self.spec.route_mode == "bounded_device"
+                    or "mxfp8" in (self.spec.forward_dispatch_dtype, self.spec.backward_dispatch_dtype)
+                    or self.spec.shared_single_axis or self.spec.reduction_cores):
+                raise ValueError(
+                    "The selected MegaMoE configuration requires a packaged UB size for every EP device "
+                    "(bounded routing, low-precision Dispatch, ordered reduction or shared quantization)."
+                )
+            self.spec = replace(self.spec, fuse_token_permute=False, fuse_token_unpermute=False)
+
     @torch.inference_mode(False)
     def __init__(
         self,
@@ -115,15 +126,7 @@ class _MegaMoeExecutionResources:
         self._token_capacity = self.spec.local_num_tokens
         self._plans = {}
         has_route_ub = self._validate_distributed_configuration(active_specifications, device=tensor.device)
-        if not has_route_ub:
-            if (self.spec.device_replica_planner or self.spec.route_mode == "bounded_device"
-                    or "mxfp8" in (self.spec.forward_dispatch_dtype, self.spec.backward_dispatch_dtype)
-                    or self.spec.shared_single_axis or self.spec.reduction_cores):
-                raise ValueError(
-                    "The selected MegaMoE configuration requires a packaged UB size for every EP device "
-                    "(bounded routing, low-precision Dispatch, ordered reduction or shared quantization)."
-                )
-            self.spec = replace(self.spec, fuse_token_permute=False, fuse_token_unpermute=False)
+        self._apply_route_ub_constraints(has_route_ub)
         # Agree on optional stages before any HotReplica-only collective.
         placement = specification.get("hot_replica", False)
         mx_placement = self.spec.device_replica_planner

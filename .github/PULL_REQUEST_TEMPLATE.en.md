@@ -5,18 +5,18 @@
 2) If you want to contribute your code but don't know who will review and merge, please add label `mindspore-assistant` to the pull request, we will find and do it as soon as possible.
 -->
 
-**What type of PR is this?**
+# What type of PR is this?
+
 <!--
-Choose one label from `bug`, `task`, `feature` and `refactor`, and replace `<label>` below the comment block.
+Choose one label from `bug`, `task`, `feature` and `refactor`, and replace `LABEL` below the comment block.
 
 If this pr is not only bugfix/task/feature and also a refactor, you can append `/kind refactor` label after `/kind bug`, `/kind task` and `/kind feature`.
 -->
-/kind <label>
-
+/kind LABEL
 
 **What does this PR do / why do we need it**:
-* Need to describe clearly
 
+- Need to describe clearly
 
 **Which issue(s) this PR fixes**:
 <!--
@@ -25,10 +25,9 @@ Usage: `Fixes #<issue number>`, or `Fixes (paste link of issue)`.
 -->
 Fixes #
 
-
 **What scenarios were tested, and what were the verification results（Function, performance, reliability, etc.）**：
-* Need to describe clearly
 
+- Need to describe clearly
 
 **Self-checklist**:（**Please check carefully,and mark an x in the [] brackets. We will review your completion status.**）
 

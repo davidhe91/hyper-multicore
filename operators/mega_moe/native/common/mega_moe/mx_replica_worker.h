@@ -98,6 +98,13 @@ class MxReplicaWorker : public ProgramWorkerBase<MxReplicaWorker, VectorWorkerPo
            task.inputs[0].base_ptr_offset == offset && task.inputs[2].base_ptr_offset == offset;
   }
 
+  __aicore__ inline bool HasCombineStorage(const __gm__ MulticoreMx::MxLaunchDescriptor *launch, int64_t local,
+                                           int64_t experts) {
+    return !(
+      launch->buffer_bytes[6] < local * sizeof(int64_t) || launch->buffer_bytes[13] < experts * sizeof(int64_t) ||
+      launch->buffer_bytes[14] < experts * sizeof(int64_t) || launch->buffer_bytes[15] < experts * sizeof(int32_t));
+  }
+
   __aicore__ inline bool ValidHomeCombine(const TaskDesc &task, const __gm__ MulticoreMx::MxLaunchDescriptor *launch) {
     namespace plane = hyper_multicore::shmem::data_plane;
     const int64_t experts = launch->experts, local = experts / launch->ep, width = launch->hidden;
@@ -105,15 +112,12 @@ class MxReplicaWorker : public ProgramWorkerBase<MxReplicaWorker, VectorWorkerPo
     const uint32_t tail = task.extra_value_0 ^ kHomeOutput;
     const int64_t peer = task.task_index / local, slot = task.task_index % local;
     const auto engine = static_cast<plane::TransferEngine>(static_cast<uint32_t>(GetShmemTransferEngine(task)) >> 4);
-    return !(engine != plane::TransferEngine::Udma ||
-        GetMegaMoeTransportPayload(task) != MegaMoeTransportPayload::TOKENS ||
-        task.num_outputs != 1 || task.task_split_num != experts || width <= 0 ||
-        index >= static_cast<uint64_t>(experts) || index != task.task_index || peer == launch->rank ||
-        slot == local - 1 || !ValidCombinePorts(task, 15, index) ||
-        launch->buffer_bytes[6] < local * sizeof(int64_t) || launch->buffer_bytes[13] < experts * sizeof(int64_t) ||
-        launch->buffer_bytes[14] < experts * sizeof(int64_t) || launch->buffer_bytes[15] < experts * sizeof(int32_t) ||
-        task.trigger_event >= runtime_event_capacity || tail >= runtime_event_capacity ||
-        tail == task.dependent_event);
+    return !(
+      engine != plane::TransferEngine::Udma || GetMegaMoeTransportPayload(task) != MegaMoeTransportPayload::TOKENS ||
+      task.num_outputs != 1 || task.task_split_num != experts || width <= 0 ||
+      index >= static_cast<uint64_t>(experts) || index != task.task_index || peer == launch->rank ||
+      slot == local - 1 || !ValidCombinePorts(task, 15, index) || !HasCombineStorage(launch, local, experts) ||
+      task.trigger_event >= runtime_event_capacity || tail >= runtime_event_capacity || tail == task.dependent_event);
   }
 
   __aicore__ inline bool ValidHomeRange(const __gm__ MulticoreMx::MxLaunchDescriptor *launch, int64_t src,
@@ -343,12 +347,16 @@ class MxReplicaWorker : public ProgramWorkerBase<MxReplicaWorker, VectorWorkerPo
     uint32_t peer, slot, home_expert, event;
   };
 
-  __aicore__ inline void ValidateGradientPair(const __gm__ MulticoreMx::MxLaunchDescriptor *launch,
-                                             const __gm__ uint64_t *table, uint64_t words) {
+  __aicore__ inline void ValidateGradientOffsets(const __gm__ uint64_t *table, uint64_t words) {
     if (words < 35 || table[0] != 3 ||
         table[1] != 3 || table[2] < 19 || table[2] > words - 16) {
       AscendC::Trap();
     }
+  }
+
+  __aicore__ inline void ValidateGradientPair(const __gm__ MulticoreMx::MxLaunchDescriptor *launch,
+                                              const __gm__ uint64_t *table, uint64_t words) {
+    ValidateGradientOffsets(table, words);
     const auto down = table + table[1], up = table + table[2];
     if (down[0] != MulticoreMx::kMxGroupedGradientRecord || up[0] != down[0] ||
         down[1] != up[1] || !down[2] || down[2] != up[2] || !down[10] || down[10] != up[10] ||

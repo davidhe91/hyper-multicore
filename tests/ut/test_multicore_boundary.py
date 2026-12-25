@@ -24,6 +24,7 @@ import unittest
 from pathlib import Path
 
 import hyper_multicore as multicore
+from hyper_multicore import diagnostics
 from tests.common.mark_utils import arg_mark
 
 
@@ -89,7 +90,6 @@ assert 'torch_npu' not in sys.modules
             "MegaMhc", "MegaGate", "MegaMoeExperts", "MegaMoeNumericsOptions", "MegaMoeRecomputeOptions",
             "SwiGLUParameters", "SiTUGLUParameters",
         ])
-        from hyper_multicore import diagnostics
         for name in ("MegaKernelDiagnostics", "prepare_mega_kernel_diagnostics",
                      "validate_mega_kernel_diagnostic_contract"):
             self.assertFalse(hasattr(multicore, name))

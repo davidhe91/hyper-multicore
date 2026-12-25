@@ -100,29 +100,8 @@ Result<DataEngine> ParseDataEngine(const ConfigInput &input) {
   return Result<DataEngine>::Success(engine == "mte_udma" ? DataEngine::MteUdma : DataEngine::Mte);
 }
 
-Result<Config> ParseConfig(const ConfigInput &input, std::optional<uint32_t> default_udma_qp_count) {
-  Config config{};
-
-  if (input.heap_size.has_value()) {
-    auto heap_size = ParsePositiveUnsigned<uint64_t>(*input.heap_size, kHeapSizeEnv);
-    if (!heap_size.ok()) {
-      return Result<Config>::Failure(heap_size.error());
-    }
-    config.heap_size_bytes = heap_size.value();
-  } else {
-    config.heap_size_bytes = kDefaultHeapSizeBytes;
-  }
-
-  if (input.timeout.has_value()) {
-    auto timeout = ParsePositiveUnsigned<uint32_t>(*input.timeout, kTimeoutEnv);
-    if (!timeout.ok()) {
-      return Result<Config>::Failure(timeout.error());
-    }
-    config.timeout_seconds = timeout.value();
-  } else {
-    config.timeout_seconds = kDefaultTimeoutSeconds;
-  }
-
+static Result<Config> ParseTransport(const ConfigInput &input, std::optional<uint32_t> default_udma_qp_count,
+                                     Config config) {
   auto engine = ParseDataEngine(input);
   if (!engine.ok()) {
     return Result<Config>::Failure(engine.error());
@@ -150,6 +129,35 @@ Result<Config> ParseConfig(const ConfigInput &input, std::optional<uint32_t> def
     }
     config.udma_local_mesh = route == "mesh";
   }
+  return Result<Config>::Success(config);
+}
+
+Result<Config> ParseConfig(const ConfigInput &input, std::optional<uint32_t> default_udma_qp_count) {
+  Config config{};
+
+  if (input.heap_size.has_value()) {
+    auto heap_size = ParsePositiveUnsigned<uint64_t>(*input.heap_size, kHeapSizeEnv);
+    if (!heap_size.ok()) {
+      return Result<Config>::Failure(heap_size.error());
+    }
+    config.heap_size_bytes = heap_size.value();
+  } else {
+    config.heap_size_bytes = kDefaultHeapSizeBytes;
+  }
+
+  if (input.timeout.has_value()) {
+    auto timeout = ParsePositiveUnsigned<uint32_t>(*input.timeout, kTimeoutEnv);
+    if (!timeout.ok()) {
+      return Result<Config>::Failure(timeout.error());
+    }
+    config.timeout_seconds = timeout.value();
+  } else {
+    config.timeout_seconds = kDefaultTimeoutSeconds;
+  }
+
+  auto transport = ParseTransport(input, default_udma_qp_count, config);
+  if (!transport.ok()) return transport;
+  config = transport.value();
 
   const std::string_view endpoint = input.bootstrap_endpoint_base.has_value()
                                       ? std::string_view(*input.bootstrap_endpoint_base)

@@ -20,7 +20,7 @@
 | 使用场景 | 构建入口 | 交付内容 |
 | --- | --- | --- |
 | 主仓完整构建 | `bash build.sh` | 当前框架的完整 wheel 和本地 native 资源（payload） |
-| 主仓选编 | `bash build.sh --component mega_gate,mega_mhc` | 与所选组件匹配的组合 wheel |
+| 主仓选编 | `bash build.sh --ops mega_gate,mega_mhc` | 与所选组件匹配的组合 wheel |
 | 仓外 Torch 组件 | `hmc-sdk native --component ./p --component ./q --soc-list ascend950 --workdir ./out` | 在 SDK 和工程之外新建工作目录，将 `out/dist/` 的一个 wheel 交付训练环境 |
 | 仓外本地 C ABI | [按计划构建、打包和验证](../sdk/README.md#仓外独立交付) | 组件自有 Python 接口和共享库，适用范围见 SDK 指南 |
 
@@ -133,11 +133,11 @@ python -c 'import hyper_multicore as h; print(h.__file__, h.__all__)'
 
 ### 仅开发 Python 代码
 
-在仓库根目录执行以下命令。省略 `--component mega_gate` 可装配全部组件。
+在仓库根目录执行以下命令。省略 `--ops mega_gate` 可装配全部组件。
 
 ```bash
 dev=$(mktemp -d)
-python scripts/prepare_python.py --link --component mega_gate "$dev"
+python scripts/prepare_python.py --link --ops mega_gate "$dev"
 PYTHONPATH="$dev" python -c 'import hyper_multicore as h; print(h.__file__, h.__all__)'
 ```
 
@@ -149,7 +149,8 @@ PYTHONPATH="$dev" python -c 'import hyper_multicore as h; print(h.__file__, h.__
 
 ### 按组件构建 wheel
 
-通过 `--component` 指定一个或多个组件。可选值为 `mega_gate`、`mega_mhc`、`mega_moe`。
+主仓通过 `--ops` 指定一个或多个组件，多个名称用逗号分隔，例如 `--ops=mega_gate,mega_mhc` 或 `--ops mega_gate,mega_mhc`。
+每个名称选择完整组件，例如 `mega_gate` 同时包含 Route 和 RouteGrad。可选值为 `mega_gate`、`mega_mhc`、`mega_moe`。
 省略该参数或显式选中全部三个组件时使用完整版。按[默认构建](#默认构建)准备环境后，在仓库根目录执行。
 默认包含所有支持的 SoC。以下示例只选择 Ascend950。
 
@@ -160,7 +161,7 @@ PYTHONPATH="$dev" python -c 'import hyper_multicore as h; print(h.__file__, h.__
 以下为在完整代码仓中选编的示例。
 
 ```bash
-bash build.sh --component mega_gate --soc-list ascend950 --jobs 24
+bash build.sh --ops mega_gate --soc-list ascend950 --jobs 24
 python -m pip install --no-deps dist/*gate-*.whl
 cd /path/to/model
 source "$(command -v hyper_multicore_set_env.bash)"
@@ -172,7 +173,7 @@ NumPy、Torch 和配套的 TorchNpu，并已激活 CANN。运行时无需开发 
 仅选 MegaGate 的包包含 Route 和 RouteGrad，以及 MegaGate 使用的诊断接口，无法导入 MegaMhc 或 MegaMoeExperts。
 请在源码仓外验证，避免本地同名目录遮蔽已安装的包。
 
-单独使用 MegaMhc 时传入 `--component mega_mhc`，导入 `from hyper_multicore import MegaMhc`。
+单独使用 MegaMhc 时传入 `--ops mega_mhc`，导入 `from hyper_multicore import MegaMhc`。
 同一个模型需要两个组件时可使用组合包。组件顺序不影响结果，重复或未知的组件名会报错。
 选编默认生成 wheel 和装配目录。追加 `--native-only` 仅生成装配目录，包含匹配的 Python 代码和注册表。
 每个组件单独声明私有 Python 依赖、编译头、CMake 扩展和通信需求。
@@ -182,7 +183,7 @@ NumPy、Torch 和配套的 TorchNpu，并已激活 CANN。运行时无需开发 
 若发布文件路径冲突，给各自的输出增加独立子目录并同步调整制品清单，改变组件顺序无法解决冲突。
 
 ```bash
-bash build.sh --component mega_gate,mega_mhc --jobs 24
+bash build.sh --ops mega_gate,mega_mhc --jobs 24
 python -m pip install --no-deps dist/*gate.mhc-*.whl
 cd /path/to/model
 source "$(command -v hyper_multicore_set_env.bash)"
@@ -194,7 +195,7 @@ python -c 'from hyper_multicore import MegaGate, MegaMhc'
 例如，仅选编专家算子时可使用以下命令。
 
 ```bash
-bash build.sh --component mega_moe --jobs 24
+bash build.sh --ops mega_moe --jobs 24
 python -m pip install --no-deps dist/*moe-*.whl
 cd /path/to/model
 source "$(command -v hyper_multicore_set_env.bash)"
@@ -237,7 +238,7 @@ bash build.sh --all --jobs 24
 构建器检查 ABI、构建记录、适配器、原生资源和平台标签，保持原生库的加载位置和内容不变。
 内嵌 README 的仓库链接固定到构建提交，无 Git 记录时回退到 `master`，正式发布必须能核对完整提交号。
 完整发行包的 `dist/` 只接收最终的 `manylinux_2_34` wheel。日常构建仍使用带本地版本标识的单框架包。
-联合使用 `--component` 和 `--all` 选编部分组件时，仍然构建框架矩阵，保留含组件标识的本地 Linux wheel，跳过 PyPI 修复和发布。
+联合使用 `--ops` 和 `--all` 选编部分组件时，仍然构建框架矩阵，保留含组件标识的本地 Linux wheel，跳过 PyPI 修复和发布。
 
 发行构建需要兼容 glibc 2.34 的主机工具链。若 auditwheel 推导出的标签高于目标版本，
 检查构建日志中的实际标签，并用 `readelf --version-info <库路径>` 定位引入较新符号的库。
@@ -317,7 +318,7 @@ bash build.sh --native-only --soc-list ascend910b --jobs 24
 | --- | --- | --- |
 | `--all` | 关闭 | 按框架矩阵构建全部适配器。完整发行 wheel 执行平台修复，选编只使用普通打包工具 |
 | `--native-only` | 关闭 | 只发布完整的 `build/stage/hyper_multicore/`，可与选编组合 |
-| `--component` | 不指定 | 默认构建全部组件。可传逗号分隔的 `mega_gate`、`mega_mhc`、`mega_moe`。子集只编译已选依赖 |
+| `--ops` | 不指定 | 默认构建全部组件。可传逗号分隔的 `mega_gate`、`mega_mhc`、`mega_moe`。子集只编译已选依赖 |
 | `--soc-list` | `ascend910b,ascend910_93,ascend950` | 选择目标 SoC，默认和全量构建均适用 |
 | `--jobs` | 根入口 Python 的 `os.cpu_count()` | 正整数编译预算，分配方式见[并行预算](#并行预算) |
 | `--tests on/off` | 默认构建为 `off`，全量构建为 `on` | 控制轻量构建源码检查，显式值覆盖默认值 |

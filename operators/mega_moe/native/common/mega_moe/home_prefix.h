@@ -12,6 +12,15 @@ constexpr uint32_t kHeadOnly = 1U << 28;
 constexpr uint32_t kTailOnly = 1U << 27;
 constexpr uint32_t kHalfMask = kHeadOnly | kTailOnly;
 
+__aicore__ inline bool HasHomePrefixStorage(const MulticoreRuntime::TaskDesc &task,
+                                            const __gm__ MulticoreMx::MxLaunchDescriptor *launch, int64_t stride,
+                                            int64_t pitch, int64_t p, int64_t e) {
+  return !(launch->buffer_bytes[4] < (stride + 2 * p * pitch) * sizeof(int32_t) ||
+           launch->buffer_bytes[task.inputs[0].input_position] < e * sizeof(int64_t) ||
+           launch->buffer_bytes[task.inputs[2].input_position] < e * sizeof(int64_t) ||
+           task.trigger_event >= launch->event_bytes / sizeof(int32_t));
+}
+
 __aicore__ inline bool ValidHomePrefix(const MulticoreRuntime::TaskDesc &task,
                                       const __gm__ MulticoreMx::MxLaunchDescriptor *launch,
                                       int64_t width, plane::TransferEngine engine) {
@@ -20,15 +29,12 @@ __aicore__ inline bool ValidHomePrefix(const MulticoreRuntime::TaskDesc &task,
   const uint64_t offset = task.inputs[3].base_ptr_offset;
   const uint32_t piece = task.extra_value_0 & kHalfMask;
   const uint32_t tail = (task.extra_value_0 ^ kHomePrefix) & ~kHalfMask;
-  return !(task.task_type != MulticoreRuntime::TaskType::TASK_SHMEM_PUT_MEM_SIGNAL ||
-      piece == kHalfMask || task.num_inputs != 4 || !task.num_outputs || task.inputs[3].input_position != 4 ||
-      task.task_split_num != e || offset != task.task_index || offset >= static_cast<uint64_t>(e) ||
-      offset % local == local - 1 || task.inputs[0].base_ptr_offset != offset ||
-      task.inputs[2].base_ptr_offset != offset || width <= 0 || engine != plane::TransferEngine::Udma ||
-      launch->buffer_bytes[4] < (stride + 2 * p * pitch) * sizeof(int32_t) ||
-      launch->buffer_bytes[task.inputs[0].input_position] < e * sizeof(int64_t) ||
-      launch->buffer_bytes[task.inputs[2].input_position] < e * sizeof(int64_t) ||
-      task.trigger_event >= launch->event_bytes / sizeof(int32_t) || tail >= launch->event_bytes / sizeof(int32_t));
+  return !(task.task_type != MulticoreRuntime::TaskType::TASK_SHMEM_PUT_MEM_SIGNAL || piece == kHalfMask ||
+           task.num_inputs != 4 || !task.num_outputs || task.inputs[3].input_position != 4 ||
+           task.task_split_num != e || offset != task.task_index || offset >= static_cast<uint64_t>(e) ||
+           offset % local == local - 1 || task.inputs[0].base_ptr_offset != offset ||
+           task.inputs[2].base_ptr_offset != offset || width <= 0 || engine != plane::TransferEngine::Udma ||
+           !HasHomePrefixStorage(task, launch, stride, pitch, p, e) || tail >= launch->event_bytes / sizeof(int32_t));
 }
 
 template <typename T>

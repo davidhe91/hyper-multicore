@@ -22,7 +22,7 @@ from typing import Any
 import torch
 
 from hyper_multicore.runtime import preserve_fp32_parameters
-from ..mega_mhc_common import (
+from hyper_multicore.modules.mega_mhc_common import (
     MHC_MAPPINGS,
     MHC_SINKHORN_ITERS,
     MHC_STREAMS,

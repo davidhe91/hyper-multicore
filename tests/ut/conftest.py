@@ -15,6 +15,7 @@
 """Allow multicore Host unit tests to collect without an installed NPU backend."""
 
 import importlib.util
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import sys
@@ -42,14 +43,14 @@ def pytest_configure(config: pytest.Config) -> None:
     prepare = tests_directory.parent / "scripts/prepare_python.py"
     installed = importlib.util.find_spec("hyper_multicore")
     if prepare.is_file() and (installed is None or installed.origin is None):
-        work = tempfile.TemporaryDirectory()
-        config.add_cleanup(work.cleanup)
-        subprocess.run([sys.executable, str(prepare), work.name], check=True)
+        stack = ExitStack()
+        config.add_cleanup(stack.close)
+        work = stack.enter_context(tempfile.TemporaryDirectory())
+        subprocess.run([sys.executable, str(prepare), work], check=True)
         env = pytest.MonkeyPatch()
         config.add_cleanup(env.undo)
-        env.setenv("PYTHONPATH", work.name, prepend=os.pathsep)
-        sys.path.insert(0, work.name)
-        config.add_cleanup(lambda: sys.path.remove(work.name))
+        env.setenv("PYTHONPATH", work, prepend=os.pathsep)
+        env.syspath_prepend(work)
     torch = importlib.import_module("torch")
 
     if "torch_npu" in sys.modules or importlib.util.find_spec("torch_npu") is not None:

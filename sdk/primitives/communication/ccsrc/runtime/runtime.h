@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "device/device_identity.h"
 #include "runtime/allocation.h"

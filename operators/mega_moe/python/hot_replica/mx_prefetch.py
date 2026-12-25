@@ -1,11 +1,23 @@
 # Copyright 2026 Huawei Technologies Co., Ltd. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Lease phase-current MX guest weight buffers during projection prefetch."""
 from __future__ import annotations
 
+from typing import Any, Iterator, TYPE_CHECKING
 from contextlib import contextmanager
 import struct
-from typing import TYPE_CHECKING, Iterator
 
 import torch
 from hyper_multicore import shmem
@@ -33,10 +45,25 @@ def _device_weight_descriptor(epoch, ready, projection_bytes, home, slots, copie
                        copies, ready + 2 * projection_bytes, 3 if backward else 2)
 
 
+def _validate_prefetch_inputs(weights, fields, pool, placement):
+    """Check the selected expert weights against the prefetch pool."""
+    originals = tuple(getattr(weight, field) for weight in weights for field in fields)
+    if any(tensor is None or not tensor.is_contiguous() or tensor.shape[0] != pool.local_experts
+           for tensor in originals):
+        raise ValueError("MX device prefetch requires current contiguous weight axes")
+    slots = placement.borrowed_capacity
+    copies = placement.copies
+    if (not 0 < slots <= pool.guest_slots or copies.shape != (pool.ranks, slots)
+            or copies.dtype != torch.int32 or not copies.is_contiguous()):
+        raise ValueError("MX device prefetch requires a dense INT32 copy table within the guest extent")
+    return originals, slots, copies
+
+
 class MXDeviceWeightPrefetch:
     """Describe phase-current weights for the fused MTE helpers."""
 
-    def __init__(self, pool):
+    def __init__(self, pool: Any) -> None:
+        """Bind the weight pool and initialize stream ownership."""
         self.pool = pool
         self.epoch = 0
         self.generation = -1
@@ -49,7 +76,8 @@ class MXDeviceWeightPrefetch:
         self.leased = False
 
     @property
-    def flags_bytes(self):
+    def flags_bytes(self) -> int:
+        """Return the storage required by prefetch completion flags."""
         pool = self.pool
         return (2 * MX_WEIGHT_HELPERS + pool.ranks) * pool.guest_slots * 64
 
@@ -60,6 +88,7 @@ class MXDeviceWeightPrefetch:
             self._pending_stream = None
 
     def _finish_lease(self, stream):
+        """Retain the stream if recording the completion event fails."""
         try:
             self.consumed.record(stream)
         except BaseException:
@@ -72,7 +101,7 @@ class MXDeviceWeightPrefetch:
         finally:
             self.leased = False
 
-    def wait_for_release(self):
+    def wait_for_release(self) -> None:
         """Drain the last readers before freeing or replacing the symmetric bank."""
         if self.leased:
             raise RuntimeError("Cannot close MX device guest buffers during a weight lease")
@@ -148,15 +177,7 @@ class MXDeviceWeightPrefetch:
         if self.leased:
             raise RuntimeError("MX device guest buffers already have an active lease")
         fields = ("row_data", "row_scale") if backward else ("col_data", "col_scale")
-        originals = tuple(getattr(weight, field) for weight in weights for field in fields)
-        if any(tensor is None or not tensor.is_contiguous() or tensor.shape[0] != pool.local_experts
-               for tensor in originals):
-            raise ValueError("MX device prefetch requires current contiguous weight axes")
-        slots = placement.borrowed_capacity
-        copies = placement.copies
-        if (not 0 < slots <= pool.guest_slots or copies.shape != (pool.ranks, slots)
-                or copies.dtype != torch.int32 or not copies.is_contiguous()):
-            raise ValueError("MX device prefetch requires a dense INT32 copy table within the guest extent")
+        originals, slots, copies = _validate_prefetch_inputs(weights, fields, pool, placement)
         if self.epoch == (1 << 31) - 1:
             raise RuntimeError("MX device projection readiness exhausted its epoch range")
         self._drain_pending_stream()
@@ -183,5 +204,4 @@ class MXDeviceWeightPrefetch:
             except BaseException as cleanup:
                 raise primary from cleanup
             raise
-        else:
-            self._finish_lease(stream)
+        self._finish_lease(stream)

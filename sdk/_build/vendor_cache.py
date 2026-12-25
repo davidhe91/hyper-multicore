@@ -35,12 +35,14 @@ from .soc_selection import ARCHITECTURES
 SCRIPTS = (
     "build.sh", "_build/assemble_multicore_source.py", "_build/merge_multicore_vendors.py",
     "_build/vendor_cache.py", "_build/soc_selection.py", "_build/prepare_dependencies.py",
-    "third_party/manifests/dependencies.lock.json", "_build/products.py", "third_party/manifests/providers.json", "plan.py",
+    "third_party/manifests/dependencies.lock.json", "_build/products.py",
+    "third_party/manifests/providers.json", "plan.py",
     "cmake/hardening.cmake", "runtime/python/_wire.py", "src/hmc_sdk/build/dispatch.py",
     "primitives/communication/_build/shmem_sdk.sh",
 )
 SOURCE_TREES = (
-    "runtime/device", "cmake/vendor", "primitives/communication/cmake/shmem_wrapper", "third_party/patches/communication",
+    "runtime/device", "cmake/vendor", "primitives/communication/cmake/shmem_wrapper",
+    "third_party/patches/communication",
     "primitives/communication/ccsrc/cann",
 )
 ENVIRONMENT = (

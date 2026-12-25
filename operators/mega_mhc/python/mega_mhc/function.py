@@ -26,7 +26,7 @@ from hyper_multicore.modules.mega_mhc_grad.common import MegaMhcGradCache
 from hyper_multicore.modules.mega_mhc_grad.function import hyper_mega_mhc_grad
 from hyper_multicore.torch import ops as multicore_ops
 
-from ..mega_mhc_common import (
+from hyper_multicore.modules.mega_mhc_common import (
     MHC_SINKHORN_ITERS,
     MegaMhcOutputs,
     validate_mega_mhc_core_spec,

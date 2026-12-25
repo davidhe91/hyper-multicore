@@ -14,6 +14,9 @@
 # ============================================================================
 """Per-plan tiling data and the legacy registration entry points."""
 
+from __future__ import annotations
+
+from typing import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -21,18 +24,22 @@ from contextvars import ContextVar
 class TilingTable:
     """Keep positions local to a single plan, even when builds overlap."""
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Start with an empty plan-local tiling table."""
         self._records = {}
 
     def register(self, position: int, data: bytes) -> None:
+        """Store the serialized tiling for one operand position."""
         self._records[position] = data
 
     def get(self, position: int) -> bytes:
+        """Return a registered tiling or reject an unbound position."""
         if position not in self._records:
             raise KeyError(f"No tiling registered at position {position}")
         return self._records[position]
 
     def clear(self) -> None:
+        """Discard all tilings owned by this plan."""
         self._records.clear()
 
 
@@ -48,7 +55,7 @@ def _table():
 
 
 @contextmanager
-def tiling_scope():
+def tiling_scope() -> Iterator[TilingTable]:
     """Restore the caller's table on completion, including exceptional exits."""
     table = TilingTable()
     token = _current.set(table)

@@ -13,6 +13,9 @@
 # limitations under the License.
 # ============================================================================
 """Immutable launch bounds must not retain a previous invocation's operands."""
+from __future__ import annotations
+
+from typing import Any, Iterator, Sequence
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import replace
@@ -221,7 +224,9 @@ def test_profiled_execution_reuses_bounds_without_retaining_operands(
     diagnostic = torch.empty(64, dtype=torch.uint8)
 
     @contextmanager
-    def diagnostic_call(_session, context):
+    def diagnostic_call(selected_session: Any, context: Any) -> Iterator[SimpleNamespace]:
+        """Supply the profiled runtime to the launch."""
+        assert selected_session is session
         parameters = context.parameters
         # Profile metadata has independent storage but identical ABI byte bounds.
         assert parameters[-4] is normal
@@ -238,7 +243,11 @@ def test_profiled_execution_reuses_bounds_without_retaining_operands(
     enabled = False
     calls = []
 
-    def submit(buffers, config, counters, trace, descriptor, **_):
+    def submit(
+        buffers: Sequence, config: torch.Tensor, counters: torch.Tensor, trace: torch.Tensor,
+        descriptor: Any, **_: Any,
+    ) -> None:
+        """Record the submitted buffers and descriptor."""
         assert counters is events
         calls.append((buffers[0], config, trace, descriptor))
 

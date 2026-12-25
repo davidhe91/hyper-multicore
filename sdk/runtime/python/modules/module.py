@@ -27,7 +27,7 @@ from typing import Any, Protocol
 import torch
 import torch.distributed as dist
 
-from .. import _automatic, _collective
+from hyper_multicore import _automatic, _collective
 
 
 class RuntimeOwner(Protocol):

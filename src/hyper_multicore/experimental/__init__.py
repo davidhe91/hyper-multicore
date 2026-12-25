@@ -22,9 +22,12 @@ from ._exports import EXPORTS
 __all__ = list(EXPORTS)
 
 
-def __dir__() -> list[str]:
+def _public_names() -> list[str]:
     """Include lazy names when inspecting the selected public surface."""
     return sorted(set(globals()).union(__all__))
+
+
+__dir__ = _public_names
 
 
 def __getattr__(name: str) -> Any:  # pylint: disable=invalid-name

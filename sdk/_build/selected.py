@@ -14,6 +14,8 @@
 # ============================================================================
 """Compile a selected product using the existing vendor toolchain."""
 
+from __future__ import annotations
+
 from argparse import Namespace
 import hashlib
 import json
@@ -71,7 +73,7 @@ def check_adapter(python: Path, run: BuildContext, common: Path, payload: Path, 
                   str(common / "torch/_checks.py")], label=f"load-{identifier}", env=env)
 
 
-def stage_python(plan: dict, directory: Path, common: Path, *, link_sources=False) -> None:
+def stage_python(plan: dict, directory: Path, common: Path, *, link_sources: bool = False) -> None:
     """Use the same frozen component inventory for both full and standalone wheels."""
     component = directory / "component"
     origins = json.loads((directory / "sources.json").read_text(encoding="utf-8")) if link_sources else {}

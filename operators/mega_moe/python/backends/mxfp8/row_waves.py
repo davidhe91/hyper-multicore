@@ -1,9 +1,29 @@
-# Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+# Copyright 2026 Huawei Technologies Co., Ltd. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Split independent M rows while preserving the physical expert and full TN fences."""
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
 from dataclasses import replace
 
 from hyper_multicore.scheduler import ATOMIC_ADD_VALUE_LEN, TaskDescC, TaskType
 from hyper_multicore.tasks.utils import advance_tsv_cube_only, advance_tsv_vector_only
+
+if TYPE_CHECKING:
+    from hyper_multicore.scheduler import RuntimeConfigC
+    from hyper_multicore.modules.mega_moe.spec import MegaMoeSpec
 
 
 def _pair(records, index, vector):
@@ -33,7 +53,24 @@ def _band_events(cfg, values, home_output):
     return waves, guest, output
 
 
-def expand_row_waves(cfg, op, values, stage, records, *, backward, home_output):
+def _bind_wave_events(expert, experts, stage, second, guest, backward, extra, home_output, first, output):
+    # FIFO makes the last dY trigger cover both ranges. Both dX ranges retain the TN fence.
+    """Bind completion and dependency events for one expert wave."""
+    last = expert == experts - 1
+    if stage == -1:
+        second.dependent_event = guest if last else guest + 2 + expert
+    elif stage != 2 or not backward:
+        second.dependent_event = extra + ((stage - 1) % 3) * experts + expert
+    if stage == 2 and (last or home_output):
+        # Remote Combine may start on the first half. Self-copy still waits for the second.
+        first.trigger_event = guest + 1 if last else output + expert
+    elif stage < (1 if backward else 2):
+        second.trigger_event = extra + (stage % 3) * experts + expert
+
+
+def expand_row_waves(
+    cfg: RuntimeConfigC, op: Any, values: Any, stage: str, records: Any, *, backward: bool, home_output: bool,
+) -> None:
     """Use separate per-half projection and activation events. Join on the last projection."""
     vector = stage in (-1, 1)
     experts = values.single_rank_expert_num
@@ -50,17 +87,7 @@ def expand_row_waves(cfg, op, values, stage, records, *, backward, home_output):
         second.task_index = first.task_index + width
         first.task_split_num = second.task_split_num = 2 * count
         second.extra_value_0 = _pair(records, first.extra_value_0, vector)
-        # FIFO makes the last dY trigger cover both ranges. Both dX ranges retain the TN fence.
-        last = expert == experts - 1
-        if stage == -1:
-            second.dependent_event = guest if last else guest + 2 + expert
-        elif stage != 2 or not backward:
-            second.dependent_event = extra + ((stage - 1) % 3) * experts + expert
-        if stage == 2 and (last or home_output):
-            # Remote Combine may start on the first half. Self-copy still waits for the second.
-            first.trigger_event = guest + 1 if last else output + expert
-        elif stage < (1 if backward else 2):
-            second.trigger_event = extra + (stage % 3) * experts + expert
+        _bind_wave_events(expert, experts, stage, second, guest, backward, extra, home_output, first, output)
         cfg.all_event_num_triggers[first.trigger_event] = width
         triggers = 2 * width if first.trigger_event == second.trigger_event else width
         cfg.all_event_num_triggers[second.trigger_event] = triggers
@@ -77,7 +104,7 @@ def expand_row_waves(cfg, op, values, stage, records, *, backward, home_output):
         output.split_num = op.task_num
 
 
-def bind_guest_bands(cfg, op, values, *, home_output):
+def bind_guest_bands(cfg: RuntimeConfigC, op: Any, values: Any, *, home_output: bool) -> None:
     """Route two guest pieces with distinct rendezvous and the original QP0 owner."""
     local, peers = values.single_rank_expert_num, values.ep
     _, extra, output_events = _band_events(cfg, values, home_output)
@@ -115,7 +142,7 @@ def bind_guest_bands(cfg, op, values, *, home_output):
     op.task_num += peers
 
 
-def add_dispatch_tails(cfg, op, values, width):
+def add_dispatch_tails(cfg: RuntimeConfigC, op: Any, values: Any, width: int) -> None:
     """Split early home slots on remote peers only, keeping both halves on the same FIFO."""
     peers, local = values.ep, values.single_rank_expert_num
     start = values.pre_task_num - op.task_num
@@ -137,7 +164,7 @@ def add_dispatch_tails(cfg, op, values, width):
     op.task_num += count
 
 
-def order_dispatch_tails(cfg, spec, width):
+def order_dispatch_tails(cfg: RuntimeConfigC, spec: MegaMoeSpec, width: int) -> None:
     """RATR already placed the early heads first. Insert their tails before later slots."""
     peers = spec.ep_size
     pos = width * peers
@@ -147,7 +174,7 @@ def order_dispatch_tails(cfg, spec, width):
     ids[pos:end] = ids[tail:end] + ids[pos:tail]
 
 
-def stripe_local_bands(cfg, op, values, rows, stripes):
+def stripe_local_bands(cfg: RuntimeConfigC, op: Any, values: Any, rows: int, stripes: int) -> None:
     """Partition each local transfer, including the appended guest band, in whole rows."""
     local, rank = values.single_rank_expert_num, values.rank_id
     base = values.pre_task_num - op.task_num
@@ -171,6 +198,14 @@ def stripe_local_bands(cfg, op, values, rows, stripes):
     op.task_num += added
 
 
+def _validate_remote_slot(task, lane, peers, local, peer, slot):
+    idx = task.inputs[3].base_ptr_offset
+    if (lane.ready_depth or task.task_split_num != peers * local or not 0 <= peer < peers or
+            not (idx == task.task_index or (slot == local - 1 and idx == peers * local + peer))):
+        raise ValueError("Peer drain needs an unsplit FIFO per remote rank")
+    return idx
+
+
 def _remote_combine_slot(task, size_port, spec, lane, schedule):
     """Identify the remote slot that must drain before the final guest credit."""
     peers, local = spec.ep_size, spec.local_experts
@@ -186,16 +221,22 @@ def _remote_combine_slot(task, size_port, spec, lane, schedule):
     peer, slot = divmod(task.task_index, task.task_split_num // peers)
     if peer == spec.rank_id:
         return None
-    idx = task.inputs[3].base_ptr_offset
-    if (lane.ready_depth or task.task_split_num != peers * local or not 0 <= peer < peers or
-            not (idx == task.task_index or (slot == local - 1 and idx == peers * local + peer))):
-        raise ValueError("Peer drain needs an unsplit FIFO per remote rank")
+    idx = _validate_remote_slot(task, lane, peers, local, peer, slot)
     if task.extra_value_1 & mask != expected:
         raise ValueError("All deferred Combine messages must drain the same queues")
     return peer, local if idx >= peers * local else slot
 
 
-def group_combine_credits(cfg, spec, *, forward):
+def _mark_combine_groups(moves, local, cfg):
+    for group in moves.values():
+        if (len({v[0] for v in group}) != 1 or sorted(v[2] for v in group) != list(range(local + 1))
+                or group[-1][2] != local):
+            raise ValueError("One sender must issue every slot before the final guest band")
+        for _, tid, _, _ in group:
+            cfg.all_tasks[tid].extra_value_0 |= 1 << 26
+
+
+def group_combine_credits(cfg: RuntimeConfigC, spec: MegaMoeSpec, *, forward: bool) -> None:
     """One remote termination ADD after the last put on each sender."""
     peers, local = spec.ep_size, spec.local_experts
     moves = {p: [] for p in range(peers) if p != spec.rank_id}
@@ -212,10 +253,5 @@ def group_combine_credits(cfg, spec, *, forward):
     events = {v[3] for group in moves.values() for v in group}
     if len(events) != 1 or cfg.all_event_num_triggers[next(iter(events))] < (local + 1) * peers:
         raise ValueError("Combine puts must signal one termination event")
-    for group in moves.values():
-        if (len({v[0] for v in group}) != 1 or sorted(v[2] for v in group) != list(range(local + 1))
-                or group[-1][2] != local):
-            raise ValueError("One sender must issue every slot before the final guest band")
-        for _, tid, _, _ in group:
-            cfg.all_tasks[tid].extra_value_0 |= 1 << 26
+    _mark_combine_groups(moves, local, cfg)
     cfg.schedule_info['mx_peer_drain'] = True

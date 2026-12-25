@@ -13,6 +13,7 @@
 // limitations under the License.
 #pragma once
 #include <ATen/record_function.h>
+#include <vector>
 #include "csrc/cached_op_api.h"
 
 namespace hyper_multicore::mxfp8_binding {

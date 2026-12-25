@@ -13,9 +13,16 @@
 # limitations under the License.
 # ============================================================================
 """MoE byte-list launch bounds; independent of the GMM task contract."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 import ctypes
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+if TYPE_CHECKING:
+    from hyper_multicore.modules.mega_moe.spec import MegaMoeSpec
+
 
 MAX_GRAPH_BUFFERS = 84
 RUNTIME_INPUT_COUNT = MAX_GRAPH_BUFFERS + 4
@@ -46,7 +53,7 @@ class MxRowPlan:
     route_bound: int = 0
 
 
-def replay_operands(spec):
+def replay_operands(spec: MegaMoeSpec) -> int:
     """Receive, source, their scales, BF16 input, and Pull-only mapping/packed scales."""
     return 5 if spec.dispatch_mode == 'push' else 7
 

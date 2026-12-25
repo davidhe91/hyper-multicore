@@ -347,6 +347,12 @@ Status Runtime::Shutdown() {
   return Status{};
 }
 
+static bool ValidTransportConfig(const Config &config) {
+  return IsValidUdmaQpCount(config.udma_qp_count) &&
+         ((config.udma_qp_count == 1 && !config.udma_local_mesh) || config.data_engine == DataEngine::MteUdma) &&
+         (config.data_engine == DataEngine::Mte || config.data_engine == DataEngine::MteUdma);
+}
+
 Status Runtime::ValidateInitialInput(const RootWorldInfo &root, const Config &config,
                                      std::string_view effective_bootstrap_endpoint) const {
   if (root.root_size <= 0 || root.root_rank < 0 || root.root_rank >= root.root_size) {
@@ -354,10 +360,7 @@ Status Runtime::ValidateInitialInput(const RootWorldInfo &root, const Config &co
                      "root_rank must be in [0, root_size) and root_size must be positive, but got root_rank=" +
                        std::to_string(root.root_rank) + ", root_size=" + std::to_string(root.root_size));
   }
-  if (!IsValidUdmaQpCount(config.udma_qp_count) ||
-      ((config.udma_qp_count != 1 || config.udma_local_mesh) && config.data_engine != DataEngine::MteUdma) ||
-      config.heap_size_bytes == 0 || config.timeout_seconds == 0 ||
-      (config.data_engine != DataEngine::Mte && config.data_engine != DataEngine::MteUdma)) {
+  if (!ValidTransportConfig(config) || config.heap_size_bytes == 0 || config.timeout_seconds == 0) {
     return MakeError(ErrorCode::InvalidConfig,
                      "Runtime Config requires positive heap/timeout values and a supported "
                      "MTE or MTE/UDMA engine with a valid QP count (mesh and multiple QPs require MTE/UDMA)");

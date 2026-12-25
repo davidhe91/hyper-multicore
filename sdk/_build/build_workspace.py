@@ -14,6 +14,9 @@
 # ============================================================================
 """Locate, protect and manage build workspaces, locks and formal outputs."""
 
+from __future__ import annotations
+
+from typing import Callable, Iterator, TextIO
 import fcntl
 import json
 import os
@@ -27,14 +30,16 @@ from .build_utils import atomic_json, version_label
 from .command_runner import message
 
 
-def safe_component(value):
+def safe_component(value: object) -> str:
+    """Validate a single path component after normalizing version labels."""
     value = str(value).replace("+", ".")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", value):
         raise ValueError(f"Invalid build workspace component: {value}")
     return value
 
 
-def framework_slot(identity):
+def framework_slot(identity: dict) -> str:
+    """Identify a build slot by platform and framework ABI."""
     python, arch = (safe_component(identity[name]) for name in ("python_abi", "host_arch"))
     torch, pta = (version_label(identity[name]) for name in ("torch_version", "pta_version"))
     abi = int(identity["torch_cxx11_abi"])
@@ -42,7 +47,8 @@ def framework_slot(identity):
     return f"{python}-{arch}-pt{torch.removesuffix('.cpu')}-pta{pta}-abi{abi}"
 
 
-def claim_workspace(directory, root):
+def claim_workspace(directory: Path, root: Path) -> None:
+    """Record the source owner of a newly created workspace."""
     directory.mkdir(parents=True, exist_ok=True)
     marker = {"schema": 1, "root": str(root.resolve()), "kind": directory.parent.name, "slot": directory.name}
     try:
@@ -53,7 +59,7 @@ def claim_workspace(directory, root):
         raise
 
 
-def check_workspace(directory, root):
+def check_workspace(directory: Path, root: Path) -> None:
     """A human-created directory must never be erased just because its name matches a slot."""
     if any(path.is_symlink() for path in (directory, *directory.parents)):
         raise ValueError(f"Refusing symlinked native workspace: {directory}")
@@ -68,7 +74,7 @@ def check_workspace(directory, root):
         raise ValueError(f"Foreign native workspace; refusing replacement: {directory}")
 
 
-def reset_workspace(directory, root):
+def reset_workspace(directory: Path, root: Path) -> None:
     """Replace only an attributed native workspace; never follow redirected data."""
     check_workspace(directory, root)
     if directory.exists():
@@ -90,7 +96,7 @@ def environment_directory(native: Path) -> Path:
 RUN_DIRECTORY = re.compile(r"\d{8}-\d{6}-\d+\Z")
 
 
-def lock_owner(lock) -> str:
+def lock_owner(lock: TextIO) -> str:
     """Metadata explains the wait; stale or incomplete metadata never decides ownership."""
     lock.seek(0)
     try:
@@ -100,7 +106,7 @@ def lock_owner(lock) -> str:
         return "owner metadata unavailable"
 
 
-def wait_for_lock(lock, interval=10.0):
+def wait_for_lock(lock: TextIO, interval: float = 10.0) -> None:
     """Cancellation while waiting never truncates owner metadata or touches its outputs."""
     started = time.monotonic()
     next_notice = started
@@ -117,7 +123,7 @@ def wait_for_lock(lock, interval=10.0):
 
 
 @contextmanager
-def build_lock(native: Path, mode: str):
+def build_lock(native: Path, mode: str) -> Iterator[None]:
     """Keep one persistent inode; flock, not metadata or PID existence, decides ownership."""
     with (native / ".build.lock").open("a+") as lock:
         wait_for_lock(lock)
@@ -134,7 +140,7 @@ def build_lock(native: Path, mode: str):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def remove_generated(parent: Path, matches):
+def remove_generated(parent: Path, matches: Callable[[str], bool]) -> None:
     """Remove only known generated children, without traversing redirected directories."""
     if parent.is_symlink():
         raise ValueError(f"Refusing to clean a symlinked build directory: {parent}")
@@ -149,7 +155,7 @@ def remove_generated(parent: Path, matches):
             shutil.rmtree(child)
 
 
-def clear_temporary_outputs(native: Path):
+def clear_temporary_outputs(native: Path) -> None:
     """Preserve native caches, environments, source repositories and published payloads."""
     remove_generated(native / "staging", RUN_DIRECTORY.fullmatch)
     remove_generated(
@@ -174,7 +180,7 @@ def prepare_logs(native: Path) -> Path:
     return logs
 
 
-def clear_distribution(directory: Path):
+def clear_distribution(directory: Path) -> None:
     """dist represents only this build, not a historical artifact archive."""
     if directory.is_symlink():
         raise ValueError(f"Refusing symlinked distribution directory: {directory}")

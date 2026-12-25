@@ -154,6 +154,19 @@ class Mxfp8GmmFillConfig:
             return self.guest_output[1]
         return position
 
+    def _bind_guest_ports(self, indices, cfg, stage_start):
+        """Resolve the guest expert buffer slots for this projection."""
+        if self.guest_weights is not None:
+            home, position, _, ready_position = self.guest_weights
+            for offset in range(home * self.workers, len(indices)):
+                task = cfg.all_tasks[stage_start + offset]
+                task.inputs[1].input_position = position
+                task.extra_value_1 = ready_position + 1
+        if self.guest_output is not None:
+            home, position = self.guest_output
+            for offset in range(home * self.workers, len(indices)):
+                cfg.all_tasks[stage_start + offset].outputs[0].input_position = position
+
     def fill(self, cfg: Any, op: OperatorNode, tsv: ExpertTaskState) -> None:
         """Populate the runtime tasks and keep their descriptor indices in sync."""
         indices = []
@@ -181,13 +194,4 @@ class Mxfp8GmmFillConfig:
                     self.records[-1].flags |= MX_GMM_PREZEROED_OUTPUT
         stage_start = tsv.pre_task_num
         fill_expert_compute_tasks(cfg, op, tsv, MX_GMM_TASK_TYPE, self.workers, self.first, indices, cube=True)
-        if self.guest_weights is not None:
-            home, position, _, ready_position = self.guest_weights
-            for offset in range(home * self.workers, len(indices)):
-                task = cfg.all_tasks[stage_start + offset]
-                task.inputs[1].input_position = position
-                task.extra_value_1 = ready_position + 1
-        if self.guest_output is not None:
-            home, position = self.guest_output
-            for offset in range(home * self.workers, len(indices)):
-                cfg.all_tasks[stage_start + offset].outputs[0].input_position = position
+        self._bind_guest_ports(indices, cfg, stage_start)

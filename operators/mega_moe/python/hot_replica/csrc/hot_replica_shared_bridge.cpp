@@ -5,6 +5,7 @@
 #include <torch/extension.h>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 #include <torch_npu/csrc/framework/OpCommand.h>
+#include <vector>
 #include "shmem.h"   // NOLINT(build/include_subdir)
 #include "csrc/launch.h"
 

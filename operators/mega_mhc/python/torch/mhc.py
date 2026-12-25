@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 import torch
 
 from hyper_multicore.runtime import execute_plan, load_native as _load_native
@@ -27,7 +28,8 @@ def _launch_diagnostic_out(
     diagnostics, direction, attributes,
 ):
     """Bind preallocated native out operands before the selected tool prepares."""
-    def submit(runtime, events, buffer):
+    def submit(runtime: torch.Tensor, events: torch.Tensor, buffer: torch.Tensor) -> Any:
+        """Submit the operator with this call’s event and diagnostic buffers."""
         return operator(*inputs, runtime, events, buffer, *outputs, *attributes)
 
     return execute_plan(

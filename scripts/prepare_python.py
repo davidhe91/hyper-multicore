@@ -17,18 +17,18 @@
 import argparse
 import os
 from pathlib import Path
-import importlib
+import importlib.util
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def main():
+def main() -> None:
     """Never mix host-only sources with a compiled installation."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("directory", type=Path, help="New or empty import directory")
-    parser.add_argument("--component", help="Comma-separated components (default: product catalog)")
+    parser.add_argument("--ops", help="Comma-separated components (default: product catalog)")
     parser.add_argument("--link", action="store_true", help="Link unchanged Python files to this checkout")
     options = parser.parse_args()
     target = options.directory.resolve()
@@ -36,12 +36,15 @@ def main():
     if any(target.iterdir()):
         parser.error("Choose an empty directory")
     os.environ["HP_BUILD_PRODUCT_FILE"] = str(ROOT / "packaging/product.toml")
-    sys.path.insert(0, str(ROOT / "sdk/_build"))
-    load = importlib.import_module("_hyper_multicore_bootstrap").load_module
-    sys.path.pop(0)
+    spec = importlib.util.spec_from_file_location(
+        "_hyper_multicore_bootstrap", ROOT / "sdk/_build/_hyper_multicore_bootstrap.py")
+    bootstrap = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = bootstrap
+    spec.loader.exec_module(bootstrap)
+    load = bootstrap.load_module
     controller = load("build_controller")
     selected = load("selected")
-    args = controller.parse_arguments(["--component", options.component] if options.component else [])
+    args = controller.parse_arguments(["--ops", options.ops] if options.ops is not None else [])
     args.link_sources = options.link
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)

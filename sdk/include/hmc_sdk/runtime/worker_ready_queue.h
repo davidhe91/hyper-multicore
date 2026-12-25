@@ -32,6 +32,24 @@ struct ReadyWindow {
   }
 };
 
+template <typename Queue>
+__aicore__ inline uint32_t SelectSecondaryTask(Queue &queue, ReadyWindow &secondary, uint32_t split,
+                                               uint32_t candidates, uint32_t candidate_depth, uint32_t fifo,
+                                               uint32_t end) {
+  uint32_t position = end;
+  const uint32_t candidate = secondary.Select(queue, split, candidates, 1, candidate_depth);
+  if (candidate < candidates)
+    position = split + candidate;
+  else if (fifo < end && queue.IsReady(queue.TaskAt(fifo)))
+    position = fifo;
+  return position;
+}
+
+__aicore__ inline bool HasPendingWork(const ReadyWindow &primary, uint32_t slots, const ReadyWindow &secondary,
+                                      uint32_t candidates, uint32_t fifo, uint32_t end) {
+  return primary.head < slots || secondary.head < candidates || fifo < end;
+}
+
 // The two windows and optional FIFO advance independently in priority order.
 template <typename Queue>
 __aicore__ inline void RunWorkerQueue(Queue &queue, uint32_t first, uint32_t end,
@@ -43,14 +61,12 @@ __aicore__ inline void RunWorkerQueue(Queue &queue, uint32_t first, uint32_t end
   const uint32_t candidates = fifo_begin - split;
   ReadyWindow primary, secondary;
   uint32_t fifo = fifo_begin;
-  while (primary.head < slots || secondary.head < candidates || fifo < end) {
+  while (HasPendingWork(primary, slots, secondary, candidates, fifo, end)) {
     const uint32_t slot = depth == 0 && secondary.head == candidates && fifo == end
         ? primary.head : primary.Select(queue, first, slots, stride, depth == 0 ? 1 : depth);
     uint32_t position = slot < slots ? first + slot * stride : end;
     if (position == end) {
-      const uint32_t candidate = secondary.Select(queue, split, candidates, 1, candidate_depth);
-      if (candidate < candidates) position = split + candidate;
-      else if (fifo < end && queue.IsReady(queue.TaskAt(fifo))) position = fifo;
+      position = SelectSecondaryTask(queue, secondary, split, candidates, candidate_depth, fifo, end);
     }
     if (position == end) {
       const uint32_t next_candidate = secondary.head < candidates ? split + secondary.head : fifo;

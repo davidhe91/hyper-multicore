@@ -91,6 +91,20 @@ __aicore__ inline void ExecuteMxSwiGLUGrad(const MxQuantDescriptor& r, AscendC::
   op.template Process<false>();
 }
 
+__aicore__ inline void DispatchSwiGLUGrad(const MxQuantDescriptor &r, AscendC::TPipe &pipe, int64_t count,
+                                          GM_ADDR source, GM_ADDR gradient, GM_ADDR row, GM_ADDR row_scale,
+                                          GM_ADDR column, GM_ADDR column_scale, MxProbabilityRows probs) {
+  if (probs.weights && r.clamp_limit > 0.0f) {
+    ExecuteMxSwiGLUGrad<true, true>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
+  } else if (probs.weights) {
+    ExecuteMxSwiGLUGrad<false, true>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
+  } else if (r.clamp_limit > 0.0f) {
+    ExecuteMxSwiGLUGrad<true, false>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
+  } else {
+    ExecuteMxSwiGLUGrad<false, false>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
+  }
+}
+
 __aicore__ inline void ExecuteMxQuantRange(const MxQuantDescriptor& r, GM_ADDR source, GM_ADDR gradient,
                                          GM_ADDR row, GM_ADDR row_scale, GM_ADDR column, GM_ADDR column_scale,
                                          int64_t expert_start, int64_t row_begin, int64_t count,
@@ -129,19 +143,30 @@ __aicore__ inline void ExecuteMxQuantRange(const MxQuantDescriptor& r, GM_ADDR s
     }
   } else {
     gradient += start * (width / 2) * sizeof(bfloat16_t);
-    if (probs.weights && r.clamp_limit > 0.0f) {
-      ExecuteMxSwiGLUGrad<true, true>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
-    } else if (probs.weights) {
-      ExecuteMxSwiGLUGrad<false, true>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
-    } else if (r.clamp_limit > 0.0f) {
-      ExecuteMxSwiGLUGrad<true, false>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
-    } else {
-      ExecuteMxSwiGLUGrad<false, false>(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
-    }
+    DispatchSwiGLUGrad(r, pipe, count, source, gradient, row, row_scale, column, column_scale, probs);
   }
 #if (__NPU_ARCH__ == 3510)
   AscendC::SetCtrlSpr<60, 60>(overflow_mode);
 #endif
+}
+
+__aicore__ inline void QuantizeRowOutput(const MxQuantDescriptor &r, GM_ADDR source, GM_ADDR row, GM_ADDR row_scale,
+                                         GM_ADDR column, GM_ADDR column_scale, bool packed_input, int64_t start,
+                                         int64_t count) {
+  if (column || column_scale || r.task_type != MX_QUANT_TASK || count < 0 || start < 0) {
+    AscendC::Trap();
+    return;
+  }
+  if (!count) return;
+  row += start * r.columns;
+  row_scale += start * (r.columns / 32);
+  if (packed_input) {
+    UnpackMxInputRows(source + start * MxSourcePacketWidth(r.columns), row, row_scale, count, r.columns, r.worker_index,
+                      r.worker_count);
+  } else {
+    QuantizeMxRows(source + start * r.columns * sizeof(bfloat16_t), row, row_scale, count, r.columns, r.worker_index,
+                   r.worker_count, 192 * 1024);
+  }
 }
 
 __aicore__ inline void ExecuteMxQuant(const MxQuantDescriptor& r, GM_ADDR source, GM_ADDR gradient,
@@ -162,43 +187,38 @@ __aicore__ inline void ExecuteMxQuant(const MxQuantDescriptor& r, GM_ADDR source
   const int64_t count = r.reserved == 2 ? rows - cut : cut;
   const int64_t start = base + begin;
   if (packed_input || column == nullptr) {
-    if (column || column_scale || r.task_type != MX_QUANT_TASK || count < 0 || start < 0) {
-      AscendC::Trap();
-      return;
-    }
-    if (!count) return;
-    row += start * r.columns;
-    row_scale += start * (r.columns / 32);
-    if (packed_input) {
-      UnpackMxInputRows(source + start * MxSourcePacketWidth(r.columns), row, row_scale,
-                        count, r.columns, r.worker_index, r.worker_count);
-    } else {
-      QuantizeMxRows(source + start * r.columns * sizeof(bfloat16_t), row, row_scale,
-                     count, r.columns, r.worker_index, r.worker_count, 192 * 1024);
-    }
+    QuantizeRowOutput(r, source, row, row_scale, column, column_scale, packed_input, start, count);
     return;
   }
   auto probs = ProbabilityRows(r, inputs, launch, start, count);
   ExecuteMxQuantRange(r, source, gradient, row, row_scale, column, column_scale, base, begin, count, probs);
 }
 
-__aicore__ inline void ExecuteMxQuantTask(const MulticoreRuntime::TaskDesc& task, GM_ADDR* input_list,
-                                         const __gm__ MxLaunchDescriptor* launch) {
-  const bool backward = static_cast<uint32_t>(task.task_type) == MX_SWIGLU_GRAD_TASK;
-  const uint32_t group_slot = backward ? 2 : 1;
+__aicore__ inline void ReadQuantDescriptor(const MulticoreRuntime::TaskDesc &task, GM_ADDR *input_list,
+                                           uint32_t group_slot, MxQuantDescriptor &record) {
   AscendC::GlobalTensor<uint64_t> records;
   records.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(
     input_list[task.inputs[group_slot + 1].input_position]));
-  MxQuantDescriptor record;
   auto values = reinterpret_cast<uint64_t*>(&record);
   for (uint32_t index = 0; index < sizeof(record) / sizeof(uint64_t); ++index)
     values[index] = records.GetValue(task.extra_value_0 * (sizeof(record) / sizeof(uint64_t)) + index);
+}
+
+__aicore__ inline bool IsColumnOnlyOutput(const MulticoreRuntime::TaskDesc &task, bool backward) {
+  return task.num_outputs == 2 && !backward && task.extra_value_1 == static_cast<uint32_t>(MxQuantAxes::COLUMN);
+}
+
+__aicore__ inline void ExecuteMxQuantTask(const MulticoreRuntime::TaskDesc &task, GM_ADDR *input_list,
+                                          const __gm__ MxLaunchDescriptor *launch) {
+  const bool backward = static_cast<uint32_t>(task.task_type) == MX_SWIGLU_GRAD_TASK;
+  const uint32_t group_slot = backward ? 2 : 1;
+  MxQuantDescriptor record;
+  ReadQuantDescriptor(task, input_list, group_slot, record);
   if (!IsMxQuantDescriptorValid(record) || record.task_type != static_cast<uint32_t>(task.task_type)) {
     AscendC::Trap();
     return;
   }
-  const bool column_only = task.num_outputs == 2 && !backward &&
-                           task.extra_value_1 == static_cast<uint32_t>(MxQuantAxes::COLUMN);
+  const bool column_only = IsColumnOnlyOutput(task, backward);
   const bool row_only = task.num_outputs == 2 && record.task_type == MX_QUANT_TASK && !column_only;
   if (!row_only && !column_only && task.num_outputs != 4) {
     AscendC::Trap();

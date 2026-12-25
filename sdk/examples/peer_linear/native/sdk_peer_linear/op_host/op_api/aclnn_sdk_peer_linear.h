@@ -6,8 +6,8 @@
 #include "aclnn_util.h"
 
 extern "C" {
-ACLNN_API aclnnStatus aclnnSdkPeerLinearGetWorkspaceSize(const aclTensor *x, const aclTensor *queue, aclTensor *y, uint64_t *size,
-                                                         aclOpExecutor **executor);
+ACLNN_API aclnnStatus aclnnSdkPeerLinearGetWorkspaceSize(const aclTensor *x, const aclTensor *queue, aclTensor *y,
+                                                         uint64_t *size, aclOpExecutor **executor);
 ACLNN_API aclnnStatus aclnnSdkPeerLinear(void *workspace, uint64_t size, aclOpExecutor *executor, aclrtStream stream);
 }
 #endif

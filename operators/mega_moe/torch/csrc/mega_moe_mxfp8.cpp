@@ -13,6 +13,7 @@
 // limitations under the License.
 #include <ATen/ATen.h>
 #include <torch/library.h>
+#include <vector>
 #include "csrc/mxfp8_byte_tensor_list.h"
 #include "common/mega_moe/contracts/mx_launch_descriptor.h"
 

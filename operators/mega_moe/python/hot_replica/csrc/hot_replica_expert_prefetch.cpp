@@ -1,9 +1,9 @@
 // Copyright 2026 Huawei Technologies Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0
-#include <cstdint>
-#include "acl/acl.h"
-
+#include <acl/acl.h>
 #include <hmc_sdk/comm/cann/device.h>
+#include <cstdint>
+
 #include "kernel_operator.h"  // NOLINT(build/include_subdir)
 #include "shmem.h"            // NOLINT(build/include_subdir)
 

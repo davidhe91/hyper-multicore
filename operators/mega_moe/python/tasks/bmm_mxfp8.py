@@ -13,6 +13,9 @@
 # limitations under the License.
 # ============================================================================
 """Lower Dense MXFP8 BMM tilings into Cube and Stream-K reduction tasks."""
+from __future__ import annotations
+
+from typing import Any, Iterator, TYPE_CHECKING
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -25,6 +28,10 @@ from hyper_multicore.tasks import (
     quant_batch_matmul_tiling, tiling_cache_context, typed_tiling as _cann_typed_tiling,
 )
 from hyper_multicore.tasks.utils import fill_expert_compute_tasks
+
+if TYPE_CHECKING:
+    from hyper_multicore.scheduler import RuntimeConfigC
+    import torch
 
 _TRANSPOSE = {"NN": 0, "NT": 4, "TN": 1}
 _DENSE_BLAZE = 0x20010
@@ -51,6 +58,7 @@ class MxBmmTiling:
 
     @property
     def scratch_bytes(self) -> int:
+        """Count the bytes needed for split-K partial sums."""
         # The CANN Stream-K ABI allocates a full 256x256 FP32 slot per native Cube.
         return self.native_cubes * _STREAMK_TILE_EDGE ** 2 * 4
 
@@ -77,7 +85,7 @@ def _compile_platform(device, cubes):
 
 
 @contextmanager
-def mx_bmm_tiling_scope(device, cubes):
+def mx_bmm_tiling_scope(device: torch.device, cubes: int) -> Iterator[None]:
     """Keep the target compile platform active from the first cache miss."""
     target = (device, cubes)
     active = _TILING_SCOPE.get()
@@ -87,7 +95,8 @@ def mx_bmm_tiling_scope(device, cubes):
     with ExitStack() as stack:
         entered = False
 
-        def enter_platform():
+        def enter_platform() -> None:
+            """Enter the platform lazily on the first tiling cache miss."""
             nonlocal entered
             if not entered:
                 stack.enter_context(_compile_platform(device, cubes))
@@ -113,7 +122,9 @@ def _nd_tensor(shape, dtype):
     return {"shape": shape, "ori_shape": shape, "format": "ND", "ori_format": "ND", "dtype": dtype}
 
 
-def make_mx_bmm_tiling(layout, m, n, k, output_bytes, cubes, *, device) -> MxBmmTiling:
+def make_mx_bmm_tiling(
+    layout: str, m: int, n: int, k: int, output_bytes: int, cubes: int, *, device: torch.device,
+) -> MxBmmTiling:
     """Resolve a shape against the active CANN tiling context."""
     scope = _TILING_SCOPE.get()
     context = scope[2] if scope is not None and scope[0] == (device, cubes) else tiling_cache_context()
@@ -241,7 +252,7 @@ class Mxfp8BmmFillConfig:
         start = self.record_slot * _BMM_SLOT_BYTES
         descriptors[start:start + len(record)] = record
 
-    def fill(self, cfg, op, values):
+    def fill(self, cfg: RuntimeConfigC, op: Any, values: Any) -> None:
         """Bind packed MXFP8 operands and split work across Cube cores."""
         self.record_slot = len(self.records)
         tiling = self.tiling
@@ -259,12 +270,15 @@ class Mxfp8BmmFillConfig:
 
 @dataclass
 class Mxfp8BmmReduceFillConfig:
+    """Reduce partial results produced by a split-K matmul."""
     partial: Mxfp8BmmFillConfig
 
     @property
-    def workers(self):
+    def workers(self) -> int:
+        """Return the number of partial matmul workers."""
         return self.partial.workers
 
-    def fill(self, cfg, op, values):
+    def fill(self, cfg: RuntimeConfigC, op: Any, values: Any) -> None:
+        """Bind reduction tasks to the partial outputs."""
         fill_expert_compute_tasks(cfg, op, values, TaskType.TASK_MX_BMM_REDUCE, self.workers, False,
                                   [self.partial.record_slot] * self.workers, cube=False)

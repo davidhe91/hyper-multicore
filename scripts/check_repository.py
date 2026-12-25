@@ -20,13 +20,13 @@ import json
 from pathlib import Path
 import re
 import runpy
+import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).absolute().parents[1]
 def _python_paths():
     """Use the selected product inventory, including generated modules and mounted packages."""
-    import subprocess
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run([sys.executable, str(ROOT / "scripts/prepare_python.py"), directory],
                        check=True, stdout=sys.stderr)

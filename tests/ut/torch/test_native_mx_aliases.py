@@ -25,6 +25,26 @@ from hyper_multicore.modules.mega_moe.backends.mxfp8.launch import _MXFP8_ABI_VE
 from tests.common.native_sources import MXFP8_DESCRIPTOR_STUB, native_source, torch_link_flags
 
 
+def _compile_and_check_aliases(tmp_path, compiler, program, source):
+    """Compile the alias probe and verify its native results."""
+    torch_root = Path(torch.__file__).resolve().parent
+    binary = tmp_path / "aliases"
+    standard = re.search(r"C\+\+ Version: (\d+)", torch.__config__.show())
+    if standard is None:
+        raise RuntimeError("Torch does not report its C++ standard")
+    cpp_standard = "c++20" if int(standard[1]) >= 202002 else "c++17"
+    command = [compiler, f"-std={cpp_standard}", "-O0",
+               f"-D_GLIBCXX_USE_CXX11_ABI={int(torch.compiled_with_cxx11_abi())}",
+               f"-DEXPECTED_MXFP8_ABI_VERSION={_MXFP8_ABI_VERSION}",
+               "-I", str(tmp_path), "-I", str(torch_root / "include"),
+               "-I", str(torch_root / "include/torch/csrc/api/include"), str(program), str(source),
+               *torch_link_flags(torch_root), "-o", str(binary)]
+    compiled = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    test = subprocess.run([str(binary)], check=False, capture_output=True, text=True)
+    assert test.returncode == 0, test.stdout + test.stderr
+
+
 def test_native_mx_operands_preserve_storage_and_reject_implicit_copies(tmp_path):
     """Check original storage binding and rejection of noncontiguous inputs."""
     compiler = shutil.which("g++")
@@ -112,19 +132,4 @@ int main() {
   return 0;
 }
 ''')
-    torch_root = Path(torch.__file__).resolve().parent
-    binary = tmp_path / "aliases"
-    standard = re.search(r"C\+\+ Version: (\d+)", torch.__config__.show())
-    if standard is None:
-        raise RuntimeError("Torch does not report its C++ standard")
-    cpp_standard = "c++20" if int(standard[1]) >= 202002 else "c++17"
-    command = [compiler, f"-std={cpp_standard}", "-O0",
-               f"-D_GLIBCXX_USE_CXX11_ABI={int(torch.compiled_with_cxx11_abi())}",
-               f"-DEXPECTED_MXFP8_ABI_VERSION={_MXFP8_ABI_VERSION}",
-               "-I", str(tmp_path), "-I", str(torch_root / "include"),
-               "-I", str(torch_root / "include/torch/csrc/api/include"), str(program), str(source),
-               *torch_link_flags(torch_root), "-o", str(binary)]
-    compiled = subprocess.run(command, check=False, capture_output=True, text=True)
-    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    test = subprocess.run([str(binary)], check=False, capture_output=True, text=True)
-    assert test.returncode == 0, test.stdout + test.stderr
+    _compile_and_check_aliases(tmp_path, compiler, program, source)

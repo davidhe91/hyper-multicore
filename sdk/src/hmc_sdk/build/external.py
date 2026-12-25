@@ -1,7 +1,22 @@
 # Copyright 2026 Huawei Technologies Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Build trusted external local components from a pinned SDK snapshot."""
 
+from __future__ import annotations
+
+from typing import Sequence
 import hashlib
 import json
 from pathlib import Path
@@ -43,7 +58,7 @@ def _module(component):
     return path.stem
 
 
-def prepare(roots, target, toolchain):
+def prepare(roots: Sequence[Path], target: str, toolchain: str) -> dict:
     """Resolve without importing or executing component sources."""
     components = [load_component(root) for root in roots]
     modules = [_module(item) for item in components]
@@ -53,7 +68,7 @@ def prepare(roots, target, toolchain):
     return {"sdk": _sdk_identity(), "plan": json.loads(plan.to_json())}
 
 
-def build(roots, document, workdir: Path, toolchain: str):
+def build(roots: Sequence[Path], document: dict, workdir: Path, toolchain: str) -> None:
     """Execute only explicitly supplied build scripts after rechecking the plan."""
     roots = tuple(path.resolve() for path in roots)
     workdir = workdir.resolve()
@@ -85,7 +100,7 @@ def build(roots, document, workdir: Path, toolchain: str):
     (workdir / "product.json").write_text(json.dumps(identity, sort_keys=True, indent=2), encoding="utf-8")
 
 
-def inventory(payload):
+def inventory(payload: Path) -> dict[str, str]:
     """Allow only loadable modules and their native libraries in the release tree."""
     files = {}
     for path in sorted(payload.rglob("*")):

@@ -20,7 +20,9 @@ from dataclasses import dataclass
 
 import torch
 
-from ..mega_mhc_common import MHC_MAPPINGS, MHC_SINKHORN_ITERS, MHC_STREAMS, validate_mega_mhc_tensor
+from hyper_multicore.modules.mega_mhc_common import (
+    MHC_MAPPINGS, MHC_SINKHORN_ITERS, MHC_STREAMS, validate_mega_mhc_tensor,
+)
 
 
 MegaMhcGradOutputs = tuple[

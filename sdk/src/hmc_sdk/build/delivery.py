@@ -1,6 +1,20 @@
 # Copyright 2026 Huawei Technologies Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Package Python facades with local Linux shared libraries, without a runtime SDK dependency."""
+
+from __future__ import annotations
 
 import hashlib
 import json
@@ -59,7 +73,27 @@ def package(workdir: Path, output: Path, name: str, version: str) -> Path:
     return result
 
 
-def verify(product: Path, target: str | None = None):
+def _verify_module_layout(identity):
+    modules = {name.split("/")[0] for name in identity["files"]}
+    for module in modules:
+        entries = [name for name in identity["files"] if name.startswith(module + "/")]
+        if len(entries) != 2 or f"{module}/__init__.py" not in entries:
+            raise ValueError("Each module requires a facade and one library")
+
+
+def _verify_wheel_files(names, archive, metadata, identity):
+    for path in names:
+        data = archive.read(path)
+        if path in metadata:
+            continue
+        if (not re.fullmatch(r"[a-zA-Z_]\w*/(__init__\.py|lib\w+\.so)", path)
+                or hashlib.sha256(data).hexdigest() != identity["files"][path]):
+            raise ValueError(f"Unexpected or changed file: {path}")
+        if path.endswith(".so"):
+            _check_library(data)
+
+
+def verify(product: Path, target: str | None = None) -> dict:
     """Verify RECORD hashes and exact deployment contents without importing user code."""
     from wheel.wheelfile import WheelFile  # pylint: disable=import-outside-toplevel
 
@@ -74,18 +108,6 @@ def verify(product: Path, target: str | None = None):
         metadata = {f"{info}/{name}" for name in ("WHEEL", "METADATA", "RECORD", "product.json")}
         if set(names) != set(identity["files"]) | metadata or not identity["files"]:
             raise ValueError("Unexpected wheel contents")
-        modules = {name.split("/")[0] for name in identity["files"]}
-        for module in modules:
-            entries = [name for name in identity["files"] if name.startswith(module + "/")]
-            if len(entries) != 2 or f"{module}/__init__.py" not in entries:
-                raise ValueError("Each module requires a facade and one library")
-        for path in names:
-            data = archive.read(path)
-            if path in metadata:
-                continue
-            if (not re.fullmatch(r"[a-zA-Z_]\w*/(__init__\.py|lib\w+\.so)", path)
-                    or hashlib.sha256(data).hexdigest() != identity["files"][path]):
-                raise ValueError(f"Unexpected or changed file: {path}")
-            if path.endswith(".so"):
-                _check_library(data)
+        _verify_module_layout(identity)
+        _verify_wheel_files(names, archive, metadata, identity)
     return identity

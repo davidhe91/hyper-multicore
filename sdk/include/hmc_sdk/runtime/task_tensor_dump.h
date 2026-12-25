@@ -62,10 +62,14 @@ __aicore__ inline bool TaskDumpRecordMatches(GlobalTensor<uint32_t> &record_word
          (record_words.GetValue(9) == 0xFFFFFFFF || record_words.GetValue(9) == worker_id);
 }
 
+__aicore__ inline bool ValidTaskDumpBuffer(GM_ADDR buffer, uint64_t buffer_bytes) {
+  return buffer != nullptr && buffer_bytes >= sizeof(TaskDumpHeader) &&
+         reinterpret_cast<uint64_t>(buffer) % DIAGNOSTIC_BUFFER_ALIGNMENT == 0;
+}
+
 __aicore__ inline bool ReadTaskDumpHeader(GM_ADDR buffer, uint64_t buffer_bytes, TaskDumpHeader &header) {
   const bool has_buffer_bounds = buffer_bytes != UINT64_MAX;
-  if (has_buffer_bounds && (buffer == nullptr || buffer_bytes < sizeof(TaskDumpHeader) ||
-                            reinterpret_cast<uint64_t>(buffer) % DIAGNOSTIC_BUFFER_ALIGNMENT != 0)) {
+  if (has_buffer_bounds && !ValidTaskDumpBuffer(buffer, buffer_bytes)) {
     AscendC::Trap();
     return false;
   }

@@ -67,7 +67,9 @@ def _implementation(product, communication):
     return public
 
 
-def _surface(product, communication, targets=()):
+def runtime_surface(
+    product: dict, communication: bool, targets: list[str] | tuple[str, ...] = (),
+) -> dict[str, set[str]]:
     """The versioned contract and implementation must agree before analyzing any client."""
     api = json.loads((_ROOT.parents[1] / "docs/api.json").read_text(encoding="utf-8"))
     if api["version"] != 1 or set(targets).difference(api["targets"]):
@@ -415,7 +417,7 @@ def validate_project(project: Path, owner: Path, component: ComponentSpec, decla
     if "build_hook" in product and product.get("build_api") != "1":
         raise ValueError(f"Unsupported build_api for {project.name}")
     communication = {target for target in targets if "shmem" in requirements(declaration, (target,))}
-    surface = _surface(product, communication, targets)
+    surface = runtime_surface(product, bool(communication), targets)
     experimental = {item.public_name for item in component.exports if item.scope == "experimental"}
     if experimental:
         surface["experimental"] = experimental

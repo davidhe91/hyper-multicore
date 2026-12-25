@@ -14,6 +14,9 @@
 # ============================================================================
 """Call the registered CANN Dense MXFP8 tiler from the eager task builder."""
 
+from __future__ import annotations
+
+from typing import Any, Callable
 import ctypes
 from functools import lru_cache
 from hashlib import sha1
@@ -30,11 +33,12 @@ _RUN_INFO_BYTES = 64 * 1024
 
 class _CompileTiler:
     """Compile and reuse a CANN tiling entry under one platform context."""
-    def __init__(self, compile_tiling):
+    def __init__(self, compile_tiling: Callable) -> None:
+        """Bind the compiler function for this tiler instance."""
         self.compile = compile_tiling
         self.registered = False
 
-    def tile(self, tbe, inputs, output, attrs, options):
+    def tile(self, tbe: Any, inputs: list, output: dict, attrs: list, options: Any) -> dict:
         """Run a tiling callback with the required CANN compile context."""
         if not self.registered:
             # Let TBE register built-in and custom OPP libraries in its usual order.
@@ -127,7 +131,7 @@ def tiling_cache_context() -> tuple[str | None, str | None, bool | int | str | N
             options["deterministic"], options["deterministic_level"])
 
 
-def quant_batch_matmul_tiling(inputs, output, attrs):
+def quant_batch_matmul_tiling(inputs: list, output: dict, attrs: list) -> dict:
     """Resolve a Dense MXFP8 tiling while the caller holds the compile platform lock.
 
     The BMM builder supplies tensor shapes without constants and integer/boolean

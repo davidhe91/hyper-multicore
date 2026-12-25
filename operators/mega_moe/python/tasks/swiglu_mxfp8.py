@@ -14,7 +14,7 @@
 # ============================================================================
 """Fused SwiGLU / gradient + dual-axis MXFP8 quantization task binding."""
 from dataclasses import dataclass
-from .quantization_mxfp8 import Mxfp8QuantFillConfig, MX_SWIGLU_TASK, MX_SWIGLU_GRAD_TASK
+from hyper_multicore.tasks.quantization_mxfp8 import Mxfp8QuantFillConfig, MX_SWIGLU_TASK, MX_SWIGLU_GRAD_TASK
 
 @dataclass
 class Mxfp8SwiGLUFillConfig(Mxfp8QuantFillConfig):

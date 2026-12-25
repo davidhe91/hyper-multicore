@@ -13,6 +13,9 @@
 # limitations under the License.
 # ============================================================================
 """Join input replay with backward at dW1 without serializing earlier Cube work."""
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
 from collections import Counter
 from copy import copy
 from dataclasses import replace
@@ -27,6 +30,9 @@ from .graph import MXFP8Runtime, backward_replay_events, bind_source_rows, decla
 from .launch_contract import INDEXED_INPUT_REPLAY, MxRowPlan, replay_operands
 from .recompute import build_input_recompute_runtime
 from .vector_schedule import task_ranges, transport_prefix_ready
+
+if TYPE_CHECKING:
+    from hyper_multicore.scheduler import RuntimeConfigC
 
 
 def _fill_combine_gaps(cfg, vectors, ranges, candidates, candidate_depths):
@@ -45,7 +51,7 @@ def _fill_combine_gaps(cfg, vectors, ranges, candidates, candidate_depths):
             candidate_depths[cfg.num_workers // 2 + worker] = min(4, len(deferred))
 
 
-def copy_backward_graph(backward):
+def copy_backward_graph(backward: MXFP8Runtime) -> ComputeGraph:
     """Preserve the lowered order of all existing graph nodes before adding replay."""
     graph = ComputeGraph(prefer_insertion_order=True)
     nodes = backward.topological_sort()
@@ -59,7 +65,7 @@ def copy_backward_graph(backward):
     return graph
 
 
-def extend_backward_config(old, spec, back_ranges, ranges):
+def extend_backward_config(old: RuntimeConfigC, spec: MegaMoeSpec, back_ranges: dict, ranges: dict) -> tuple:
     """Remap the lowered tasks and retain the original termination and handshake events."""
     main_ids = {before: after for name, ids in back_ranges.items() for before, after in zip(ids, ranges[name])}
     end = sum(map(len, ranges.values()))
@@ -78,7 +84,9 @@ def extend_backward_config(old, spec, back_ranges, ranges):
     return cfg, main_ids
 
 
-def join_input_columns(cfg, spec, ranges, quant_base, workers):
+def join_input_columns(
+    cfg: RuntimeConfigC, spec: MegaMoeSpec, ranges: dict, quant_base: int, workers: int,
+) -> list[int]:
     """Only dW1 consumes both dU and the newly produced X columns."""
     quant_events = range(quant_base, quant_base + spec.local_experts)
     for expert, quant_event in enumerate(quant_events):
@@ -121,7 +129,7 @@ def _join_replay_graph(backward, replay, spec, ports, names, aliases_receive):
     return graph
 
 
-def replay_event_base(spec):
+def replay_event_base(spec: MegaMoeSpec) -> int:
     """First slot past both handshake lines, including unused Push completion."""
     return backward_replay_events(spec)[0]
 
@@ -270,7 +278,10 @@ def _schedule_replay_workers(cfg, old, spec, back_ranges, main_ids, ranges):
                                  candidates, candidate_depths, shared_candidates)
 
 
-def install_replay_queues(cfg, old, spec, cubes, vectors, vector_depths, candidates, candidate_depths, fifo):
+def install_replay_queues(
+    cfg: RuntimeConfigC, old: RuntimeConfigC, spec: MegaMoeSpec, cubes: list[list[int]], vectors: list[list[int]],
+    vector_depths: list[int], candidates: list[list[int]], candidate_depths: list[int], fifo: Any,
+) -> RuntimeConfigC:
     """Validate peer ownership and partition replay and main tasks exactly once."""
     for kind, queues in enumerate((cubes, vectors)):
         flat = [tid for queue in queues for tid in queue]

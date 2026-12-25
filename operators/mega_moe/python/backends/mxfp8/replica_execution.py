@@ -1,5 +1,20 @@
-# Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+# Copyright 2026 Huawei Technologies Co., Ltd. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Orchestrate native MX expert graphs without retaining gathered weight views."""
+
+from __future__ import annotations
 
 from typing import Any
 
@@ -34,12 +49,54 @@ def _reduce_topk(spec, rows: torch.Tensor, mapping: torch.Tensor, *, strict_top8
     return multicore_ops.moe_token_permute_grad(rows, mapping, rows.shape[0] // spec.top_k, spec.top_k)
 
 
+def _bind_replica_probabilities(spec, workspace, probabilities, route, retain_backward, up, capacity):
+    """Bind probability storage for replica forward and any saved backward state."""
+    origin = None
+    auxiliary = ()
+    if spec.apply_probs_before_fc2:
+        planes = workspace.probabilities(spec)
+        if probabilities.numel():
+            torch_npu.npu_scatter_nd_update_(
+                planes.slice(probabilities.numel()), route.unpermute_mapping.view(-1, 1),
+                probabilities.reshape(-1))
+        save_origin = retain_backward and not spec.recompute.activation
+        origin = up.new_empty((capacity, spec.intermediate_size) if save_origin else (0,))
+        auxiliary = (planes.raw, origin)
+    return origin, auxiliary
+
+
+def _replica_input_replay(plan, x_col, spec, metadata, mapping, probs, workspace):
+    """Prepare replica input columns for the selected replay mode."""
+    replay = ()
+    if plan.backward.host.replica_replay:
+        hidden = x_col.reshape(-1, spec.hidden_size).contiguous()
+        # dX may arrive at the source rank before its last X send completes.
+        if metadata.source_rows and _can_use_top8(spec, hidden, mapping):
+            expanded = multicore_ops.mx_top8_rows(hidden, mapping, expand=True)
+        else:
+            expanded = hidden.new_empty((metadata.source_rows, spec.hidden_size))
+            if metadata.source_rows:
+                multicore_ops.moe_token_permute_from_mapping_out(
+                    hidden, mapping, probs, expanded, probs.new_empty(probs.numel()))
+        replay = (workspace.input_replay_buffer, expanded)
+    return replay
+
+
+def _requires_replica_expansion(pull, spec, metadata, gradient, mapping, accumulate_mask):
+    expand = (not pull and spec.apply_probs_before_fc2 and metadata.source_rows > 0
+              and _can_use_top8(spec, gradient, mapping))
+    if accumulate_mask:
+        raise ValueError("Direct FP32 weight-gradient outputs require a zero accumulation mask")
+    return expand
+
+
 class MXFP8Execution(RoutedExecution):
     """Launch physical routes with leased weights and ordered guest gradient returns."""
 
     replica = True
 
-    def __init__(self, resources: Any, binding, nograd_no_clone: bool, shared_tilings=None) -> None:
+    def __init__(self, resources: Any, binding: Any, nograd_no_clone: bool, shared_tilings: Any = None) -> None:
+        """Bind the current replica weights and optional shared plan."""
         super().__init__(resources, nograd_no_clone=nograd_no_clone, shared_tilings=shared_tilings)
         self.binding = binding
         self.placement = binding.placement
@@ -126,17 +183,8 @@ class MXFP8Execution(RoutedExecution):
                 weight1.col_scale, weight2.col_scale, forward.gmm, forward.quant,
             ]
             probabilities = probs.float().contiguous()
-            origin = None
-            auxiliary = ()
-            if spec.apply_probs_before_fc2:
-                planes = workspace.probabilities(spec)
-                if probabilities.numel():
-                    torch_npu.npu_scatter_nd_update_(
-                        planes.slice(probabilities.numel()), route.unpermute_mapping.view(-1, 1),
-                        probabilities.reshape(-1))
-                save_origin = retain_backward and not spec.recompute.activation
-                origin = up.new_empty((capacity, spec.intermediate_size) if save_origin else (0,))
-                auxiliary = (planes.raw, origin)
+            origin, auxiliary = _bind_replica_probabilities(
+                spec, workspace, probabilities, route, retain_backward, up, capacity)
             shared = None
             if shared_weights is not None:
                 shared = self._bind_shared_forward(hidden, route, plan, shared_weights, retain_backward)
@@ -186,10 +234,7 @@ class MXFP8Execution(RoutedExecution):
         capacity = up.shape[0]
         # Pull writes permuted dY directly into its symmetric source, including Top-8.
         pull = spec.dispatch_mode == "pull"
-        expand = (not pull and spec.apply_probs_before_fc2 and metadata.source_rows > 0
-                  and _can_use_top8(spec, gradient, mapping))
-        if accumulate_mask:
-            raise ValueError("Direct FP32 weight-gradient outputs require a zero accumulation mask")
+        expand = _requires_replica_expansion(pull, spec, metadata, gradient, mapping, accumulate_mask)
         dw1, dw2 = _gradient_destinations(
             weight1, weight2, device, torch.float32, weight_grad_destinations, accumulate_mask)
         # TN and the return helpers share these home destinations.
@@ -198,18 +243,7 @@ class MXFP8Execution(RoutedExecution):
         try:
             if shared_weights is not None:
                 workspace.shared_forward_scratch = None
-            replay = ()
-            if plan.backward.host.replica_replay:
-                hidden = x_col.reshape(-1, spec.hidden_size).contiguous()
-                # dX may arrive at the source rank before its last X send completes.
-                if metadata.source_rows and _can_use_top8(spec, hidden, mapping):
-                    expanded = multicore_ops.mx_top8_rows(hidden, mapping, expand=True)
-                else:
-                    expanded = hidden.new_empty((metadata.source_rows, spec.hidden_size))
-                    if metadata.source_rows:
-                        multicore_ops.moe_token_permute_from_mapping_out(
-                            hidden, mapping, probs, expanded, probs.new_empty(probs.numel()))
-                replay = (workspace.input_replay_buffer, expanded)
+            replay = _replica_input_replay(plan, x_col, spec, metadata, mapping, probs, workspace)
             prepared = self._backward_inputs(
                 plan, capacity, gradient, (x_col, x_col_scale), (a_col, a_col_scale, probability_input),
                 probs, mapping, group_list, (dispatch_target, dispatch_source, dispatch_size))

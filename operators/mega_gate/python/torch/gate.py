@@ -14,6 +14,9 @@
 # ============================================================================
 """Torch wrappers for the Gate fixed pipelines."""
 
+from __future__ import annotations
+
+from typing import Any
 import torch
 
 from hyper_multicore.diagnostics import MegaKernelDiagnostics
@@ -53,7 +56,8 @@ def _mega_gate_route(
         Completion follows current-stream order.
     """
     _load_native()
-    def ordinary():
+    def ordinary() -> tuple:
+        """Run Route with its ordinary output allocation."""
         return torch.ops.hyper_multicore.mega_gate_route(
             logits, text_bias, vision_bias, image_mask, runtime_config, diagnostic_buffer,
             top_k, routed_scaling_factor, use_vision_bias,
@@ -63,7 +67,8 @@ def _mega_gate_route(
         return ordinary()
     outputs = ()
 
-    def bindings():
+    def bindings() -> tuple:
+        """Allocate the five observable Route outputs."""
         nonlocal outputs
         tokens, experts = logits.shape
         outputs = (
@@ -75,7 +80,8 @@ def _mega_gate_route(
         )
         return (logits, text_bias, vision_bias, image_mask, runtime_config, diagnostic_buffer, *outputs)
 
-    def submit(runtime, _, buffer):
+    def submit(runtime: torch.Tensor, _: Any, buffer: torch.Tensor) -> tuple:
+        """Write into the outputs bound to this diagnostic call."""
         return torch.ops.hyper_multicore.mega_gate_route_out(
             logits, text_bias, vision_bias, image_mask, runtime, buffer,
             *outputs, top_k, routed_scaling_factor, use_vision_bias,

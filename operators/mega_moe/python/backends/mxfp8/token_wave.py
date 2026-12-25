@@ -14,6 +14,9 @@
 # ============================================================================
 """Host contract for the MXFP8 token-wave worker."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 from ctypes import sizeof
 import struct
 
@@ -21,6 +24,9 @@ from hyper_multicore.scheduler import RuntimeConfigC, worker_tasks
 from hyper_multicore.tasks.gmm_mxfp8 import MX_GMM_TILES, MxGmmDescriptor
 
 from ...spec import MegaMoeSpec, token_wave_tile_capacity
+
+if TYPE_CHECKING:
+    import torch
 
 _PLAN_MAGIC = 0x4D585756  # MXWV
 _PLAN_VERSION = 7
@@ -69,7 +75,9 @@ def serialize_token_wave_plan(
                            restore_input_quant) + dispatch_table
 
 
-def token_wave_dispatch_table(cfg, spec: MegaMoeSpec, dispatch_task: int, fragments: int) -> tuple[int, bytes]:
+def token_wave_dispatch_table(
+    cfg: RuntimeConfigC, spec: MegaMoeSpec, dispatch_task: int, fragments: int,
+) -> tuple[int, bytes]:
     """Separate Dispatch from Combine, compressing Pull routes by expert."""
     words, runs = [], []
     experts = spec.local_experts
@@ -121,7 +129,9 @@ def _storage_bytes(tile_capacity: int, local_experts: int, cubes: int, ep: int) 
     return 4 * line * ((words + line - 1) // line + cubes * ((cursor_words + line - 1) // line))
 
 
-def read_token_wave_packets(scratch, descriptor: bytes, experts: int) -> list[tuple[int, tuple[int, ...]]]:
+def read_token_wave_packets(
+    scratch: torch.Tensor, descriptor: bytes, experts: int,
+) -> list[tuple[int, tuple[int, ...]]]:
     """Read the published stage and member IDs following device completion."""
     tiles = _WAVE_PLAN.unpack_from(descriptor)[4]
     offset = 4 * (1 + experts + tiles * _TILE_EVENTS)

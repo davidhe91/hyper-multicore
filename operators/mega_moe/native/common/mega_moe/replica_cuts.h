@@ -43,30 +43,34 @@ struct ReplicaCuts {
         return rows <= cap && int64_t{rows} + longest <= bound;
     }
 
-    HMC_MOE_INLINE void Adjust(Tensor copies, int32_t peers) {
-        for (int32_t p = 0; p < peers; ++p) {
-            int32_t rows = 0, longest = 0;
-            for (int32_t e = p * home; e < (p + 1) * home; ++e) {
-                const int32_t n = totals.GetValue(e);
-                first.SetValue(e, -1);
-                rows += n;
-                if (n > longest) longest = n;
-            }
-            base.SetValue(p, rows);
-            largest.SetValue(p, longest);
+    HMC_MOE_INLINE void InitializeHomeLoads(int32_t peers) {
+      for (int32_t p = 0; p < peers; ++p) {
+        int32_t rows = 0, longest = 0;
+        for (int32_t e = p * home; e < (p + 1) * home; ++e) {
+          const int32_t n = totals.GetValue(e);
+          first.SetValue(e, -1);
+          rows += n;
+          if (n > longest) longest = n;
         }
-        // Higher prefix first, independent of peer numbering.
-        for (int32_t g = 0; g < peers; ++g) {
-            const int32_t e = copies.GetValue(g);
-            if (e < 0) continue;
-            const int32_t prev = first.GetValue(e);
-            if (prev < 0 || keep.GetValue(g) > keep.GetValue(prev)) {
-                first.SetValue(e, g);
-                next.SetValue(g, prev);
-            } else {
-                next.SetValue(prev, g);
-                next.SetValue(g, -1);
-            }
+        base.SetValue(p, rows);
+        largest.SetValue(p, longest);
+      }
+    }
+
+    HMC_MOE_INLINE void Adjust(Tensor copies, int32_t peers) {
+      InitializeHomeLoads(peers);
+      // Higher prefix first, independent of peer numbering.
+      for (int32_t g = 0; g < peers; ++g) {
+        const int32_t e = copies.GetValue(g);
+        if (e < 0) continue;
+        const int32_t prev = first.GetValue(e);
+        if (prev < 0 || keep.GetValue(g) > keep.GetValue(prev)) {
+          first.SetValue(e, g);
+          next.SetValue(g, prev);
+        } else {
+          next.SetValue(prev, g);
+          next.SetValue(g, -1);
+        }
         }
         for (int32_t p = 0; p < peers; ++p) {
             int32_t rows = base.GetValue(p), cap = 0;

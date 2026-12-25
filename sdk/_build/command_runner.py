@@ -14,6 +14,9 @@
 # ============================================================================
 """Execute tools with live console output, transcripts and bounded stage logs."""
 
+from __future__ import annotations
+
+from typing import Any, Iterator, Sequence, TextIO
 import codecs
 import os
 import re
@@ -34,12 +37,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CONSOLE_LOCK = threading.RLock()
 
 
-def format_message(text: str, level="INFO") -> str:
+def format_message(text: str, level: str = "INFO") -> str:
     """Keep controller feedback consistent in terminals, redirected output and CI."""
     return f"{time.strftime('%H:%M:%S')} {level:<5} {text}\n"
 
 
-def message(text: str, level="INFO"):
+def message(text: str, level: str = "INFO") -> None:
     """Write one complete message so tool-reader threads cannot split its prefix."""
     stream = sys.stderr if level == "ERROR" else sys.stdout
     with CONSOLE_LOCK:
@@ -50,16 +53,19 @@ def message(text: str, level="INFO"):
 class Transcript:
     """Mirror an existing stream without taking ownership of its terminal descriptor."""
 
-    def __init__(self, stream, log, lock):
+    def __init__(self, stream: TextIO, log: TextIO, lock: Any) -> None:
+        """Serialize console and file output under one lock."""
         self.stream, self.log, self.lock = stream, log, lock
 
-    def write(self, text):
+    def write(self, text: str) -> int:
+        """Mirror text to the log and return the console write count."""
         with self.lock:
             self.log.write(text)
             self.log.flush()
             return self.stream.write(text)
 
-    def flush(self):
+    def flush(self) -> None:
+        """Flush both destinations."""
         with self.lock:
             self.log.flush()
             self.stream.flush()
@@ -69,7 +75,7 @@ class Transcript:
 
 
 @contextmanager
-def capture_log(path: Path):
+def capture_log(path: Path) -> Iterator[None]:
     """Retain controller, stdout and stderr output together, including failure guidance."""
     lock = threading.RLock()
     with path.open("w", encoding="utf-8") as log:
@@ -124,7 +130,7 @@ def compiler_metrics(output: str) -> dict:
     }
 
 
-def stage_failure(label: str, status: int, log: Path, start=0, end=None) -> str:
+def stage_failure(label: str, status: int, log: Path, start: int = 0, end: int | None = None) -> str:
     """Surface the first tool diagnostic while keeping full output in its log."""
     detail = f"Stage {label} failed ({status}); inspect {log}"
     lines = read_log_range(log, start, end).splitlines()
@@ -142,18 +148,21 @@ def stage_failure(label: str, status: int, log: Path, start=0, end=None) -> str:
 class StageOutput:
     """Mirror tool logs live and report quiet stages without piping or blocking the child."""
 
-    def __init__(self, log: Path, label: str, started: float, *, heartbeat=10.0, context=""):
+    def __init__(self, log: Path, label: str, started: float, *, heartbeat: float = 10.0, context: str = "") -> None:
+        """Set the log cursor and progress reporting interval."""
         self.log, self.label, self.started = log, label, started
         self.heartbeat, self.context = heartbeat, context
         self.pending = ""
         self.stopped = threading.Event()
         self.worker = threading.Thread(target=self.follow, name="native-build-output", daemon=True)
 
-    def __enter__(self):
+    def __enter__(self) -> StageOutput:
+        """Start progress reporting for this stage."""
         self.worker.start()
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
+        """Finish reporting and let command errors propagate."""
         self.stopped.set()
         self.worker.join()
 
@@ -168,7 +177,7 @@ class StageOutput:
         except (OSError, ValueError):
             return False
 
-    def follow(self):
+    def follow(self) -> None:
         """Drain final bytes before exiting; captured machine stdout is never echoed."""
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         last_output = time.monotonic()
@@ -195,7 +204,7 @@ class StageOutput:
                 self.stopped.wait(0.1)
         self.emit_lines(decoder.decode(b"", final=True), final=True)
 
-    def emit_lines(self, text: str, *, final=False) -> bool:
+    def emit_lines(self, text: str, *, final: bool = False) -> bool:
         """Keep each contextual line intact even when several children write partial chunks."""
         if not self.context:
             return self.emit(text)
@@ -209,7 +218,7 @@ class StageOutput:
         return True
 
 
-def signal_groups(processes, number):
+def signal_groups(processes: Sequence[subprocess.Popen], number: int) -> None:
     """Signal every group before waiting for any individual child."""
     for process in processes:
         try:
@@ -218,7 +227,7 @@ def signal_groups(processes, number):
             pass
 
 
-def wait_for_groups(processes):
+def wait_for_groups(processes: Sequence[subprocess.Popen]) -> None:
     """Bound descendant cleanup by one shared deadline, rather than one per target."""
     groups = {process.pid for process in processes}
     deadline = time.monotonic() + 10
@@ -235,7 +244,7 @@ def wait_for_groups(processes):
         time.sleep(0.05)
 
 
-def stop_stages(processes) -> None:
+def stop_stages(processes: Sequence[subprocess.Popen]) -> None:
     """Terminate all active groups under common grace periods, including descendants."""
     signal_groups(processes, signal.SIGTERM)
     deadline = time.monotonic() + 15
@@ -247,7 +256,7 @@ def stop_stages(processes) -> None:
     wait_for_groups(processes)
 
 
-def read_log_range(path: Path, start=0, end=None) -> str:
+def read_log_range(path: Path, start: int = 0, end: int | None = None) -> str:
     """Decode only this command's byte interval, never preceding tool output."""
     with path.open("rb") as source:
         source.seek(start)
@@ -261,7 +270,10 @@ class CommandCancelled(RuntimeError):
 class Commands:
     """Execute concurrent tools while serializing raw-log blocks and stage records."""
 
-    def __init__(self, directory: Path, *, root: Path = ROOT, events=None, scratch=None):
+    def __init__(
+        self, directory: Path, *, root: Path = ROOT, events: list[dict] | None = None, scratch: Path | None = None,
+    ) -> None:
+        """Keep tool logs and event metadata in the selected workspace."""
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True)
         self.log = directory / "tools.log"
@@ -277,7 +289,7 @@ class Commands:
         self._local = threading.local()
 
     @contextmanager
-    def scope(self, name):
+    def scope(self, name: str) -> Iterator[None]:
         """Attach an opaque output label to one calling thread, without shared environment mutation."""
         previous = getattr(self._local, "context", "")
         self._local.context = f"{previous} / {name}" if previous else name
@@ -286,13 +298,13 @@ class Commands:
         finally:
             self._local.context = previous
 
-    def add_event(self, record):
+    def add_event(self, record: dict) -> None:
         """Append complete stage metadata and replace JSON under the same writer lock."""
         with self._output_lock:
             self.events.append(record)
             write_json(self.directory / "stages.json", self.events)
 
-    def cancel(self, error):
+    def cancel(self, error: BaseException) -> None:
         """The first cause wins; no process may start after the cancellation snapshot."""
         with self._process_lock:
             if self.cancelled.is_set():
@@ -305,7 +317,7 @@ class Commands:
             stop_stages(processes)
 
     @contextmanager
-    def start(self, command, output, env, capture):
+    def start(self, command: Sequence, output: Any, env: dict | None, capture: bool) -> Iterator[subprocess.Popen]:
         """Register starts atomically and scope process resources to execution."""
         with ExitStack() as resources:
             with self._process_lock:
@@ -318,7 +330,10 @@ class Commands:
                 self._processes[process.pid] = process
             yield process
 
-    def record(self, command, label, started, wall_started, spool, status, error=None):
+    def record(
+        self, command: Sequence, label: str, started: float, wall_started: float, spool: Path,
+        status: int | None, error: BaseException | None = None,
+    ) -> dict:
         """Merge one complete raw block and give it an exclusive byte interval."""
         text = spool.read_text(encoding="utf-8", errors="replace")
         record = {
@@ -339,7 +354,9 @@ class Commands:
             self.add_event(record)
         return record
 
-    def execute(self, command, label, spool, started, env, capture):
+    def execute(
+        self, command: Sequence, label: str, spool: Path, started: float, env: dict | None, capture: bool,
+    ) -> tuple[str, int]:
         """Each child owns its output file; only terminal rendering is shared while running."""
         stdout = None
         with spool.open("wb", buffering=0) as output, self.start(command, output, env, capture) as process:
@@ -361,7 +378,8 @@ class Commands:
                     output.write(bytes(stdout, "utf-8"))
         return stdout, process.returncode
 
-    def __call__(self, command, *, label: str, env=None, capture=False):
+    def __call__(self, command: Sequence, *, label: str, env: dict | None = None, capture: bool = False) -> str:
+        """Run one labeled command and record its completion status."""
         if self.cancelled.is_set():
             raise CommandCancelled("Build cancelled; no further commands will start")
         self.scratch.mkdir(parents=True, exist_ok=True)
@@ -400,7 +418,7 @@ class Commands:
         return stdout
 
 
-def command_status(status, error):
+def command_status(status: int | None, error: BaseException | None) -> str:
     """Keep collateral cancellation distinct from the initiating command failure."""
     if isinstance(error, KeyboardInterrupt):
         return "interrupted"

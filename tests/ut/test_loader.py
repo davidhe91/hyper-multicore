@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from hyper_multicore import _loader
-from hyper_multicore._loader import NativeComponentUnavailableError
+from hyper_multicore._loader import NativeComponentUnavailableError, _component_root
 from hyper_multicore.tasks._cann_typed_tiling import _library as _tiling_library
 from tests.common.mark_utils import arg_mark
 
@@ -67,7 +67,7 @@ class TestMulticoreNative(unittest.TestCase):
         with patch.object(_loader, "__file__", str(package / "_loader.py")), patch.object(ctypes, "CDLL") as load:
             unrelated = repo / "build/native/payload/hyper_multicore/lib"
             unrelated.mkdir(parents=True)
-            self.assertEqual(_loader._component_root(), package / "lib")
+            self.assertEqual(_component_root(), package / "lib")
             library = package / "lib/libhyper_multicore_qbmm_tiling.so"
             library.parent.mkdir()
             library.touch()

@@ -28,6 +28,7 @@ import torch
 from hyper_multicore._loader import NativeComponentUnavailableError
 from hyper_multicore import _loader
 from hyper_multicore.torch import _registration, ops
+from hyper_multicore.torch import _checks
 from tests.common.mark_utils import arg_mark
 
 
@@ -90,7 +91,6 @@ class TestTorchOps(unittest.TestCase):
                          return_value=2, create=True) as version,
             patch.object(torch.ops.hyper_multicore, "mega_moe_grad", self._backward_op(), create=True) as backward,
         ):
-            from hyper_multicore.torch import _checks
             for name in _checks.SCHEMAS:
                 if name not in {"mega_moe_grad", "mega_moe_transport_version"}:
                     registrations.enter_context(patch.object(torch.ops.hyper_multicore, name, create=True))

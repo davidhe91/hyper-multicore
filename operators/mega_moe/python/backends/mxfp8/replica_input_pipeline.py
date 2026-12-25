@@ -1,5 +1,21 @@
-# Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+# Copyright 2026 Huawei Technologies Co., Ltd. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
 """Replay the original routed X on the replica backward Push queues."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 from dataclasses import replace
 
 from hyper_multicore.scheduler import TaskDescC
@@ -14,6 +30,10 @@ from .input_pipeline import (
     copy_backward_graph, extend_backward_config, install_replay_queues, join_input_columns, replay_event_base,
 )
 from .vector_schedule import _worker_layout, task_ranges
+
+if TYPE_CHECKING:
+    from hyper_multicore.modules.mega_moe.spec import MegaMoeSpec
+    from .graph import MXFP8Runtime
 
 
 def _extend_graph(backward, spec, workers):
@@ -89,15 +109,8 @@ def _advance_home_dx(cubes, before, cores, home):
                 queue[i:i + 3] = [first, first + cores, tid]
 
 
-def _place_replay(cfg, backward, spec, before, ranges, ids, workers):
-    """Insert replay work into queues while preserving input dependencies."""
-    old = backward.config
-    cores = spec.num_cube_cores
-    cubes, vectors, candidates, fifo = _worker_layout(old, cores)
-    if old.schedule_info.get('mx_guest_bands') and old.schedule_info['mx_dx_from_activation']:
-        home, _ = backward.graph.get_op('dw1').fill_config.guest_output
-        _advance_home_dx(cubes, before, cores, home)
-    cubes = [[ids[i] for i in queue] for queue in cubes]
+def _place_replay_vectors(vectors, ranges, before, old, workers, ids):
+    """Place replay work on vector queues relative to the existing tasks."""
     for queue in vectors:
         # Index the physical transfer, since both guest halves have the same
         # logical task_index. Preserve the peer owner and the dY prefix.
@@ -115,6 +128,18 @@ def _place_replay(cfg, backward, spec, before, ranges, ids, workers):
         after = {tid: columns[expert] for expert, tid in last.items()}
         queue[:] = [task for tid in queue for task in (ids[tid], *after.get(tid, ()))]
         queue[len(puts):len(puts)] = puts
+
+
+def _place_replay(cfg, backward, spec, before, ranges, ids, workers):
+    """Insert replay work into queues while preserving input dependencies."""
+    old = backward.config
+    cores = spec.num_cube_cores
+    cubes, vectors, candidates, fifo = _worker_layout(old, cores)
+    if old.schedule_info.get('mx_guest_bands') and old.schedule_info['mx_dx_from_activation']:
+        home, _ = backward.graph.get_op('dw1').fill_config.guest_output
+        _advance_home_dx(cubes, before, cores, home)
+    cubes = [[ids[i] for i in queue] for queue in cubes]
+    _place_replay_vectors(vectors, ranges, before, old, workers, ids)
     cfg = install_replay_queues(
         cfg, old, spec, cubes, vectors, [q.ready_depth for q in old.worker_queues[cores:]],
         {ids[i] for i in candidates}, old.worker_candidate_depths, {ids[i] for i in fifo})
@@ -123,7 +148,7 @@ def _place_replay(cfg, backward, spec, before, ranges, ids, workers):
     return cfg
 
 
-def fuse_replica_input_replay(backward, spec):
+def fuse_replica_input_replay(backward: MXFP8Runtime, spec: MegaMoeSpec) -> MXFP8Runtime:
     """Replay X during dY and activation work without moving the FP32 TN return fences."""
     old = backward.config
     before = task_ranges(backward.graph)

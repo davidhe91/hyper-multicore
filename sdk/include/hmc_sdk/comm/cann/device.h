@@ -10,11 +10,11 @@
 
 #pragma once
 
+#include <shmem.h>
 #include <cstdint>
 
 #include "signal.h"
 #include "kernel_operator.h"
-#include <shmem.h>
 
 namespace hyper_multicore::shmem::cann::device {
 

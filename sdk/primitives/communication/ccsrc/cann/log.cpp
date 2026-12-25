@@ -15,6 +15,7 @@
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 
 #include "host/utils/hpshmem_log.h"
 #include "shmem.h"

@@ -1216,6 +1216,11 @@ def _finalize_dynamic_route(
     )
 
 
+def _can_prepare_parallel_route(spec, hidden_states, workspace, select_placement):
+    return (spec.auto_tokens and hidden_states.device.type == "npu"
+            and workspace is not None and select_placement is None)
+
+
 def _prepare_dynamic_route(
     hidden_states: torch.Tensor, topk_ids: torch.Tensor, flat_ids: torch.Tensor, spec: MegaMoeSpec,
     supplied_counts: torch.Tensor | None, workspace: MegaMoeWorkspace | None, autograd_mask: int,
@@ -1224,8 +1229,7 @@ def _prepare_dynamic_route(
     placement_wire_cache: PlacementWireCache | None = None,
 ) -> PreparedTopKRoute:
     """Exchange variable-length metadata without adding a token-count collective."""
-    if (spec.auto_tokens and hidden_states.device.type == "npu"
-            and workspace is not None and select_placement is None):
+    if _can_prepare_parallel_route(spec, hidden_states, workspace, select_placement):
         return _prepare_parallel_route(hidden_states, topk_ids, flat_ids, spec, supplied_counts,
                                        workspace, autograd_mask, prepare_workspace)
     # Invalid dynamic ranks must still enter the original collective before failing.
@@ -1443,6 +1447,21 @@ def _indexed_mapping(spec, flat_ids, token_bound):
     return layout[:flat_ids.numel()], layout
 
 
+def _exact_route_storage(gathered, spec, workspace, pull, size_launch_scratch, scratch_bytes):
+    summary, plan_tokens, maximum, capacity = _read_exact_capacity(gathered, spec)
+    needs_growth = _route_needs_growth(workspace, plan_tokens * spec.top_k, maximum, pull)
+    if pull and size_launch_scratch is not None:
+        scratch_bytes = size_launch_scratch(plan_tokens)
+    return summary, plan_tokens, maximum, capacity, needs_growth, scratch_bytes
+
+
+def _retain_index_mapping(indexed_dispatch, mapping, caller, order):
+    if indexed_dispatch:
+        mapping.record_stream(caller)
+        if order is not None:
+            order.record_stream(caller)
+
+
 def _prepare_device_metadata_route(hidden: torch.Tensor, ids: torch.Tensor, flat_ids: torch.Tensor,
                            spec: MegaMoeSpec, supplied_counts: torch.Tensor | None,
                            workspace: MegaMoeWorkspace, autograd_mask: int,
@@ -1496,11 +1515,9 @@ def _prepare_device_metadata_route(hidden: torch.Tensor, ids: torch.Tensor, flat
                 indexed_dispatch, quantize_source, scratch_sizer, _prepare_source if single_stream else None,
             )
             if exact:
-                summary, plan_tokens, maximum, capacity = _read_exact_capacity(gathered, spec)
+                summary, plan_tokens, maximum, capacity, needs_growth, scratch_bytes = _exact_route_storage(
+                    gathered, spec, workspace, pull, size_launch_scratch, scratch_bytes)
                 token_bound = plan_tokens
-                needs_growth = _route_needs_growth(workspace, plan_tokens * spec.top_k, maximum, pull)
-                if pull and size_launch_scratch is not None:
-                    scratch_bytes = size_launch_scratch(plan_tokens)
             mapping, index_layout_mapping = _indexed_mapping(spec, flat_ids, token_bound)
             views, launch_scratch, index_storage, index_bounds = _build_device_metadata(
                 spec, gathered, hidden, tokens, maximum, workspace, flat_ids, probabilities, mapping,
@@ -1511,10 +1528,7 @@ def _prepare_device_metadata_route(hidden: torch.Tensor, ids: torch.Tensor, flat
         local = _prepare_metadata_consumers(stream, invalid_preparation, needs_growth, prepare_local)
         if not single_stream:
             permuted = _prepare_source()
-            if indexed_dispatch:
-                mapping.record_stream(caller)
-                if order is not None:
-                    order.record_stream(caller)
+            _retain_index_mapping(indexed_dispatch, mapping, caller, order)
         if indexed_dispatch:
             permuted = permuted, mapping
         records = _publish_indexed_records(

@@ -113,6 +113,21 @@ __aicore__ static __attribute__((noinline)) void PrepareReplayRows(
 }
 #endif
 
+__aicore__ inline uint64_t SourceRowCount(const __gm__ MxLaunchDescriptor *launch, uint64_t source_bytes,
+                                          uint64_t width, uint32_t scale_slot) {
+  using AscendC::Trap;
+  if (width == 0 || width % 64 != 0 || source_bytes % (width * sizeof(bfloat16_t)) != 0 ||
+      launch->source_quant_ub_bytes < 4096)
+    Trap();
+  const uint64_t rows = source_bytes / (width * sizeof(bfloat16_t));
+  const uint64_t planned_elements = launch->local_tokens * width;
+  if (rows > static_cast<uint64_t>(launch->local_tokens) ||
+      launch->buffer_bytes[MX_FORWARD_SOURCE_Q] != planned_elements ||
+      launch->buffer_bytes[scale_slot] != planned_elements / 32)
+    Trap();
+  return rows;
+}
+
 template <class Worker>
 __aicore__ __attribute__((noinline)) void QuantizeSourceRows(GM_ADDR *inputs, const __gm__ MxLaunchDescriptor *launch,
                                          uint32_t lane, uint32_t workers, Worker &worker) {
@@ -122,13 +137,7 @@ __aicore__ __attribute__((noinline)) void QuantizeSourceRows(GM_ADDR *inputs, co
   const uint32_t scale_slot = hidden_slot + 1;
   const uint64_t width = launch->hidden;
   const uint64_t source_bytes = launch->buffer_bytes[hidden_slot];
-  if (width == 0 || width % 64 != 0 || source_bytes % (width * sizeof(bfloat16_t)) != 0 ||
-      launch->source_quant_ub_bytes < 4096) Trap();
-  const uint64_t rows = source_bytes / (width * sizeof(bfloat16_t));
-  const uint64_t planned_elements = launch->local_tokens * width;
-  if (rows > static_cast<uint64_t>(launch->local_tokens) ||
-      launch->buffer_bytes[MX_FORWARD_SOURCE_Q] != planned_elements ||
-      launch->buffer_bytes[scale_slot] != planned_elements / 32) Trap();
+  const uint64_t rows = SourceRowCount(launch, source_bytes, width, scale_slot);
   const uint64_t step = launch->shared_tile_rows ? launch->shared_tile_rows : rows;
   uint32_t event = launch->shared_x_event;
   // Publish local BMM readiness before packing remote scales or waiting for peers.

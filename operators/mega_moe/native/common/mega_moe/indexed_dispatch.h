@@ -375,6 +375,13 @@ __aicore__ inline uint32_t IndexedPushTileRows(bool forward, bool quantized, boo
   return forward && !quantized && !local ? 512 : kDispatchTileRows;
 }
 
+__aicore__ inline uint32_t EmptyPushCredits(uint32_t task_index, uint32_t fragments, uint64_t valid_tiles) {
+  const bool first = task_index % fragments == 0;
+  // All fragments for this source and expert target one credit counter. The
+  // first carries the empty credits; every populated fragment still waits for its own PUTs.
+  return first && valid_tiles < static_cast<uint64_t>(fragments) ? fragments - valid_tiles : 0;
+}
+
 __aicore__ static __attribute__((noinline)) bool RunIndexedPush(const MulticoreRuntime::TaskDesc &task, GM_ADDR *inputs,
                                       GM_ADDR descriptor, GM_ADDR events,
                                       const __gm__ MxLaunchDescriptor *launch, uint32_t worker,
@@ -391,11 +398,7 @@ __aicore__ static __attribute__((noinline)) bool RunIndexedPush(const MulticoreR
   using MulticoreRuntime::UsesDualQp;
   const auto route = MulticoreMoE::ResolveTransferRoute(task, descriptor);
   const auto slice = MulticoreMoE::ResolveTransfer(task, inputs, route);
-  const bool first = task.task_index % route.fragments == 0;
-  // All fragments for this source and expert target one credit counter. The
-  // first carries the empty credits; every populated fragment still waits for its own PUTs.
-  const uint32_t empty = first && slice.valid_tiles < static_cast<uint64_t>(route.fragments)
-      ? route.fragments - slice.valid_tiles : 0;
+  const uint32_t empty = EmptyPushCredits(task.task_index, route.fragments, slice.valid_tiles);
   const bool forward = IsForwardPush(launch->version);
   const bool replay = !forward && task.extra_value_0 == MX_INDEXED_INPUT_REPLAY;
   if (slice.count > 0) {
@@ -528,6 +531,20 @@ __aicore__ inline void ValidateIndexedPullBounds(const MulticoreRuntime::TaskDes
   if (scale_tail && source_end * scale_bytes > launch->buffer_bytes[packed_scale_slot]) AscendC::Trap();
 }
 
+__aicore__ inline bool SaveIndexedRoute(const __gm__ MxLaunchDescriptor *launch, uint32_t base, uint64_t target_row,
+                                        uint32_t total_rows) {
+  const bool save_route = launch->buffer_bytes[base + 3] != 0;
+  const uint64_t end_bytes = (target_row + total_rows) * sizeof(uint32_t);
+  if (save_route && (end_bytes > launch->buffer_bytes[base + 3] || end_bytes > launch->buffer_bytes[base + 4]))
+    AscendC::Trap();
+  return save_route;
+}
+
+__aicore__ inline GM_ADDR RemotePackedScales(bool quantized, bool local, GM_ADDR *inputs, uint32_t slot, uint64_t row,
+                                             uint32_t scale_bytes) {
+  return quantized && !local ? inputs[slot] + row * scale_bytes : nullptr;
+}
+
 __aicore__ inline __attribute__((noinline)) void RunIndexedDispatch(
     const MulticoreRuntime::TaskDesc &task, GM_ADDR *inputs, const MulticoreMoE::TransferSlice &slice,
     const __gm__ MxLaunchDescriptor *launch, uint32_t worker, bool &prefetched, const DispatchIndexTrace &trace) {
@@ -581,10 +598,7 @@ __aicore__ inline __attribute__((noinline)) void RunIndexedDispatch(
     if (source_row < begin || source_row + total_rows > static_cast<uint64_t>(begin) + count) AscendC::Trap();
     fetch = inputs[base + 2] + (directory[2 * ep + slice.peer] + source_row - begin) * kRecordBytes;
   }
-  const bool save_route = launch->buffer_bytes[base + 3] != 0;
-  const uint64_t end_bytes = (target_row + total_rows) * sizeof(uint32_t);
-  if (save_route && (end_bytes > launch->buffer_bytes[base + 3] || end_bytes > launch->buffer_bytes[base + 4]))
-    AscendC::Trap();
+  const bool save_route = SaveIndexedRoute(launch, base, target_row, total_rows);
   const auto probability_plane = IndexedReceivedProbabilities(task, inputs, launch, target_row, total_rows);
   const auto output_base = inputs[task.outputs[0].input_position] + target_row * row_bytes;
   const auto input = inputs[task.inputs[1].input_position];
@@ -608,7 +622,8 @@ __aicore__ inline __attribute__((noinline)) void RunIndexedDispatch(
     auto output = output_base + static_cast<uint64_t>(offset) * row_bytes;
     auto output_scale = quantized ? inputs[MX_FORWARD_RECEIVED_SCALE] + (target_row + offset) * scale_bytes : nullptr;
     const auto input_scale = quantized ? inputs[source_scale_slot] : nullptr;
-    const auto packed = quantized && !local ? inputs[packed_scale_slot] + (source_row + offset) * scale_bytes : nullptr;
+    const auto packed =
+      RemotePackedScales(quantized, local, inputs, packed_scale_slot, source_row + offset, scale_bytes);
     MoveIndexedPullRows<kIndexedRecordWords>(output, input, output_scale, input_scale, packed, records, rows,
         row_bytes, scale_bytes, slice.hidden, slice.peer, local, quantized, dual_qp, pipe);
 

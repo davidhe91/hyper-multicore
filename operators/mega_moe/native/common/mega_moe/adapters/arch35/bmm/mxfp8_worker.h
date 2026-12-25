@@ -69,6 +69,16 @@ __aicore__ inline void RunBmm(const MxBmmDescriptor& record, uint32_t lane, uint
   AscendC::Trap();
 }
 
+__aicore__ inline void ValidateBmmLane(const MxBmmDescriptor &record, uint32_t lane, uint32_t cubes, uint32_t transpose,
+                                       const __gm__ MxLaunchDescriptor *launch) {
+  if (lane >= cubes || cubes != launch->cube_count || record.x_scale_position >= launch->buffer_count ||
+      record.w_scale_position >= launch->buffer_count ||
+      (record.output_bytes != 2 && (record.output_bytes != 4 || transpose != 1))) {
+    AscendC::Trap();
+    return;
+  }
+}
+
 __aicore__ inline void ExecuteMxBmmTask(const MulticoreRuntime::TaskDesc& task, GM_ADDR* buffers,
                                       const __gm__ MxLaunchDescriptor* launch) {
   if (task.num_inputs != 3 || task.num_outputs != 1) {
@@ -86,12 +96,7 @@ __aicore__ inline void ExecuteMxBmmTask(const MulticoreRuntime::TaskDesc& task, 
 
   const uint32_t lane = task.task_index, cubes = task.task_split_num;
   const uint32_t transpose = record.key & 0xf;
-  if (lane >= cubes || cubes != launch->cube_count ||
-      record.x_scale_position >= launch->buffer_count || record.w_scale_position >= launch->buffer_count ||
-      (record.output_bytes != 2 && (record.output_bytes != 4 || transpose != 1))) {
-    AscendC::Trap();
-    return;
-  }
+  ValidateBmmLane(record, lane, cubes, transpose, launch);
 
   const auto x_pos = task.inputs[0].input_position, w_pos = task.inputs[1].input_position;
   const auto y_pos = task.outputs[0].input_position;

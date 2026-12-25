@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -137,9 +138,8 @@ class MoeTransformerBlock(nn.Module):
         super().__init__()
         self.config = config
         # NativeExperts also serves as the reference for a standalone expert wheel.
-        from examples.moe.gate import Gate
 
-        self.gate = Gate(
+        self.gate = import_module("examples.moe.gate").Gate(
             hidden_size=config.hidden_size, num_experts=config.num_experts, top_k=config.top_k,
             routed_scaling_factor=config.routed_scaling_factor, use_mega_gate="gate" in mega_kernels,
         )

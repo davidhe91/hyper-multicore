@@ -77,6 +77,39 @@ def _add_auto_workspace_options(options, resources, prepare_workspace, prepare_e
             options["prepare_local"] = prepare_local
 
 
+def _route_options(mask, planner, placement):
+    options = {"autograd_mask": mask}
+    if planner is not None:
+        options["select_placement"] = partial(placement.select, planner=planner)
+        options["placement_wire_cache"] = placement.wire_cache
+    return options
+
+
+def _checkpoint_placement(resources, mask, hidden, ids, probs, counts, placement, prepare_workspace, tensor_dump):
+    """Resolve checkpoint placement once and retain its routing state for replay."""
+    restored_route = None
+    record, replay = route_record(resources)
+    if record is not None or replay:
+        mask |= _CHECKPOINT_MASK
+    if replay:
+        if agree_replay(record, hidden, ids, probs, counts, resources.spec, mask):
+            placement.statistics["route_replays"] += 1
+            restored_route = _restore_checkpoint_route(record, hidden, ids, resources, prepare_workspace, tensor_dump)
+            return record, mask, restored_route
+        placement.statistics["route_replay_misses"] += 1
+        record = None
+    return record, mask, restored_route
+
+
+def _prepare_auto_capacity(resources, tokens, received, placed, placement):
+    try:
+        resources.prepare_auto_workspace(tokens, received)
+    except _HeapCapacityError:
+        if placed:
+            placement.statistics["heap_rejections"] += 1
+        raise
+
+
 @contextmanager
 def prepare_expert_invocation(
     hidden: torch.Tensor, ids: torch.Tensor, probs: torch.Tensor,
@@ -112,37 +145,24 @@ def prepare_expert_invocation(
     def prepare_workspace(tokens: int, received: int, *, placed: bool = False) -> None:
         """Prepare the capacity before claiming a source publication lease."""
         nonlocal leased_workspace
-        try:
-            resources.prepare_auto_workspace(tokens, received)
-        except _HeapCapacityError:
-            if placed:
-                placement.statistics["heap_rejections"] += 1
-            raise
+        _prepare_auto_capacity(resources, tokens, received, placed, placement)
         if pull:
             leased_workspace = resources.workspace
 
-    record, replay = None, False
+    record = None
     try:
         if placement is not None and getattr(resources.spec, "precision", "bf16") == "mxfp8":
             yield _prepare_mx_route(placement, hidden, ids, probs, counts, mask,
                                     prepare_workspace, planner, tensor_dump)
             return
         if placement is not None:
-            record, replay = route_record(resources)
-            if record is not None or replay:
-                mask |= _CHECKPOINT_MASK
-            if replay:
-                if agree_replay(record, hidden, ids, probs, counts, resources.spec, mask):
-                    placement.statistics["route_replays"] += 1
-                    yield _restore_checkpoint_route(record, hidden, ids, resources, prepare_workspace, tensor_dump)
-                    return
-                placement.statistics["route_replay_misses"] += 1
-                record = None
+            record, mask, restored_route = _checkpoint_placement(
+                resources, mask, hidden, ids, probs, counts, placement, prepare_workspace, tensor_dump)
+            if restored_route is not None:
+                yield restored_route
+                return
 
-        options = {"autograd_mask": mask}
-        if planner is not None:
-            options["select_placement"] = partial(placement.select, planner=planner)
-            options["placement_wire_cache"] = placement.wire_cache
+        options = _route_options(mask, planner, placement)
         if resources.spec.auto_tokens:
             if pull:
                 prepare_execution = _pull_plan_callback(

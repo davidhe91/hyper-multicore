@@ -95,38 +95,46 @@ class MegaKernelDiagnostics:
             raise ValueError(f"invalid MegaKernel direction {direction!r}")
         return session.prepare_call(context)
 
+    @staticmethod
+    def execute_plan(
+        plan: MegaKernelDiagnostics | Callable[[], MegaKernelDiagnostics],
+        submit: Callable[[Any, Any, Any], Any],
+        parameters: Sequence[torch.Tensor | None] | Callable[[], Sequence[torch.Tensor | None]],
+        *, direction: str, event_counters: torch.Tensor | None = None,
+        ordinary: Callable[[], Any] | None = None,
+        tags: Callable[[], dict[str, str] | None] | None = None,
+        annotation_factory: Callable[[], TraceAnnotationCapture | None] | None = None,
+        profile_only: bool = False,
+    ) -> Any:
+        """Run a standard graph, automatically honoring the active collection schedule.
 
-def execute_plan(
-    plan: MegaKernelDiagnostics | Callable[[], MegaKernelDiagnostics],
-    submit: Callable[[Any, Any, Any], Any],
-    parameters: Sequence[torch.Tensor | None] | Callable[[], Sequence[torch.Tensor | None]],
-    *, direction: str, event_counters: torch.Tensor | None = None,
-    ordinary: Callable[[], Any] | None = None,
-    tags: Callable[[], dict[str, str] | None] | None = None,
-    annotation_factory: Callable[[], TraceAnnotationCapture | None] | None = None,
-    profile_only: bool = False,
-) -> Any:
-    """Run a standard graph, automatically honoring the active collection schedule.
+        submit receives the runtime, event counters and trace buffer in native ABI order.
+        An alternate ordinary entry can omit the buffer or use a different output ABI.
+        Factories for bindings, tags and annotations run only inside a collection window.
+        """
+        session = _get_active_session()
+        if session is None or not session.should_prepare_call():
+            if ordinary is not None:
+                return ordinary()
+            runtime = (plan() if callable(plan) else plan).runtime_config_tensor
+            return submit(runtime, event_counters, runtime if event_counters is None else event_counters)
+        if profile_only and _get_active_session("profiler") is not session:
+            raise RuntimeError("Tensor dumps are unsupported for this execution plan")
+        selected = plan() if callable(plan) else plan
+        return MegaKernelDiagnostics._submit_selected(
+            selected, session, submit, parameters() if callable(parameters) else parameters,
+            direction, event_counters, tags() if tags is not None else None,
+            annotation_factory() if annotation_factory is not None else None,
+        )
 
-    submit receives the runtime, event counters and trace buffer in native ABI order.
-    An alternate ordinary entry can omit the buffer or use a different output ABI.
-    Factories for bindings, tags and annotations run only inside a collection window.
-    """
-    session = _get_active_session()
-    if session is None or not session.should_prepare_call():
-        if ordinary is not None:
-            return ordinary()
-        runtime = (plan() if callable(plan) else plan).runtime_config_tensor
-        return submit(runtime, event_counters, runtime if event_counters is None else event_counters)
-    if profile_only and _get_active_session("profiler") is not session:
-        raise RuntimeError("Tensor dumps are unsupported for this execution plan")
-    selected = plan() if callable(plan) else plan
-    context = LaunchContext(
-        selected._runtime, parameters() if callable(parameters) else parameters, direction, event_counters,
-        tags() if tags is not None else None, annotation_factory() if annotation_factory is not None else None,
-    )
-    with selected._prepare_call(session, context) as call:
-        return submit(call.runtime_config_tensor, call.event_counters, call.diagnostic_buffer)
+    def _submit_selected(self, session, submit, parameters, direction, event_counters, tags, annotation):
+        """Submit the materialized bindings using the session that selected this call."""
+        context = LaunchContext(self._runtime, parameters, direction, event_counters, tags, annotation)
+        with self._prepare_call(session, context) as call:
+            return submit(call.runtime_config_tensor, call.event_counters, call.diagnostic_buffer)
+
+
+execute_plan = MegaKernelDiagnostics.execute_plan
 
 
 def prepare_mega_kernel_diagnostics(
